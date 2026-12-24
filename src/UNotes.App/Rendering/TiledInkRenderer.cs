@@ -21,20 +21,15 @@ namespace UNotes.App.Rendering;
 public sealed class TiledInkRenderer : IDisposable
 {
     public const int TileSize = TileKey.TileSizePx; // 512
-    private const long BytesPerThreeLayerTile = (long)TileSize * TileSize * 4L * 3L; // 3 MB
+    private const long BytesPerCompositeTile = (long)TileSize * TileSize * 4L; // 1 MB per cached composited tile
 
     private sealed class TileLayers : IDisposable
     {
-        public required CanvasRenderTarget PaperLayer { get; init; }
-        public required CanvasRenderTarget HighlighterLayer { get; init; }
-        public required CanvasRenderTarget InkLayer { get; init; }
-        public bool HasHighlighter { get; set; }
+        public required CanvasRenderTarget CompositeLayer { get; init; }
 
         public void Dispose()
         {
-            PaperLayer.Dispose();
-            HighlighterLayer.Dispose();
-            InkLayer.Dispose();
+            CompositeLayer.Dispose();
         }
     }
 
@@ -44,10 +39,10 @@ public sealed class TiledInkRenderer : IDisposable
     private CanvasDevice? _device;
     private CanvasSwapChain? _mainSwapChain;
     private CanvasSwapChain? _zoomSwapChain;
+    private CanvasRenderTarget? _scratchPaper;
+    private CanvasRenderTarget? _scratchHighlighter;
     private CanvasBitmap? _pdfPageBitmap;
     private PdfRenderedTile? _lastPdfTile;
-    private int _pdfPageWidth;
-    private int _pdfPageHeight;
 
     private readonly LruTileCache<TileLayers> _tileCache;
     private readonly List<RTreeIndex.IndexedStroke> _queryBuffer = new(256);
@@ -124,8 +119,6 @@ public sealed class TiledInkRenderer : IDisposable
         _lastPdfTile = tile;
         _pdfPageBitmap?.Dispose();
         _pdfPageBitmap = null;
-        _pdfPageWidth = 0;
-        _pdfPageHeight = 0;
 
         RestorePdfBitmap();
         _tileCache.Clear();
@@ -142,8 +135,6 @@ public sealed class TiledInkRenderer : IDisposable
                 _lastPdfTile.HeightPx,
                 Windows.Graphics.DirectX.DirectXPixelFormat.B8G8R8A8UIntNormalized,
                 96.0f);
-            _pdfPageWidth = _lastPdfTile.WidthPx;
-            _pdfPageHeight = _lastPdfTile.HeightPx;
         }
     }
 
@@ -178,10 +169,12 @@ public sealed class TiledInkRenderer : IDisposable
     private void RecreateDeviceAndSwapChains()
     {
         _tileCache.Clear();
+        _scratchPaper?.Dispose();
+        _scratchPaper = null;
+        _scratchHighlighter?.Dispose();
+        _scratchHighlighter = null;
         _pdfPageBitmap?.Dispose();
         _pdfPageBitmap = null;
-        _pdfPageWidth = 0;
-        _pdfPageHeight = 0;
 
         _attachMainSwapChain(null);
         _attachZoomSwapChain(null);
@@ -194,6 +187,8 @@ public sealed class TiledInkRenderer : IDisposable
         _device = null;
 
         _device = new CanvasDevice(forceSoftwareRenderer: false);
+        _scratchPaper = new CanvasRenderTarget(_device, TileSize, TileSize, 96.0f);
+        _scratchHighlighter = new CanvasRenderTarget(_device, TileSize, TileSize, 96.0f);
         RestorePdfBitmap();
 
         _mainSwapChain = new CanvasSwapChain(_device, _mainWidth, _mainHeight, _mainDpi);
@@ -246,7 +241,7 @@ public sealed class TiledInkRenderer : IDisposable
                 if (!_tileCache.TryGet(tileKey, out var layers))
                 {
                     layers = BuildTile(tileKey, spatialIndex, paperTemplate, camera.Mode);
-                    _tileCache.Put(tileKey, layers, BytesPerThreeLayerTile);
+                    _tileCache.Put(tileKey, layers, BytesPerCompositeTile);
                 }
 
                 var tileWorld = tileKey.GetWorldRect();
@@ -254,23 +249,8 @@ public sealed class TiledInkRenderer : IDisposable
                 Vector2 botRight = camera.WorldToScreen(tileWorld.MaxX, tileWorld.MaxY);
                 var destRect = new Rect(topLeft.X, topLeft.Y, Math.Max(1, botRight.X - topLeft.X), Math.Max(1, botRight.Y - topLeft.Y));
 
-                // Layer 1: Paper or PDF background
-                ds.DrawImage(layers.PaperLayer, destRect);
-
-                // Layer 2: Committed Highlighter using Multiply blend over Paper/PDF
-                if (layers.HasHighlighter)
-                {
-                    using var blend = new BlendEffect
-                    {
-                        Background = layers.PaperLayer,
-                        Foreground = layers.HighlighterLayer,
-                        Mode = BlendEffectMode.Multiply
-                    };
-                    ds.DrawImage(blend, destRect, new Rect(0, 0, TileSize, TileSize));
-                }
-
-                // Layer 3: Committed Ink
-                ds.DrawImage(layers.InkLayer, destRect);
+                // Single composited tile pass (Paper/PDF -> Multiply Highlighter -> Committed Ink)
+                ds.DrawImage(layers.CompositeLayer, destRect);
             }
 
             // Wet Active-Stroke Overlay: O(1) cost per frame
@@ -307,73 +287,99 @@ public sealed class TiledInkRenderer : IDisposable
 
     private TileLayers BuildTile(TileKey key, RTreeIndex spatialIndex, PaperTemplate template, CanvasMode mode)
     {
-        var paper = new CanvasRenderTarget(_device!, TileSize, TileSize, 96.0f);
-        var highlighter = new CanvasRenderTarget(_device!, TileSize, TileSize, 96.0f);
-        var ink = new CanvasRenderTarget(_device!, TileSize, TileSize, 96.0f);
-
+        var composite = new CanvasRenderTarget(_device!, TileSize, TileSize, 96.0f);
         var worldRect = key.GetWorldRect();
         float scale = (float)key.LodBucket;
 
-        // Layer 1: Paper or PDF
-        using (var ds = paper.CreateDrawingSession())
-        {
-            ds.Clear(Color.FromArgb(255, 255, 255, 255));
-            if (_pdfPageBitmap != null)
-            {
-                // Map PDF page into world [0..794, 0..1123]
-                var pdfWorld = new RectD(0, 0, 794.0, 1123.0);
-                if (worldRect.Intersects(pdfWorld))
-                {
-                    float dx = (float)((0.0 - worldRect.MinX) * scale);
-                    float dy = (float)((0.0 - worldRect.MinY) * scale);
-                    var dest = new Rect(dx, dy, 794.0 * scale, 1123.0 * scale);
-                    ds.DrawImage(_pdfPageBitmap, dest);
-                }
-            }
-            else
-            {
-                DrawPaperTemplate(ds, worldRect, scale, template, mode);
-            }
-        }
-
-        // Query strokes intersecting this tile
+        // Query strokes intersecting this tile once
         _queryBuffer.Clear();
         spatialIndex.Query(in worldRect, _queryBuffer);
 
         bool hasHighlighter = false;
-
-        // Layer 2: Highlighters (white base for Multiply blend)
-        using (var hds = highlighter.CreateDrawingSession())
+        for (int i = 0; i < _queryBuffer.Count; i++)
         {
-            hds.Clear(Color.FromArgb(255, 255, 255, 255));
-            for (int i = 0; i < _queryBuffer.Count; i++)
+            var s = _queryBuffer[i].Stroke;
+            if (!s.IsDeleted && s.Tool == StrokeTool.Highlighter)
             {
-                var s = _queryBuffer[i].Stroke;
-                if (s.IsDeleted || s.Tool != StrokeTool.Highlighter) continue;
                 hasHighlighter = true;
-                DrawStroke(hds, s, worldRect.MinX, worldRect.MinY, scale);
+                break;
             }
         }
 
-        // Layer 3: Committed Ink
-        using (var ids = ink.CreateDrawingSession())
+        if (hasHighlighter && _scratchPaper != null && _scratchHighlighter != null)
         {
-            ids.Clear(Color.FromArgb(0, 0, 0, 0));
+            // Layer 1: Paper or PDF onto scratch target
+            using (var pds = _scratchPaper.CreateDrawingSession())
+            {
+                DrawTileBackground(pds, worldRect, scale, template, mode);
+            }
+
+            // Layer 2: Highlighters (white base for Multiply blend) onto scratch target
+            using (var hds = _scratchHighlighter.CreateDrawingSession())
+            {
+                hds.Clear(Color.FromArgb(255, 255, 255, 255));
+                for (int i = 0; i < _queryBuffer.Count; i++)
+                {
+                    var s = _queryBuffer[i].Stroke;
+                    if (s.IsDeleted || s.Tool != StrokeTool.Highlighter) continue;
+                    DrawStroke(hds, s, worldRect.MinX, worldRect.MinY, scale);
+                }
+            }
+
+            // Composite Paper * Highlighter (Multiply) + Layer 3 Committed Ink ONCE into cached tile
+            using var cds = composite.CreateDrawingSession();
+            using var blend = new BlendEffect
+            {
+                Background = _scratchPaper,
+                Foreground = _scratchHighlighter,
+                Mode = BlendEffectMode.Multiply
+            };
+            cds.DrawImage(blend);
+
             for (int i = 0; i < _queryBuffer.Count; i++)
             {
                 var s = _queryBuffer[i].Stroke;
                 if (s.IsDeleted || s.Tool == StrokeTool.Highlighter) continue;
-                DrawStroke(ids, s, worldRect.MinX, worldRect.MinY, scale);
+                DrawStroke(cds, s, worldRect.MinX, worldRect.MinY, scale);
+            }
+        }
+        else
+        {
+            // Fast path: no highlighters in tile — render Paper/PDF + Committed Ink directly into cached tile
+            using var cds = composite.CreateDrawingSession();
+            DrawTileBackground(cds, worldRect, scale, template, mode);
+            for (int i = 0; i < _queryBuffer.Count; i++)
+            {
+                var s = _queryBuffer[i].Stroke;
+                if (s.IsDeleted || s.Tool == StrokeTool.Highlighter) continue;
+                DrawStroke(cds, s, worldRect.MinX, worldRect.MinY, scale);
             }
         }
 
         return new TileLayers
         {
-            PaperLayer = paper,
-            HighlighterLayer = highlighter,
-            InkLayer = ink,
-            HasHighlighter = hasHighlighter
+            CompositeLayer = composite
         };
+    }
+
+    private void DrawTileBackground(CanvasDrawingSession ds, RectD worldRect, float scale, PaperTemplate template, CanvasMode mode)
+    {
+        ds.Clear(Color.FromArgb(255, 255, 255, 255));
+        if (_pdfPageBitmap != null)
+        {
+            var pdfWorld = new RectD(0, 0, 794.0, 1123.0);
+            if (worldRect.Intersects(pdfWorld))
+            {
+                float dx = (float)((0.0 - worldRect.MinX) * scale);
+                float dy = (float)((0.0 - worldRect.MinY) * scale);
+                var dest = new Rect(dx, dy, 794.0 * scale, 1123.0 * scale);
+                ds.DrawImage(_pdfPageBitmap, dest);
+            }
+        }
+        else
+        {
+            DrawPaperTemplate(ds, worldRect, scale, template, mode);
+        }
     }
 
     private static void DrawPaperTemplate(CanvasDrawingSession ds, RectD worldRect, float scale, PaperTemplate template, CanvasMode mode)
@@ -426,10 +432,14 @@ public sealed class TiledInkRenderer : IDisposable
             int count = StrokeTessellator.TessellateOutline(stroke, originX, originY, scale, rented.AsSpan(0, maxVerts));
             if (count < 3) return;
 
-            var verts = new Vector2[count];
-            Array.Copy(rented, verts, count);
-
-            using var geom = CanvasGeometry.CreatePolygon(_device!, verts);
+            using var pb = new CanvasPathBuilder(_device!);
+            pb.BeginFigure(rented[0]);
+            for (int i = 1; i < count; i++)
+            {
+                pb.AddLine(rented[i]);
+            }
+            pb.EndFigure(CanvasFigureLoop.Closed);
+            using var geom = CanvasGeometry.CreatePath(pb);
             var c = ArgbToColor(stroke.ColorArgb);
             ds.FillGeometry(geom, c);
         }
@@ -451,6 +461,10 @@ public sealed class TiledInkRenderer : IDisposable
     public void Dispose()
     {
         _tileCache.Dispose();
+        _scratchPaper?.Dispose();
+        _scratchPaper = null;
+        _scratchHighlighter?.Dispose();
+        _scratchHighlighter = null;
         _pdfPageBitmap?.Dispose();
         _pdfPageBitmap = null;
         _lastPdfTile = null;
