@@ -77,14 +77,28 @@ function Write-JsonResult([hashtable]$Obj, [int]$ExitCode = 0) {
     exit $ExitCode
 }
 
+function Read-TrackedPids {
+    $result = New-Object System.Collections.Generic.List[int]
+    if (-not (Test-Path $PidFile)) { return @() }
+    try {
+        $parsed = Get-Content $PidFile -Raw | ConvertFrom-Json
+        $items = if ($null -ne $parsed -and $parsed.PSObject.Properties["pids"]) { $parsed.pids } else { $parsed }
+        foreach ($item in @($items)) {
+            $n = 0
+            if ($null -ne $item -and [int]::TryParse("$item", [ref]$n) -and -not $result.Contains($n)) {
+                $result.Add($n)
+            }
+        }
+    } catch {}
+    return $result.ToArray()
+}
+
 function Save-TrackedPid([int]$ProcessId) {
     if (-not (Test-Path $StateDir)) { New-Item -ItemType Directory -Path $StateDir -Force | Out-Null }
-    $pids = @()
-    if (Test-Path $PidFile) {
-        try { $pids = @(Get-Content $PidFile -Raw | ConvertFrom-Json) } catch { $pids = @() }
-    }
-    if ($pids -notcontains $ProcessId) { $pids += $ProcessId }
-    $pids | ConvertTo-Json | Set-Content -Path $PidFile -Encoding UTF8
+    $pids = New-Object System.Collections.Generic.List[int]
+    foreach ($existing in (Read-TrackedPids)) { $pids.Add($existing) }
+    if (-not $pids.Contains($ProcessId)) { $pids.Add($ProcessId) }
+    [ordered]@{ pids = $pids.ToArray() } | ConvertTo-Json -Depth 4 | Set-Content -Path $PidFile -Encoding UTF8
 }
 
 $Dotnet = Get-DotnetPath
@@ -260,9 +274,7 @@ switch ($Command) {
         $stopped = @()
         $removed = @()
         if (Test-Path $PidFile) {
-            $pids = @()
-            try { $pids = @(Get-Content $PidFile -Raw | ConvertFrom-Json) } catch {}
-            foreach ($p in $pids) {
+            foreach ($p in (Read-TrackedPids)) {
                 $proc = Get-Process -Id $p -ErrorAction SilentlyContinue
                 if ($proc -and $proc.ProcessName -like "UNotes*") {
                     if ($DryRun) {
