@@ -45,6 +45,7 @@ public sealed class TiledInkRenderer : IDisposable
     private CanvasSwapChain? _mainSwapChain;
     private CanvasSwapChain? _zoomSwapChain;
     private CanvasBitmap? _pdfPageBitmap;
+    private PdfRenderedTile? _lastPdfTile;
     private int _pdfPageWidth;
     private int _pdfPageHeight;
 
@@ -120,25 +121,30 @@ public sealed class TiledInkRenderer : IDisposable
 
     public void SetPdfBackground(PdfRenderedTile? tile)
     {
+        _lastPdfTile = tile;
         _pdfPageBitmap?.Dispose();
         _pdfPageBitmap = null;
         _pdfPageWidth = 0;
         _pdfPageHeight = 0;
 
-        if (tile != null && _device != null)
+        RestorePdfBitmap();
+        _tileCache.Clear();
+    }
+
+    private void RestorePdfBitmap()
+    {
+        if (_lastPdfTile != null && _device != null)
         {
             _pdfPageBitmap = CanvasBitmap.CreateFromBytes(
                 _device,
-                tile.BgraPixels,
-                tile.WidthPx,
-                tile.HeightPx,
+                _lastPdfTile.BgraPixels,
+                _lastPdfTile.WidthPx,
+                _lastPdfTile.HeightPx,
                 Windows.Graphics.DirectX.DirectXPixelFormat.B8G8R8A8UIntNormalized,
                 96.0f);
-            _pdfPageWidth = tile.WidthPx;
-            _pdfPageHeight = tile.HeightPx;
+            _pdfPageWidth = _lastPdfTile.WidthPx;
+            _pdfPageHeight = _lastPdfTile.HeightPx;
         }
-
-        _tileCache.Clear();
     }
 
     public void InvalidateAllTiles() => _tileCache.Clear();
@@ -174,15 +180,22 @@ public sealed class TiledInkRenderer : IDisposable
         _tileCache.Clear();
         _pdfPageBitmap?.Dispose();
         _pdfPageBitmap = null;
+        _pdfPageWidth = 0;
+        _pdfPageHeight = 0;
 
         _attachMainSwapChain(null);
         _attachZoomSwapChain(null);
 
         _mainSwapChain?.Dispose();
+        _mainSwapChain = null;
         _zoomSwapChain?.Dispose();
+        _zoomSwapChain = null;
         _device?.Dispose();
+        _device = null;
 
-        _device = CanvasDevice.GetSharedDevice(forceSoftwareRenderer: false);
+        _device = new CanvasDevice(forceSoftwareRenderer: false);
+        RestorePdfBitmap();
+
         _mainSwapChain = new CanvasSwapChain(_device, _mainWidth, _mainHeight, _mainDpi);
         _attachMainSwapChain(_mainSwapChain);
 
@@ -439,8 +452,17 @@ public sealed class TiledInkRenderer : IDisposable
     {
         _tileCache.Dispose();
         _pdfPageBitmap?.Dispose();
+        _pdfPageBitmap = null;
+        _lastPdfTile = null;
+
+        _attachMainSwapChain(null);
+        _attachZoomSwapChain(null);
+
         _mainSwapChain?.Dispose();
+        _mainSwapChain = null;
         _zoomSwapChain?.Dispose();
+        _zoomSwapChain = null;
         _device?.Dispose();
+        _device = null;
     }
 }

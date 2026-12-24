@@ -22,6 +22,7 @@ public sealed partial class MainWindow : Window
     private IInkInputAdapter? _inputAdapter;
     private bool _useIndependentInput = true;
     private volatile bool _isSpaceHeld;
+    private volatile bool _windowClosing;
     private long _mainResizeGen;
     private long _zoomResizeGen;
     private string? _activePdfPath;
@@ -32,8 +33,8 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
 
         _renderThread = new RenderThread(
-            attachMainSwapChain: sc => DispatcherQueue.TryEnqueue(() => MainCanvasPanel.SwapChain = sc),
-            attachZoomSwapChain: sc => DispatcherQueue.TryEnqueue(() => ZoomCanvasPanel.SwapChain = sc));
+            attachMainSwapChain: sc => AttachSwapChainToPanel(MainCanvasPanel, sc),
+            attachZoomSwapChain: sc => AttachSwapChainToPanel(ZoomCanvasPanel, sc));
 
         MainCanvasPanel.Loaded += OnMainCanvasLoaded;
         MainCanvasPanel.SizeChanged += OnMainCanvasSizeChanged;
@@ -376,10 +377,64 @@ public sealed partial class MainWindow : Window
         _renderThread.Commands.TryWrite(new SetZoomWindowEnabledCmd(false));
     }
 
+    private void AttachSwapChainToPanel(
+        Microsoft.Graphics.Canvas.UI.Xaml.CanvasSwapChainPanel panel,
+        Microsoft.Graphics.Canvas.CanvasSwapChain? sc)
+    {
+        if (_windowClosing) return;
+
+        if (DispatcherQueue.HasThreadAccess)
+        {
+            panel.SwapChain = sc;
+            return;
+        }
+
+        if (sc == null)
+        {
+            var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            bool enqueued = DispatcherQueue.TryEnqueue(() =>
+            {
+                try
+                {
+                    panel.SwapChain = null;
+                }
+                catch
+                {
+                    // Ignore if panel is already tearing down
+                }
+                finally
+                {
+                    tcs.TrySetResult();
+                }
+            });
+            if (enqueued)
+            {
+                tcs.Task.Wait(TimeSpan.FromMilliseconds(500));
+            }
+            return;
+        }
+
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_windowClosing) return;
+            try
+            {
+                panel.SwapChain = sc;
+            }
+            catch
+            {
+                // Ignore if window is closing
+            }
+        });
+    }
+
     private void OnWindowClosed(object sender, WindowEventArgs args)
     {
+        _windowClosing = true;
         _hudTimer.Stop();
         _inputAdapter?.Dispose();
+        MainCanvasPanel.SwapChain = null;
+        ZoomCanvasPanel.SwapChain = null;
         _renderThread.Dispose();
         _pdfService.Dispose();
     }

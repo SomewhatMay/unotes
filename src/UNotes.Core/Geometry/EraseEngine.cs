@@ -203,12 +203,6 @@ public sealed class EraseEngine
                     erased[i] = true;
                     erased[i + 1] = true;
                     anyErased = true;
-                    var segRect = RectD.FromMinMax(
-                        Math.Min(p0x, p1x) - pad,
-                        Math.Min(p0y, p1y) - pad,
-                        Math.Max(p0x, p1x) + pad,
-                        Math.Max(p0y, p1y) + pad);
-                    localDirty = localDirty.Union(segRect);
                 }
             }
         }
@@ -243,7 +237,31 @@ public sealed class EraseEngine
                         fragPts,
                         Interlocked.Increment(ref _nextFragmentZOrder)));
                 }
+                else
+                {
+                    // Dropped 1-point run is not kept in any surviving fragment
+                    erased[runStart] = true;
+                }
                 runStart = -1;
+            }
+        }
+
+        // Union ALL removed segments (any segment whose endpoints are not both kept in a surviving >=2-point fragment)
+        for (int j = 0; j < n - 1; j++)
+        {
+            if (erased[j] || erased[j + 1])
+            {
+                double p0x = stroke.OriginX + pts[j].X;
+                double p0y = stroke.OriginY + pts[j].Y;
+                double p1x = stroke.OriginX + pts[j + 1].X;
+                double p1y = stroke.OriginY + pts[j + 1].Y;
+
+                var segRect = RectD.FromMinMax(
+                    Math.Min(p0x, p1x) - pad,
+                    Math.Min(p0y, p1y) - pad,
+                    Math.Max(p0x, p1x) + pad,
+                    Math.Max(p0y, p1y) + pad);
+                localDirty = localDirty.Union(segRect);
             }
         }
 

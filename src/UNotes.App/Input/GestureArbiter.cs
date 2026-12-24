@@ -213,6 +213,14 @@ public sealed class GestureArbiter
 
     private ArbitratedAction ProcessTouch(in RawInputSample s, long nowMs)
     {
+        // Always process release/cancel before palm rejection so _activeTouches is never poisoned
+        if (s.Action is PointerAction.Released or PointerAction.Canceled or PointerAction.CaptureLost)
+        {
+            _activeTouches.Remove(s.PointerId);
+            if (_activeTouches.Count < 2) _inTwoFingerGesture = false;
+            return default;
+        }
+
         // Palm rejection: ignore touch when pen is active or was active within 400ms
         if (_activeInkPointerId.HasValue || (nowMs - _lastPenActivityMs) < 400)
         {
@@ -227,13 +235,6 @@ public sealed class GestureArbiter
                 ComputeTwoFingerState(out _prevTouchMidX, out _prevTouchMidY, out _prevTouchDist);
                 _inTwoFingerGesture = true;
             }
-            return default;
-        }
-
-        if (s.Action == PointerAction.Released)
-        {
-            _activeTouches.Remove(s.PointerId);
-            if (_activeTouches.Count < 2) _inTwoFingerGesture = false;
             return default;
         }
 

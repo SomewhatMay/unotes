@@ -78,8 +78,9 @@ public sealed class IndependentInputAdapter : IInkInputAdapter
 
     public void Stop()
     {
-        if (!IsRunning && _dqController == null) return;
+        if (!IsRunning && _dqController == null && _inputSource == null) return;
         IsRunning = false;
+        IsInitialized = false;
 
         var ctrl = _dqController;
         _dqController = null;
@@ -90,15 +91,24 @@ public sealed class IndependentInputAdapter : IInkInputAdapter
             {
                 try
                 {
-                    if (_inputSource != null)
+                    var src = _inputSource;
+                    _inputSource = null;
+                    if (src != null)
                     {
-                        _inputSource.PointerPressed -= OnPointerPressed;
-                        _inputSource.PointerMoved -= OnPointerMoved;
-                        _inputSource.PointerReleased -= OnPointerReleased;
-                        _inputSource.PointerCaptureLost -= OnPointerCaptureLost;
-                        _inputSource.PointerWheelChanged -= OnPointerWheelChanged;
-                        _inputSource = null;
+                        src.PointerPressed -= OnPointerPressed;
+                        src.PointerMoved -= OnPointerMoved;
+                        src.PointerReleased -= OnPointerReleased;
+                        src.PointerCaptureLost -= OnPointerCaptureLost;
+                        src.PointerWheelChanged -= OnPointerWheelChanged;
+                        // InputPointerSource is not IDisposable in WinAppSDK; re-calling with None
+                        // disassociates the previous independent source and releases pointer routing
+                        // back to the UI thread (UiThreadInputAdapter).
+                        _panel.CreateCoreIndependentInputSource(InputPointerSourceDeviceKinds.None);
                     }
+                }
+                catch
+                {
+                    // Ignore teardown errors if the panel is already closing
                 }
                 finally
                 {
