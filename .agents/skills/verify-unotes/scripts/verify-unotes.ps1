@@ -152,7 +152,12 @@ switch ($Command) {
             Write-JsonResult ([ordered]@{ command = "build"; ok = $false; error = "dotnet SDK not found. Install .NET 9 SDK." }) 1
         }
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
-        $output = & $Dotnet build $SlnPath -c $Configuration -m:1 --no-restore --nologo 2>&1 | Out-String
+        $hasAssets = (Test-Path (Join-Path $RepoRoot "src\UNotes.Core\obj\project.assets.json")) -and
+                     (Test-Path (Join-Path $RepoRoot "src\UNotes.App\obj\project.assets.json")) -and
+                     (Test-Path (Join-Path $RepoRoot "tests\UNotes.Core.Tests\obj\project.assets.json"))
+        $buildArgs = @("build", $SlnPath, "-c", $Configuration, "-m:1", "--nologo")
+        if ($hasAssets) { $buildArgs += "--no-restore" }
+        $output = & $Dotnet @buildArgs 2>&1 | Out-String
         $code = $LASTEXITCODE
         $sw.Stop()
 
