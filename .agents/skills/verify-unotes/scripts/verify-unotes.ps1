@@ -1,0 +1,302 @@
+[CmdletBinding()]
+param(
+    [Parameter(Position = 0)]
+    [string]$Command = "--help",
+
+    [ValidateSet("Debug", "Release")]
+    [string]$Configuration = "Release",
+
+    [switch]$DryRun,
+    [switch]$KeepArtifacts,
+    [switch]$Help
+)
+
+$ErrorActionPreference = "Stop"
+
+function Show-Help {
+    @"
+verify-unotes.ps1 - Verification helper for uNotes (WinUI 3 + Win2D + PDFium + SQLite)
+
+USAGE:
+  verify-unotes.ps1 <command> [-Configuration Release|Debug] [-DryRun] [-KeepArtifacts]
+
+COMMANDS:
+  doctor      Read-only environment, solution, binary, and pdfium.dll health check.
+  build       Build uNotes.sln for the specified configuration (default: Release).
+  test-core   Run xUnit test suite in tests/UNotes.Core.Tests.
+  benchmark   Run UNotes.App headless/diagnostics benchmark (--stress-10k --benchmark).
+  smoke       Launch UNotes.App.exe with --stress-10k --benchmark --simulate-device-lost
+              --diagnostics-out <file> --exit-after-diagnostics and validate all Go/No-Go gates.
+  cleanup     Stop tracked UNotes.App PIDs and remove temporary .verify-unotes artifacts.
+              Supports -DryRun.
+  --help      Show this help message.
+
+OUTPUT:
+  All commands emit structured JSON to stdout and exit 0 on success, non-zero on failure.
+"@
+}
+
+if ($Help -or $Command -in @("--help", "-h", "help", "/?")) {
+    Show-Help
+    exit 0
+}
+
+$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..\..")).Path
+$SlnPath = Join-Path $RepoRoot "uNotes.sln"
+$StateDir = Join-Path $RepoRoot ".verify-unotes"
+$PidFile = Join-Path $StateDir "pids.json"
+
+function Get-DotnetPath {
+    $cmd = Get-Command dotnet -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    $fallback = "C:\Program Files\dotnet\dotnet.exe"
+    if (Test-Path $fallback) { return $fallback }
+    return $null
+}
+
+function Get-AppExePath([string]$Config) {
+    $candidates = @(
+        (Join-Path $RepoRoot "src\UNotes.App\bin\x64\$Config\net9.0-windows10.0.19041.0\win-x64\UNotes.App.exe"),
+        (Join-Path $RepoRoot "src\UNotes.App\bin\$Config\net9.0-windows10.0.19041.0\win-x64\UNotes.App.exe")
+    )
+    foreach ($c in $candidates) {
+        if (Test-Path $c) { return $c }
+    }
+    return $candidates[0]
+}
+
+function Find-PdfiumDll([string]$AppDir) {
+    if (-not (Test-Path $AppDir)) { return $null }
+    $found = Get-ChildItem -Path $AppDir -Filter "pdfium.dll" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($found) { return $found.FullName }
+    return $null
+}
+
+function Write-JsonResult([hashtable]$Obj, [int]$ExitCode = 0) {
+    $Obj | ConvertTo-Json -Depth 8
+    exit $ExitCode
+}
+
+function Save-TrackedPid([int]$ProcessId) {
+    if (-not (Test-Path $StateDir)) { New-Item -ItemType Directory -Path $StateDir -Force | Out-Null }
+    $pids = @()
+    if (Test-Path $PidFile) {
+        try { $pids = @(Get-Content $PidFile -Raw | ConvertFrom-Json) } catch { $pids = @() }
+    }
+    if ($pids -notcontains $ProcessId) { $pids += $ProcessId }
+    $pids | ConvertTo-Json | Set-Content -Path $PidFile -Encoding UTF8
+}
+
+$Dotnet = Get-DotnetPath
+
+switch ($Command) {
+    "doctor" {
+        $appExe = Get-AppExePath $Configuration
+        $appDir = Split-Path $appExe -Parent
+        $pdfium = Find-PdfiumDll $appDir
+        $sdkVersion = $null
+        if ($Dotnet) {
+            try { $sdkVersion = (& $Dotnet --version 2>$null).Trim() } catch {}
+        }
+
+        $checks = [ordered]@{
+            dotnetFound   = [bool]$Dotnet
+            dotnetPath    = $Dotnet
+            dotnetVersion = $sdkVersion
+            solutionExists = (Test-Path $SlnPath)
+            appExePath    = $appExe
+            appExeExists  = (Test-Path $appExe)
+            pdfiumDll     = $pdfium
+            pdfiumExists  = [bool]$pdfium
+            skillFilesOk  = (Test-Path (Join-Path $RepoRoot ".agents\skills\verify-unotes\SKILL.md")) -and
+                            (Test-Path (Join-Path $RepoRoot ".claude\skills\verify-unotes\SKILL.md"))
+        }
+
+        $ok = $checks.dotnetFound -and $checks.solutionExists -and $checks.skillFilesOk
+        $hint = if (-not $checks.dotnetFound) {
+            "Install .NET 9 SDK (winget install Microsoft.DotNet.SDK.9)."
+        } elseif (-not $checks.solutionExists) {
+            "uNotes.sln not found at $SlnPath."
+        } elseif (-not $checks.appExeExists) {
+            "App not built yet for $Configuration. Run: verify-unotes.ps1 build -Configuration $Configuration"
+        } else {
+            "Ready."
+        }
+
+        Write-JsonResult ([ordered]@{
+            command       = "doctor"
+            configuration = $Configuration
+            ok            = $ok
+            built         = ($checks.appExeExists -and $checks.pdfiumExists)
+            checks        = $checks
+            nextStep      = $hint
+        }) $(if ($ok) { 0 } else { 1 })
+    }
+
+    "build" {
+        if (-not $Dotnet) {
+            Write-JsonResult ([ordered]@{ command = "build"; ok = $false; error = "dotnet SDK not found. Install .NET 9 SDK." }) 1
+        }
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        $output = & $Dotnet build $SlnPath -c $Configuration -m:1 --no-restore --nologo 2>&1 | Out-String
+        $code = $LASTEXITCODE
+        $sw.Stop()
+
+        $appExe = Get-AppExePath $Configuration
+        $appDir = Split-Path $appExe -Parent
+        $pdfium = Find-PdfiumDll $appDir
+        $ok = ($code -eq 0) -and (Test-Path $appExe) -and [bool]$pdfium
+
+        Write-JsonResult ([ordered]@{
+            command       = "build"
+            configuration = $Configuration
+            ok            = $ok
+            exitCode      = $code
+            elapsedMs     = [math]::Round($sw.Elapsed.TotalMilliseconds, 1)
+            appExe        = $appExe
+            appExeExists  = (Test-Path $appExe)
+            pdfiumDll     = $pdfium
+            outputTail    = ($output -split "`r?`n" | Select-Object -Last 20) -join "`n"
+        }) $(if ($ok) { 0 } else { 1 })
+    }
+
+    "test-core" {
+        if (-not $Dotnet) {
+            Write-JsonResult ([ordered]@{ command = "test-core"; ok = $false; error = "dotnet SDK not found." }) 1
+        }
+        $testProj = Join-Path $RepoRoot "tests\UNotes.Core.Tests\UNotes.Core.Tests.csproj"
+        if (-not (Test-Path $testProj)) {
+            Write-JsonResult ([ordered]@{ command = "test-core"; ok = $false; error = "Test project not found at $testProj." }) 1
+        }
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        $output = & $Dotnet test $testProj -c $Configuration -m:1 --no-restore --nologo --verbosity normal 2>&1 | Out-String
+        $code = $LASTEXITCODE
+        $sw.Stop()
+
+        Write-JsonResult ([ordered]@{
+            command       = "test-core"
+            configuration = $Configuration
+            ok            = ($code -eq 0)
+            exitCode      = $code
+            elapsedMs     = [math]::Round($sw.Elapsed.TotalMilliseconds, 1)
+            outputTail    = ($output -split "`r?`n" | Select-Object -Last 30) -join "`n"
+        }) $(if ($code -eq 0) { 0 } else { 1 })
+    }
+
+    { $_ -in @("benchmark", "smoke") } {
+        $appExe = Get-AppExePath $Configuration
+        if (-not (Test-Path $appExe)) {
+            Write-JsonResult ([ordered]@{
+                command = $Command
+                ok      = $false
+                error   = "UNotes.App.exe not found at $appExe. Run: verify-unotes.ps1 build -Configuration $Configuration"
+            }) 1
+        }
+
+        if (-not (Test-Path $StateDir)) { New-Item -ItemType Directory -Path $StateDir -Force | Out-Null }
+        $diagPath = Join-Path $StateDir "$Command-$Configuration.diag.json"
+        if (Test-Path $diagPath) { Remove-Item $diagPath -Force }
+
+        $argsList = @("--stress-10k", "--benchmark", "--diagnostics-out", $diagPath, "--exit-after-diagnostics")
+        if ($Command -eq "smoke") {
+            $argsList += "--simulate-device-lost"
+        }
+
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        $proc = Start-Process -FilePath $appExe -ArgumentList $argsList -PassThru
+        Save-TrackedPid $proc.Id
+
+        $timeoutMs = 60000
+        $exited = $proc.WaitForExit($timeoutMs)
+        $sw.Stop()
+
+        if (-not $exited) {
+            try { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue } catch {}
+            Write-JsonResult ([ordered]@{
+                command = $Command
+                ok      = $false
+                error   = "UNotes.App.exe timed out after $timeoutMs ms."
+                pid     = $proc.Id
+            }) 1
+        }
+
+        $diag = $null
+        if (Test-Path $diagPath) {
+            $diag = Get-Content $diagPath -Raw | ConvertFrom-Json
+        }
+
+        $gates = [ordered]@{}
+        $ok = ($proc.ExitCode -eq 0) -and ($null -ne $diag)
+        if ($diag) {
+            $gates.swapChainAttached = [bool]$diag.swapChainAttached
+            $gates.independentInputInitialized = [bool]$diag.independentInputInitialized
+            $gates.framePrepP99Under16Ms = ([double]$diag.framePrepP99Ms -lt 16.0)
+            $gates.strokeEraseP95Under4Ms = ([double]$diag.strokeEraseP95Ms -le 4.0)
+            $gates.precisionEraseP95Under4Ms = ([double]$diag.precisionEraseP95Ms -le 4.0)
+            if ($Command -eq "smoke") {
+                $gates.deviceLostRecoveryOk = [bool]$diag.deviceLostRecoverySucceeded -and ([double]$diag.deviceLostRecoveryMs -lt 250.0)
+            }
+            foreach ($v in $gates.Values) {
+                if (-not $v) { $ok = $false }
+            }
+        }
+
+        if (-not $KeepArtifacts -and (Test-Path $diagPath)) {
+            Remove-Item $diagPath -Force -ErrorAction SilentlyContinue
+        }
+
+        Write-JsonResult ([ordered]@{
+            command       = $Command
+            configuration = $Configuration
+            ok            = $ok
+            exitCode      = $proc.ExitCode
+            elapsedMs     = [math]::Round($sw.Elapsed.TotalMilliseconds, 1)
+            gates         = $gates
+            diagnostics   = $diag
+        }) $(if ($ok) { 0 } else { 1 })
+    }
+
+    "cleanup" {
+        $stopped = @()
+        $removed = @()
+        if (Test-Path $PidFile) {
+            $pids = @()
+            try { $pids = @(Get-Content $PidFile -Raw | ConvertFrom-Json) } catch {}
+            foreach ($p in $pids) {
+                $proc = Get-Process -Id $p -ErrorAction SilentlyContinue
+                if ($proc -and $proc.ProcessName -like "UNotes*") {
+                    if ($DryRun) {
+                        $stopped += "would-stop:$p"
+                    } else {
+                        Stop-Process -Id $p -Force -ErrorAction SilentlyContinue
+                        $stopped += "stopped:$p"
+                    }
+                }
+            }
+        }
+        if (Test-Path $StateDir) {
+            if ($DryRun) {
+                $removed += "would-remove:$StateDir"
+            } else {
+                Remove-Item $StateDir -Recurse -Force -ErrorAction SilentlyContinue
+                $removed += "removed:$StateDir"
+            }
+        }
+
+        Write-JsonResult ([ordered]@{
+            command = "cleanup"
+            dryRun  = [bool]$DryRun
+            ok      = $true
+            stopped = $stopped
+            removed = $removed
+        }) 0
+    }
+
+    default {
+        Write-JsonResult ([ordered]@{
+            command = $Command
+            ok      = $false
+            error   = "Unknown command '$Command'. Run 'verify-unotes.ps1 --help' for valid commands."
+        }) 2
+    }
+}

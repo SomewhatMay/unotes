@@ -1,0 +1,31 @@
+# Build outputs
+bin/
+obj/
+out/
+AppPackages/
+BundleArtifacts/
+TestResults/
+*.trx
+
+# Visual Studio / Rider / VS Code
+.vs/
+.idea/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.cache
+
+# SQLite transient files
+*.db-wal
+*.db-shm
+*.db-journal
+
+# Local verification artifacts & temporary diagnostics
+.verify-unotes/
+*.diag.json
+*.tmp.pdf
+*.tmp.db
+
+# Task lifecycle scaffolding
+.task-lifecycle/
