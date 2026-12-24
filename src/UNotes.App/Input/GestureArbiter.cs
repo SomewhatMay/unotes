@@ -1,0 +1,278 @@
+using System.Diagnostics;
+
+namespace UNotes.App.Input;
+
+public enum ArbiterActionKind : byte
+{
+    None = 0,
+    DrawStart = 1,
+    DrawMove = 2,
+    DrawEnd = 3,
+    DrawCancel = 4,
+    EraseStart = 5,
+    EraseMove = 6,
+    EraseEnd = 7,
+    PanDelta = 8,
+    ZoomAt = 9
+}
+
+public readonly struct ArbitratedAction
+{
+    public readonly ArbiterActionKind Kind;
+    public readonly float ScreenX;
+    public readonly float ScreenY;
+    public readonly float DeltaX;
+    public readonly float DeltaY;
+    public readonly float Pressure;
+    public readonly float TiltX;
+    public readonly float TiltY;
+    public readonly float ZoomFactor;
+    public readonly long TimestampUs;
+
+    public ArbitratedAction(
+        ArbiterActionKind kind,
+        float screenX = 0,
+        float screenY = 0,
+        float deltaX = 0,
+        float deltaY = 0,
+        float pressure = 0.5f,
+        float tiltX = 0,
+        float tiltY = 0,
+        float zoomFactor = 1.0f,
+        long timestampUs = 0)
+    {
+        Kind = kind;
+        ScreenX = screenX;
+        ScreenY = screenY;
+        DeltaX = deltaX;
+        DeltaY = deltaY;
+        Pressure = pressure;
+        TiltX = tiltX;
+        TiltY = tiltY;
+        ZoomFactor = zoomFactor;
+        TimestampUs = timestampUs;
+    }
+}
+
+/// <summary>
+/// Arbitrates Pen, Touch (2-finger pan/pinch with palm rejection), and Mouse (draw, Ctrl-wheel zoom,
+/// Space/middle-drag pan), with explicit handling of PointerCaptureLost, cancellation, and focus loss.
+/// </summary>
+public sealed class GestureArbiter
+{
+    private uint? _activeInkPointerId;
+    private bool _activeInkIsEraser;
+    private uint? _activeMousePanPointerId;
+    private float _lastPanX;
+    private float _lastPanY;
+
+    // 2-finger touch tracking for pan & pinch-zoom (single touch rejected as palm when pen active)
+    private readonly Dictionary<uint, (float X, float Y)> _activeTouches = new();
+    private float _prevTouchMidX;
+    private float _prevTouchMidY;
+    private float _prevTouchDist;
+    private bool _inTwoFingerGesture;
+    private long _lastPenActivityMs;
+
+    public bool IsPenToolEraser { get; set; }
+    public bool IsSpaceHeld { get; set; }
+
+    public ArbitratedAction Process(in RawInputSample s)
+    {
+        long nowMs = Environment.TickCount64;
+
+        // Wheel zoom / vertical scroll
+        if (s.Action == PointerAction.WheelChanged)
+        {
+            if (s.IsCtrlPressed)
+            {
+                float factor = s.WheelDelta > 0 ? 1.12f : 1.0f / 1.12f;
+                return new ArbitratedAction(ArbiterActionKind.ZoomAt, s.ScreenX, s.ScreenY, zoomFactor: factor, timestampUs: s.TimestampUs);
+            }
+            return new ArbitratedAction(ArbiterActionKind.PanDelta, deltaX: 0, deltaY: s.WheelDelta * 0.45f, timestampUs: s.TimestampUs);
+        }
+
+        // Explicit cancel / capture loss always cleanly ends any active stroke or gesture
+        if (s.Action is PointerAction.Canceled or PointerAction.CaptureLost)
+        {
+            return HandleCancelOrFocusLoss(s.PointerId, s.TimestampUs);
+        }
+
+        if (s.DeviceKind == InputDeviceKind.Touch)
+        {
+            return ProcessTouch(in s, nowMs);
+        }
+
+        if (s.DeviceKind == InputDeviceKind.Pen)
+        {
+            _lastPenActivityMs = nowMs;
+            bool erase = IsPenToolEraser || s.IsEraserTail || s.IsBarrelButtonPressed;
+            return ProcessInkOrErasePointer(in s, erase);
+        }
+
+        // Mouse
+        if (s.DeviceKind == InputDeviceKind.Mouse)
+        {
+            bool wantsPan = s.IsMiddleButtonPressed || s.IsSpacePressed || IsSpaceHeld;
+            if (s.Action == PointerAction.Pressed && wantsPan)
+            {
+                _activeMousePanPointerId = s.PointerId;
+                _lastPanX = s.ScreenX;
+                _lastPanY = s.ScreenY;
+                return default;
+            }
+            if (_activeMousePanPointerId == s.PointerId)
+            {
+                if (s.Action == PointerAction.Moved)
+                {
+                    float dx = s.ScreenX - _lastPanX;
+                    float dy = s.ScreenY - _lastPanY;
+                    _lastPanX = s.ScreenX;
+                    _lastPanY = s.ScreenY;
+                    return new ArbitratedAction(ArbiterActionKind.PanDelta, deltaX: dx, deltaY: dy, timestampUs: s.TimestampUs);
+                }
+                if (s.Action == PointerAction.Released)
+                {
+                    _activeMousePanPointerId = null;
+                    return default;
+                }
+            }
+
+            return ProcessInkOrErasePointer(in s, IsPenToolEraser);
+        }
+
+        return default;
+    }
+
+    public ArbitratedAction ResetOnFocusLoss()
+    {
+        _activeTouches.Clear();
+        _inTwoFingerGesture = false;
+        _activeMousePanPointerId = null;
+        if (_activeInkPointerId.HasValue)
+        {
+            bool wasErase = _activeInkIsEraser;
+            _activeInkPointerId = null;
+            _activeInkIsEraser = false;
+            return new ArbitratedAction(wasErase ? ArbiterActionKind.EraseEnd : ArbiterActionKind.DrawCancel);
+        }
+        return default;
+    }
+
+    private ArbitratedAction HandleCancelOrFocusLoss(uint pointerId, long timestampUs)
+    {
+        _activeTouches.Remove(pointerId);
+        if (_activeTouches.Count < 2) _inTwoFingerGesture = false;
+
+        if (_activeMousePanPointerId == pointerId)
+        {
+            _activeMousePanPointerId = null;
+        }
+
+        if (_activeInkPointerId == pointerId)
+        {
+            bool wasErase = _activeInkIsEraser;
+            _activeInkPointerId = null;
+            _activeInkIsEraser = false;
+            return new ArbitratedAction(wasErase ? ArbiterActionKind.EraseEnd : ArbiterActionKind.DrawCancel, timestampUs: timestampUs);
+        }
+
+        return default;
+    }
+
+    private ArbitratedAction ProcessInkOrErasePointer(in RawInputSample s, bool erase)
+    {
+        switch (s.Action)
+        {
+            case PointerAction.Pressed:
+                _activeInkPointerId = s.PointerId;
+                _activeInkIsEraser = erase;
+                return new ArbitratedAction(
+                    erase ? ArbiterActionKind.EraseStart : ArbiterActionKind.DrawStart,
+                    s.ScreenX, s.ScreenY, pressure: s.Pressure, tiltX: s.TiltX, tiltY: s.TiltY, timestampUs: s.TimestampUs);
+
+            case PointerAction.Moved:
+                if (_activeInkPointerId != s.PointerId) return default;
+                return new ArbitratedAction(
+                    _activeInkIsEraser ? ArbiterActionKind.EraseMove : ArbiterActionKind.DrawMove,
+                    s.ScreenX, s.ScreenY, pressure: s.Pressure, tiltX: s.TiltX, tiltY: s.TiltY, timestampUs: s.TimestampUs);
+
+            case PointerAction.Released:
+                if (_activeInkPointerId != s.PointerId) return default;
+                bool wasErase = _activeInkIsEraser;
+                _activeInkPointerId = null;
+                _activeInkIsEraser = false;
+                return new ArbitratedAction(
+                    wasErase ? ArbiterActionKind.EraseEnd : ArbiterActionKind.DrawEnd,
+                    s.ScreenX, s.ScreenY, pressure: s.Pressure, tiltX: s.TiltX, tiltY: s.TiltY, timestampUs: s.TimestampUs);
+
+            default:
+                return default;
+        }
+    }
+
+    private ArbitratedAction ProcessTouch(in RawInputSample s, long nowMs)
+    {
+        // Palm rejection: ignore touch when pen is active or was active within 400ms
+        if (_activeInkPointerId.HasValue || (nowMs - _lastPenActivityMs) < 400)
+        {
+            return default;
+        }
+
+        if (s.Action == PointerAction.Pressed)
+        {
+            _activeTouches[s.PointerId] = (s.ScreenX, s.ScreenY);
+            if (_activeTouches.Count == 2)
+            {
+                ComputeTwoFingerState(out _prevTouchMidX, out _prevTouchMidY, out _prevTouchDist);
+                _inTwoFingerGesture = true;
+            }
+            return default;
+        }
+
+        if (s.Action == PointerAction.Released)
+        {
+            _activeTouches.Remove(s.PointerId);
+            if (_activeTouches.Count < 2) _inTwoFingerGesture = false;
+            return default;
+        }
+
+        if (s.Action == PointerAction.Moved && _activeTouches.ContainsKey(s.PointerId))
+        {
+            _activeTouches[s.PointerId] = (s.ScreenX, s.ScreenY);
+            if (_inTwoFingerGesture && _activeTouches.Count == 2)
+            {
+                ComputeTwoFingerState(out float midX, out float midY, out float dist);
+                float dx = midX - _prevTouchMidX;
+                float dy = midY - _prevTouchMidY;
+                float zoomFactor = _prevTouchDist > 10f ? Math.Clamp(dist / _prevTouchDist, 0.85f, 1.18f) : 1.0f;
+
+                _prevTouchMidX = midX;
+                _prevTouchMidY = midY;
+                _prevTouchDist = dist;
+
+                if (MathF.Abs(zoomFactor - 1.0f) > 0.015f)
+                {
+                    return new ArbitratedAction(ArbiterActionKind.ZoomAt, midX, midY, dx, dy, zoomFactor: zoomFactor, timestampUs: s.TimestampUs);
+                }
+                return new ArbitratedAction(ArbiterActionKind.PanDelta, midX, midY, dx, dy, timestampUs: s.TimestampUs);
+            }
+        }
+
+        return default;
+    }
+
+    private void ComputeTwoFingerState(out float midX, out float midY, out float dist)
+    {
+        using var e = _activeTouches.Values.GetEnumerator();
+        e.MoveNext();
+        var a = e.Current;
+        e.MoveNext();
+        var b = e.Current;
+        midX = (a.X + b.X) * 0.5f;
+        midY = (a.Y + b.Y) * 0.5f;
+        float dx = b.X - a.X;
+        float dy = b.Y - a.Y;
+        dist = MathF.Sqrt(dx * dx + dy * dy);
+    }
+}
