@@ -67,7 +67,7 @@
         </Border>
 
         <!-- Main Canvas Host -->
-        <Grid Grid.Column="1">
+        <Grid x:Name="CanvasHostGrid" Grid.Column="1">
             <!-- Full-bleed hardware-accelerated tiled ink canvas -->
             <canvas:CanvasSwapChainPanel
                 x:Name="MainCanvasPanel"
@@ -75,338 +75,465 @@
                 HorizontalAlignment="Stretch"
                 VerticalAlignment="Stretch" />
 
-            <!-- GoodNotes Floating Frosted Acrylic Toolbar (top center) -->
+            <!-- Live TextBox Overlay (mounted only while actively editing, zero idle XAML bloat) -->
+            <Canvas x:Name="OverlayCanvas" IsHitTestVisible="True">
+                <Border
+                    x:Name="TextBoxEditorHost"
+                    Visibility="Collapsed"
+                    Background="#F8FFFFFF"
+                    BorderBrush="#2563EB"
+                    BorderThickness="2"
+                    CornerRadius="6"
+                    Padding="4">
+                    <TextBox
+                        x:Name="LiveTextBoxEditor"
+                        MinWidth="180"
+                        MinHeight="44"
+                        AcceptsReturn="True"
+                        TextWrapping="Wrap"
+                        BorderThickness="0"
+                        Background="Transparent"
+                        Foreground="#0F172A"
+                        FontSize="16"
+                        PlaceholderText="Type note text... (Ctrl+Enter to commit)"
+                        KeyDown="OnLiveTextBoxKeyDown"
+                        LostFocus="OnLiveTextBoxLostFocus" />
+                </Border>
+
+                <!-- Floating Contextual Lasso Action Bar -->
+                <Border
+                    x:Name="LassoActionBar"
+                    RequestedTheme="Dark"
+                    Visibility="Collapsed"
+                    Padding="6,4"
+                    CornerRadius="10"
+                    Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}"
+                    BorderBrush="#33FFFFFF"
+                    BorderThickness="1">
+                    <StackPanel Orientation="Horizontal" Spacing="4">
+                        <Button Content="Color" Padding="8,4" FontSize="12" CornerRadius="6" Click="OnLassoRecolorClick" ToolTipService.ToolTip="Apply Active Color to Selection" />
+                        <Button x:Name="BtnLassoCrop" Content="Crop" Padding="8,4" FontSize="12" CornerRadius="6" Visibility="Collapsed" Click="OnLassoCropImageClick" ToolTipService.ToolTip="Crop Selected Image" />
+                        <Button Content="Cut" Padding="8,4" FontSize="12" CornerRadius="6" Click="OnLassoCutClick" />
+                        <Button Content="Copy" Padding="8,4" FontSize="12" CornerRadius="6" Click="OnLassoCopyClick" />
+                        <Button Content="Paste" Padding="8,4" FontSize="12" CornerRadius="6" Click="OnLassoPasteClick" />
+                        <Button Content="Delete" Padding="8,4" FontSize="12" CornerRadius="6" Foreground="#F87171" Click="OnLassoDeleteClick" />
+                    </StackPanel>
+                </Border>
+
+                <!-- Floating PDF Native Text Selection Bar (Read-Only mode) -->
+                <Border
+                    x:Name="PdfSelectionBar"
+                    RequestedTheme="Dark"
+                    Visibility="Collapsed"
+                    Padding="6,4"
+                    CornerRadius="10"
+                    Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}"
+                    BorderBrush="#33FFFFFF"
+                    BorderThickness="1">
+                    <StackPanel Orientation="Horizontal" Spacing="4">
+                        <Button Content="Copy Text" Padding="8,4" FontSize="12" CornerRadius="6" Click="OnPdfCopyTextClick" />
+                        <Button Content="Highlight" Padding="8,4" FontSize="12" CornerRadius="6" Background="#33FFE600" Click="OnPdfHighlightTextClick" />
+                    </StackPanel>
+                </Border>
+            </Canvas>
+
+            <!-- Compact GoodNotes Floating Frosted Acrylic Toolbar (top center, zero horizontal scrollbar) -->
             <Border
                 x:Name="FloatingToolbar"
                 AutomationProperties.AutomationId="FloatingToolbar"
                 RequestedTheme="Dark"
                 HorizontalAlignment="Center"
                 VerticalAlignment="Top"
-                Margin="12,12,12,0"
-                Padding="10,6"
+                Margin="10,12,10,0"
+                Padding="8,5"
                 CornerRadius="14"
                 Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}"
                 BorderBrush="#260F172A"
                 BorderThickness="1">
-                <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
-                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-                        <!-- Sidebar Toggle -->
-                        <ToggleButton
-                            x:Name="TglPageSidebar"
-                            AutomationProperties.AutomationId="TogglePageSidebar"
-                            Padding="8,6"
-                            CornerRadius="8"
-                            ToolTipService.ToolTip="Pages / Outlines / Bookmarks"
-                            Click="OnTogglePageSidebarClick">
-                            <FontIcon Glyph="&#xE8A0;" FontSize="14" />
-                        </ToggleButton>
+                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                    <!-- Sidebar Toggle -->
+                    <ToggleButton
+                        x:Name="TglPageSidebar"
+                        AutomationProperties.AutomationId="TogglePageSidebar"
+                        Padding="7,6"
+                        CornerRadius="8"
+                        ToolTipService.ToolTip="Pages / Outlines / Bookmarks"
+                        Click="OnTogglePageSidebarClick">
+                        <FontIcon Glyph="&#xE8A0;" FontSize="14" />
+                    </ToggleButton>
 
-                        <!-- Undo / Redo -->
+                    <!-- Undo / Redo -->
+                    <Button
+                        x:Name="BtnUndo"
+                        AutomationProperties.AutomationId="BtnUndo"
+                        Padding="7,6"
+                        CornerRadius="8"
+                        IsEnabled="False"
+                        ToolTipService.ToolTip="Undo (Ctrl+Z)"
+                        Click="OnUndoClick">
+                        <FontIcon Glyph="&#xE7A7;" FontSize="14" />
+                    </Button>
+                    <Button
+                        x:Name="BtnRedo"
+                        AutomationProperties.AutomationId="BtnRedo"
+                        Padding="7,6"
+                        CornerRadius="8"
+                        IsEnabled="False"
+                        ToolTipService.ToolTip="Redo (Ctrl+Y)"
+                        Click="OnRedoClick">
+                        <FontIcon Glyph="&#xE7A6;" FontSize="14" />
+                    </Button>
+
+                    <!-- Editing Tools Group (hidden in Read-Only mode) -->
+                    <StackPanel x:Name="EditingToolsPanel" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                        <AppBarSeparator />
+
+                        <!-- Pen Selector with Brush Suite Popover -->
+                        <SplitButton
+                            x:Name="BtnPen"
+                            AutomationProperties.AutomationId="ToolPen"
+                            Padding="6,5"
+                            CornerRadius="8"
+                            ToolTipService.ToolTip="Pen (Fountain, Ball, Brush, Pencil — Hold ~450ms to snap shapes)"
+                            Click="OnToolPenClick">
+                            <StackPanel Orientation="Horizontal" Spacing="4">
+                                <FontIcon Glyph="&#xEE56;" FontSize="14" />
+                                <TextBlock x:Name="ActivePenLabel" Text="Pen" FontSize="11.5" VerticalAlignment="Center" />
+                            </StackPanel>
+                            <SplitButton.Flyout>
+                                <MenuFlyout>
+                                    <MenuFlyoutItem Text="Fountain Pen (Pressure + Sharp Tip)" Click="OnSelectFountainPenClick" />
+                                    <MenuFlyoutItem Text="Ball Pen (Consistent Width)" Click="OnSelectBallPenClick" />
+                                    <MenuFlyoutItem Text="Brush Pen (Calligraphy Pressure + Tilt)" Click="OnSelectBrushPenClick" />
+                                    <MenuFlyoutItem Text="Pencil (Soft Graphite Shading)" Click="OnSelectPencilClick" />
+                                </MenuFlyout>
+                            </SplitButton.Flyout>
+                        </SplitButton>
+
+                        <!-- Highlighter + Straight-Line Snap Popover -->
+                        <SplitButton
+                            x:Name="BtnHighlighter"
+                            AutomationProperties.AutomationId="ToolHighlighter"
+                            Padding="6,5"
+                            CornerRadius="8"
+                            ToolTipService.ToolTip="Highlighter (click chevron for Straight-Line Snap)"
+                            Click="OnToolHighlighterClick">
+                            <FontIcon Glyph="&#xE7E6;" FontSize="14" />
+                            <SplitButton.Flyout>
+                                <Flyout>
+                                    <StackPanel Spacing="8" Width="210">
+                                        <TextBlock Text="Highlighter Options" FontWeight="SemiBold" FontSize="13" />
+                                        <ToggleSwitch
+                                            x:Name="TglHighlighterSnap"
+                                            AutomationProperties.AutomationId="ToggleHighlighterSnap"
+                                            Header="Draw in Straight Line"
+                                            OnContent="Snap On"
+                                            OffContent="Freehand"
+                                            Toggled="OnHighlighterSnapToggled" />
+                                    </StackPanel>
+                                </Flyout>
+                            </SplitButton.Flyout>
+                        </SplitButton>
+
+                        <!-- Eraser SplitButton (Stroke / Precision / Standard / HL-Only / Clear Page) -->
+                        <SplitButton
+                            x:Name="BtnStrokeEraser"
+                            AutomationProperties.AutomationId="ToolStrokeEraser"
+                            Padding="6,5"
+                            CornerRadius="8"
+                            ToolTipService.ToolTip="Eraser (Stroke / Precision / Highlighter Only)"
+                            Click="OnToolStrokeEraserSplitClick">
+                            <FontIcon Glyph="&#xE75C;" FontSize="14" />
+                            <SplitButton.Flyout>
+                                <Flyout>
+                                    <StackPanel Spacing="8" Width="220">
+                                        <TextBlock Text="Eraser Mode" FontWeight="SemiBold" FontSize="13" />
+                                        <Button Content="Stroke Eraser (Whole Stroke)" HorizontalAlignment="Stretch" Click="OnToolStrokeEraserClick" />
+                                        <Button
+                                            x:Name="BtnPrecisionEraser"
+                                            AutomationProperties.AutomationId="ToolPrecisionEraser"
+                                            Content="Precision Eraser (Sub-Stroke)"
+                                            HorizontalAlignment="Stretch"
+                                            Click="OnToolPrecisionEraserClick" />
+                                        <Button Content="Standard Eraser" HorizontalAlignment="Stretch" Click="OnToolStandardEraserClick" />
+                                        <ToggleButton
+                                            x:Name="TglHighlighterOnly"
+                                            AutomationProperties.AutomationId="ToggleHighlighterOnly"
+                                            Content="Erase Highlighter Only"
+                                            HorizontalAlignment="Stretch"
+                                            Click="OnToggleHighlighterOnlyClick" />
+                                        <ToggleSwitch
+                                            x:Name="TglAutoDeselectEraser"
+                                            Header="Auto-Deselect Eraser"
+                                            OnContent="Return to Pen"
+                                            OffContent="Stay on Eraser"
+                                            Toggled="OnAutoDeselectEraserToggled" />
+                                        <Button
+                                            x:Name="BtnClearPage"
+                                            AutomationProperties.AutomationId="BtnClearPage"
+                                            Content="Clear Current Page"
+                                            Foreground="#F87171"
+                                            HorizontalAlignment="Stretch"
+                                            Click="OnClearPageClick" />
+                                    </StackPanel>
+                                </Flyout>
+                            </SplitButton.Flyout>
+                        </SplitButton>
+
+                        <!-- Shapes Tool (+ Fill Color toggle popover) -->
+                        <SplitButton
+                            x:Name="BtnShapes"
+                            AutomationProperties.AutomationId="ToolShapes"
+                            Padding="6,5"
+                            CornerRadius="8"
+                            ToolTipService.ToolTip="Shapes (Line, Arc, Circle, Rect, Triangle, Polygon)"
+                            Click="OnToolShapesClick">
+                            <FontIcon Glyph="&#xF158;" FontSize="14" />
+                            <SplitButton.Flyout>
+                                <Flyout>
+                                    <StackPanel Spacing="8" Width="210">
+                                        <TextBlock Text="Shapes Options" FontWeight="SemiBold" FontSize="13" />
+                                        <ToggleSwitch
+                                            x:Name="TglShapeFill"
+                                            Header="Fill Closed Shapes"
+                                            OnContent="20% Fill On"
+                                            OffContent="Outline Only"
+                                            Toggled="OnShapeFillToggled" />
+                                    </StackPanel>
+                                </Flyout>
+                            </SplitButton.Flyout>
+                        </SplitButton>
+
+                        <!-- Freehand Lasso Tool (+ Selective Filter popover) -->
+                        <SplitButton
+                            x:Name="BtnLasso"
+                            AutomationProperties.AutomationId="ToolLasso"
+                            Padding="6,5"
+                            CornerRadius="8"
+                            ToolTipService.ToolTip="Freehand Lasso (Move, Resize, Rotate, Recolor, Copy/Paste)"
+                            Click="OnToolLassoClick">
+                            <FontIcon Glyph="&#xEF20;" FontSize="14" />
+                            <SplitButton.Flyout>
+                                <Flyout>
+                                    <StackPanel Spacing="6" Width="210">
+                                        <TextBlock Text="Lasso Selection Filter" FontWeight="SemiBold" FontSize="13" />
+                                        <CheckBox x:Name="ChkLassoHandwriting" Content="Handwriting" IsChecked="True" Click="OnLassoFilterChanged" />
+                                        <CheckBox x:Name="ChkLassoImages" Content="Images" IsChecked="True" Click="OnLassoFilterChanged" />
+                                        <CheckBox x:Name="ChkLassoTextBoxes" Content="Text Boxes" IsChecked="True" Click="OnLassoFilterChanged" />
+                                        <CheckBox x:Name="ChkLassoTape" Content="Tape" IsChecked="True" Click="OnLassoFilterChanged" />
+                                        <Button Content="Paste Clipboard" HorizontalAlignment="Stretch" Click="OnLassoPasteClick" Margin="0,4,0,0" />
+                                    </StackPanel>
+                                </Flyout>
+                            </SplitButton.Flyout>
+                        </SplitButton>
+
+                        <!-- Text Box Tool -->
                         <Button
-                            x:Name="BtnUndo"
-                            AutomationProperties.AutomationId="BtnUndo"
-                            Padding="8,6"
+                            x:Name="BtnTextBox"
+                            AutomationProperties.AutomationId="ToolTextBox"
+                            Padding="7,6"
                             CornerRadius="8"
-                            IsEnabled="False"
-                            ToolTipService.ToolTip="Undo (Ctrl+Z)"
-                            Click="OnUndoClick">
-                            <FontIcon Glyph="&#xE7A7;" FontSize="14" />
+                            ToolTipService.ToolTip="Text Box (click canvas to place, double-click to edit)"
+                            Click="OnToolTextBoxClick">
+                            <FontIcon Glyph="&#xE8D2;" FontSize="14" />
                         </Button>
+
+                        <!-- Insert Image -->
                         <Button
-                            x:Name="BtnRedo"
-                            AutomationProperties.AutomationId="BtnRedo"
-                            Padding="8,6"
+                            x:Name="BtnInsertImage"
+                            AutomationProperties.AutomationId="BtnInsertImage"
+                            Padding="7,6"
                             CornerRadius="8"
-                            IsEnabled="False"
-                            ToolTipService.ToolTip="Redo (Ctrl+Y)"
-                            Click="OnRedoClick">
-                            <FontIcon Glyph="&#xE7A6;" FontSize="14" />
+                            ToolTipService.ToolTip="Insert Image (PNG/JPG/BMP/WebP)"
+                            Click="OnInsertImageClick">
+                            <FontIcon Glyph="&#xEB9F;" FontSize="14" />
                         </Button>
 
-                        <!-- Editing Tools Group (hidden in Read-Only mode) -->
-                        <StackPanel x:Name="EditingToolsPanel" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-                            <AppBarSeparator />
+                        <!-- Study Tape Tool -->
+                        <Button
+                            x:Name="BtnTape"
+                            AutomationProperties.AutomationId="ToolTape"
+                            Padding="7,6"
+                            CornerRadius="8"
+                            ToolTipService.ToolTip="Study Tape (drag to cover, tap to reveal/conceal)"
+                            Click="OnToolTapeClick">
+                            <FontIcon Glyph="&#xE762;" FontSize="14" />
+                        </Button>
 
-                            <!-- Pen Selector with Brush Suite Popover -->
-                            <SplitButton
-                                x:Name="BtnPen"
-                                AutomationProperties.AutomationId="ToolPen"
-                                Padding="8,5"
-                                CornerRadius="8"
-                                ToolTipService.ToolTip="Pen (click chevron for Fountain, Ball, Brush, Pencil)"
-                                Click="OnToolPenClick">
-                                <StackPanel Orientation="Horizontal" Spacing="5">
-                                    <FontIcon Glyph="&#xEE56;" FontSize="14" />
-                                    <TextBlock x:Name="ActivePenLabel" Text="Fountain" FontSize="12" VerticalAlignment="Center" />
-                                </StackPanel>
-                                <SplitButton.Flyout>
-                                    <MenuFlyout>
-                                        <MenuFlyoutItem Text="Fountain Pen (Pressure + Sharp Tip)" Click="OnSelectFountainPenClick" />
-                                        <MenuFlyoutItem Text="Ball Pen (Consistent Width)" Click="OnSelectBallPenClick" />
-                                        <MenuFlyoutItem Text="Brush Pen (Calligraphy Pressure + Tilt)" Click="OnSelectBrushPenClick" />
-                                        <MenuFlyoutItem Text="Pencil (Soft Graphite Shading)" Click="OnSelectPencilClick" />
-                                    </MenuFlyout>
-                                </SplitButton.Flyout>
-                            </SplitButton>
-
-                            <!-- Highlighter + Straight-Line Snap Popover -->
-                            <SplitButton
-                                x:Name="BtnHighlighter"
-                                AutomationProperties.AutomationId="ToolHighlighter"
-                                Padding="8,5"
-                                CornerRadius="8"
-                                ToolTipService.ToolTip="Highlighter (click chevron for Straight-Line Snap)"
-                                Click="OnToolHighlighterClick">
-                                <StackPanel Orientation="Horizontal" Spacing="5">
-                                    <FontIcon Glyph="&#xE7E6;" FontSize="14" />
-                                    <TextBlock Text="Highlight" FontSize="12" VerticalAlignment="Center" />
-                                </StackPanel>
-                                <SplitButton.Flyout>
-                                    <Flyout>
-                                        <StackPanel Spacing="8" Width="210">
-                                            <TextBlock Text="Highlighter Options" FontWeight="SemiBold" FontSize="13" />
-                                            <ToggleSwitch
-                                                x:Name="TglHighlighterSnap"
-                                                AutomationProperties.AutomationId="ToggleHighlighterSnap"
-                                                Header="Draw in Straight Line"
-                                                OnContent="Snap On"
-                                                OffContent="Freehand"
-                                                Toggled="OnHighlighterSnapToggled" />
-                                        </StackPanel>
-                                    </Flyout>
-                                </SplitButton.Flyout>
-                            </SplitButton>
-
-                            <!-- Eraser Suite -->
-                            <Button
-                                x:Name="BtnStrokeEraser"
-                                AutomationProperties.AutomationId="ToolStrokeEraser"
-                                Padding="8,5"
-                                CornerRadius="8"
-                                ToolTipService.ToolTip="Stroke Eraser"
-                                Click="OnToolStrokeEraserClick">
-                                <StackPanel Orientation="Horizontal" Spacing="4">
-                                    <FontIcon Glyph="&#xE75C;" FontSize="14" />
-                                    <TextBlock Text="Stroke" FontSize="12" VerticalAlignment="Center" />
-                                </StackPanel>
-                            </Button>
-
-                            <Button
-                                x:Name="BtnPrecisionEraser"
-                                AutomationProperties.AutomationId="ToolPrecisionEraser"
-                                Padding="8,5"
-                                CornerRadius="8"
-                                Content="Precision"
-                                FontSize="12"
-                                ToolTipService.ToolTip="Precision Sub-Stroke Eraser"
-                                Click="OnToolPrecisionEraserClick" />
-
-                            <ToggleButton
-                                x:Name="TglHighlighterOnly"
-                                AutomationProperties.AutomationId="ToggleHighlighterOnly"
-                                Padding="7,5"
-                                CornerRadius="8"
-                                Content="HL Only"
-                                FontSize="12"
-                                ToolTipService.ToolTip="Erase Highlighter Only"
-                                Click="OnToggleHighlighterOnlyClick" />
-
-                            <Button
-                                x:Name="BtnEraserOptions"
-                                Padding="6,5"
-                                CornerRadius="8"
-                                ToolTipService.ToolTip="More Eraser Options">
-                                <FontIcon Glyph="&#xE70D;" FontSize="11" />
-                                <Button.Flyout>
-                                    <Flyout>
-                                        <StackPanel Spacing="8" Width="210">
-                                            <TextBlock Text="Eraser Settings" FontWeight="SemiBold" FontSize="13" />
-                                            <Button Content="Standard Eraser Mode" HorizontalAlignment="Stretch" Click="OnToolStandardEraserClick" />
-                                            <ToggleSwitch
-                                                x:Name="TglAutoDeselectEraser"
-                                                Header="Auto-Deselect Eraser"
-                                                OnContent="Return to Pen"
-                                                OffContent="Stay on Eraser"
-                                                Toggled="OnAutoDeselectEraserToggled" />
-                                            <Button
-                                                x:Name="BtnClearPage"
-                                                AutomationProperties.AutomationId="BtnClearPage"
-                                                Content="Clear Current Page"
-                                                Foreground="#DC2626"
-                                                HorizontalAlignment="Stretch"
-                                                Click="OnClearPageClick" />
-                                        </StackPanel>
-                                    </Flyout>
-                                </Button.Flyout>
-                            </Button>
-
-                            <AppBarSeparator />
-
-                            <!-- 3 Quick-Access Color Preset Dots + ColorPicker/HEX -->
-                            <Button
-                                x:Name="BtnColorPreset0"
-                                AutomationProperties.AutomationId="ColorPreset0"
-                                Width="28" Height="28" Padding="0" CornerRadius="14"
-                                ToolTipService.ToolTip="Color Preset 1"
-                                Click="OnColorPreset0Click">
-                                <Ellipse x:Name="ColorDot0" Width="18" Height="18" Fill="#1A1A2E" />
-                            </Button>
-                            <Button
-                                x:Name="BtnColorPreset1"
-                                AutomationProperties.AutomationId="ColorPreset1"
-                                Width="28" Height="28" Padding="0" CornerRadius="14"
-                                ToolTipService.ToolTip="Color Preset 2"
-                                Click="OnColorPreset1Click">
-                                <Ellipse x:Name="ColorDot1" Width="18" Height="18" Fill="#2563EB" />
-                            </Button>
-                            <Button
-                                x:Name="BtnColorPreset2"
-                                AutomationProperties.AutomationId="ColorPreset2"
-                                Width="28" Height="28" Padding="0" CornerRadius="14"
-                                ToolTipService.ToolTip="Color Preset 3"
-                                Click="OnColorPreset2Click">
-                                <Ellipse x:Name="ColorDot2" Width="18" Height="18" Fill="#DC2626" />
-                            </Button>
-                            <Button
-                                x:Name="BtnColorPicker"
-                                AutomationProperties.AutomationId="BtnColorPicker"
-                                Width="28" Height="28" Padding="0" CornerRadius="14"
-                                ToolTipService.ToolTip="Custom Color / HEX">
-                                <FontIcon Glyph="&#xE790;" FontSize="13" />
-                                <Button.Flyout>
-                                    <Flyout>
-                                        <StackPanel Spacing="10">
-                                            <ColorPicker
-                                                x:Name="CustomColorPicker"
-                                                IsColorSliderVisible="True"
-                                                IsColorChannelTextInputVisible="False"
-                                                IsHexInputVisible="True"
-                                                IsAlphaEnabled="False"
-                                                ColorChanged="OnCustomColorChanged" />
-                                            <Button Content="Apply to Active Slot" HorizontalAlignment="Stretch" Style="{StaticResource AccentButtonStyle}" Click="OnApplyCustomColorClick" />
-                                        </StackPanel>
-                                    </Flyout>
-                                </Button.Flyout>
-                            </Button>
-
-                            <!-- 3 Quick-Access Thickness Presets + Slider -->
-                            <Button x:Name="BtnThickness0" AutomationProperties.AutomationId="ThicknessPreset0" Width="28" Height="28" Padding="0" CornerRadius="8" ToolTipService.ToolTip="Thin" Click="OnThickness0Click">
-                                <Ellipse Width="5" Height="5" Fill="#F8FAFC" />
-                            </Button>
-                            <Button x:Name="BtnThickness1" AutomationProperties.AutomationId="ThicknessPreset1" Width="28" Height="28" Padding="0" CornerRadius="8" ToolTipService.ToolTip="Medium" Click="OnThickness1Click">
-                                <Ellipse Width="9" Height="9" Fill="#F8FAFC" />
-                            </Button>
-                            <Button x:Name="BtnThickness2" AutomationProperties.AutomationId="ThicknessPreset2" Width="28" Height="28" Padding="0" CornerRadius="8" ToolTipService.ToolTip="Thick" Click="OnThickness2Click">
-                                <Ellipse Width="13" Height="13" Fill="#F8FAFC" />
-                            </Button>
-                            <Button Padding="6,5" CornerRadius="8" ToolTipService.ToolTip="Adjust Thickness">
-                                <FontIcon Glyph="&#xE9E9;" FontSize="12" />
-                                <Button.Flyout>
-                                    <Flyout>
-                                        <StackPanel Spacing="6" Width="200">
-                                            <TextBlock x:Name="ThicknessSliderLabel" Text="Thickness: 2.8 pt" FontSize="12" FontWeight="SemiBold" />
-                                            <Slider x:Name="ThicknessSlider" Minimum="0.8" Maximum="32" StepFrequency="0.2" Value="2.8" ValueChanged="OnThicknessSliderChanged" />
-                                        </StackPanel>
-                                    </Flyout>
-                                </Button.Flyout>
-                            </Button>
-                        </StackPanel>
+                        <!-- Laser Pointer (+ Dot / Trail popover) -->
+                        <SplitButton
+                            x:Name="BtnLaser"
+                            AutomationProperties.AutomationId="ToolLaser"
+                            Padding="6,5"
+                            CornerRadius="8"
+                            ToolTipService.ToolTip="Laser Pointer (Dot or Fading Trail)"
+                            Click="OnToolLaserClick">
+                            <FontIcon Glyph="&#xE7C8;" FontSize="14" Foreground="#F87171" />
+                            <SplitButton.Flyout>
+                                <MenuFlyout>
+                                    <MenuFlyoutItem Text="Laser Dot (Glowing Pointer)" Click="OnSelectLaserDotClick" />
+                                    <MenuFlyoutItem Text="Laser Trail (1.0s Fading Stroke)" Click="OnSelectLaserTrailClick" />
+                                </MenuFlyout>
+                            </SplitButton.Flyout>
+                        </SplitButton>
 
                         <AppBarSeparator />
 
-                        <!-- View & Document Controls -->
-                        <ToggleButton
-                            x:Name="TglScrollDirection"
-                            AutomationProperties.AutomationId="ToggleScrollDirection"
-                            Padding="7,5"
-                            CornerRadius="8"
-                            Content="Vert"
-                            FontSize="12"
-                            ToolTipService.ToolTip="Toggle Vertical / Horizontal Page Flow"
-                            Click="OnToggleScrollDirectionClick" />
-
-                        <ToggleButton
-                            x:Name="TglCanvasMode"
-                            AutomationProperties.AutomationId="ToggleCanvasMode"
-                            Padding="7,5"
-                            CornerRadius="8"
-                            Content="Infinite"
-                            FontSize="12"
-                            ToolTipService.ToolTip="Toggle Fixed Pages / Infinite Canvas"
-                            Click="OnToggleCanvasModeClick" />
-
-                        <ToggleButton
-                            x:Name="TglReadOnly"
-                            AutomationProperties.AutomationId="ToggleReadOnly"
-                            Padding="7,5"
-                            CornerRadius="8"
-                            ToolTipService.ToolTip="Read-Only Mode (scroll without accidental ink)"
-                            Click="OnToggleReadOnlyClick">
-                            <FontIcon Glyph="&#xE736;" FontSize="14" />
-                        </ToggleButton>
-
-                        <ToggleButton
-                            x:Name="TglZoomWindow"
-                            AutomationProperties.AutomationId="ToggleZoomWindow"
-                            Padding="7,5"
-                            CornerRadius="8"
-                            Content="Zoom"
-                            FontSize="12"
-                            ToolTipService.ToolTip="Zoom Window with Auto-Advance"
-                            Click="OnToggleZoomWindowClick" />
-
+                        <!-- 3 Quick-Access Color Preset Dots + ColorPicker/HEX -->
                         <Button
-                            x:Name="BtnExportPdf"
-                            AutomationProperties.AutomationId="BtnExportPdf"
-                            Padding="7,5"
-                            CornerRadius="8"
-                            Content="Export"
-                            FontSize="12"
-                            ToolTipService.ToolTip="Export Annotated Vector PDF"
-                            Click="OnExportPdfClick" />
-
+                            x:Name="BtnColorPreset0"
+                            AutomationProperties.AutomationId="ColorPreset0"
+                            Width="26" Height="26" Padding="0" CornerRadius="13"
+                            ToolTipService.ToolTip="Color Preset 1"
+                            Click="OnColorPreset0Click">
+                            <Ellipse x:Name="ColorDot0" Width="16" Height="16" Fill="#1A1A2E" />
+                        </Button>
                         <Button
-                            x:Name="BtnOpenPdf"
-                            AutomationProperties.AutomationId="BtnOpenPdf"
-                            Padding="7,5"
-                            CornerRadius="8"
-                            Content="PDF"
-                            FontSize="12"
-                            ToolTipService.ToolTip="Open 300-page PDF Fixture"
-                            Click="OnOpenPdfClick" />
-
+                            x:Name="BtnColorPreset1"
+                            AutomationProperties.AutomationId="ColorPreset1"
+                            Width="26" Height="26" Padding="0" CornerRadius="13"
+                            ToolTipService.ToolTip="Color Preset 2"
+                            Click="OnColorPreset1Click">
+                            <Ellipse x:Name="ColorDot1" Width="16" Height="16" Fill="#2563EB" />
+                        </Button>
                         <Button
-                            x:Name="BtnLoad10k"
-                            AutomationProperties.AutomationId="BtnLoad10k"
-                            Padding="7,5"
-                            CornerRadius="8"
-                            Content="10k"
-                            FontSize="12"
-                            ToolTipService.ToolTip="Load 10,000-Stroke Stress Fixture"
-                            Click="OnLoad10kClick" />
+                            x:Name="BtnColorPreset2"
+                            AutomationProperties.AutomationId="ColorPreset2"
+                            Width="26" Height="26" Padding="0" CornerRadius="13"
+                            ToolTipService.ToolTip="Color Preset 3"
+                            Click="OnColorPreset2Click">
+                            <Ellipse x:Name="ColorDot2" Width="16" Height="16" Fill="#DC2626" />
+                        </Button>
+                        <Button
+                            x:Name="BtnColorPicker"
+                            AutomationProperties.AutomationId="BtnColorPicker"
+                            Width="26" Height="26" Padding="0" CornerRadius="13"
+                            ToolTipService.ToolTip="Custom Color / HEX">
+                            <FontIcon Glyph="&#xE790;" FontSize="12" />
+                            <Button.Flyout>
+                                <Flyout>
+                                    <StackPanel Spacing="10">
+                                        <ColorPicker
+                                            x:Name="CustomColorPicker"
+                                            IsColorSliderVisible="True"
+                                            IsColorChannelTextInputVisible="False"
+                                            IsHexInputVisible="True"
+                                            IsAlphaEnabled="False"
+                                            ColorChanged="OnCustomColorChanged" />
+                                        <Button Content="Apply to Active Slot" HorizontalAlignment="Stretch" Style="{StaticResource AccentButtonStyle}" Click="OnApplyCustomColorClick" />
+                                    </StackPanel>
+                                </Flyout>
+                            </Button.Flyout>
+                        </Button>
 
-                        <ToggleButton
-                            x:Name="TglIndependentInput"
-                            AutomationProperties.AutomationId="ToggleIndependentInput"
-                            Padding="7,5"
-                            CornerRadius="8"
-                            Content="Indep"
-                            FontSize="12"
-                            IsChecked="True"
-                            ToolTipService.ToolTip="Independent Off-UI-Thread Input"
-                            Click="OnToggleIndependentInputClick" />
-
-                        <ToggleButton
-                            x:Name="TglTelemetryHud"
-                            AutomationProperties.AutomationId="ToggleTelemetryHud"
-                            Padding="7,5"
-                            CornerRadius="8"
-                            Content="HUD"
-                            FontSize="12"
-                            ToolTipService.ToolTip="Toggle Performance Telemetry HUD"
-                            Click="OnToggleTelemetryHudClick" />
+                        <!-- 3 Quick-Access Thickness Presets + Slider -->
+                        <Button x:Name="BtnThickness0" AutomationProperties.AutomationId="ThicknessPreset0" Width="26" Height="26" Padding="0" CornerRadius="8" ToolTipService.ToolTip="Thin" Click="OnThickness0Click">
+                            <Ellipse Width="5" Height="5" Fill="#F8FAFC" />
+                        </Button>
+                        <Button x:Name="BtnThickness1" AutomationProperties.AutomationId="ThicknessPreset1" Width="26" Height="26" Padding="0" CornerRadius="8" ToolTipService.ToolTip="Medium" Click="OnThickness1Click">
+                            <Ellipse Width="8" Height="8" Fill="#F8FAFC" />
+                        </Button>
+                        <Button x:Name="BtnThickness2" AutomationProperties.AutomationId="ThicknessPreset2" Width="26" Height="26" Padding="0" CornerRadius="8" ToolTipService.ToolTip="Thick" Click="OnThickness2Click">
+                            <Ellipse Width="12" Height="12" Fill="#F8FAFC" />
+                        </Button>
+                        <Button Padding="5,5" CornerRadius="8" ToolTipService.ToolTip="Adjust Thickness">
+                            <FontIcon Glyph="&#xE9E9;" FontSize="12" />
+                            <Button.Flyout>
+                                <Flyout>
+                                    <StackPanel Spacing="6" Width="200">
+                                        <TextBlock x:Name="ThicknessSliderLabel" Text="Thickness: 2.8 pt" FontSize="12" FontWeight="SemiBold" />
+                                        <Slider x:Name="ThicknessSlider" Minimum="0.8" Maximum="32" StepFrequency="0.2" Value="2.8" ValueChanged="OnThicknessSliderChanged" />
+                                    </StackPanel>
+                                </Flyout>
+                            </Button.Flyout>
+                        </Button>
                     </StackPanel>
-                </ScrollViewer>
+
+                    <AppBarSeparator />
+
+                    <!-- Zoom Window, Read-Only & More (...) Flyout -->
+                    <ToggleButton
+                        x:Name="TglZoomWindow"
+                        AutomationProperties.AutomationId="ToggleZoomWindow"
+                        Padding="7,6"
+                        CornerRadius="8"
+                        ToolTipService.ToolTip="Zoom Window with Auto-Advance"
+                        Click="OnToggleZoomWindowClick">
+                        <FontIcon Glyph="&#xE8A3;" FontSize="14" />
+                    </ToggleButton>
+
+                    <ToggleButton
+                        x:Name="TglReadOnly"
+                        AutomationProperties.AutomationId="ToggleReadOnly"
+                        Padding="7,6"
+                        CornerRadius="8"
+                        ToolTipService.ToolTip="Read-Only Mode (scroll, PDF text select, hyperlinks &amp; tape reveal)"
+                        Click="OnToggleReadOnlyClick">
+                        <FontIcon Glyph="&#xE736;" FontSize="14" />
+                    </ToggleButton>
+
+                    <!-- Sleek More (...) Flyout holding secondary & diagnostic controls -->
+                    <Button
+                        x:Name="BtnMoreMenu"
+                        AutomationProperties.AutomationId="BtnMoreMenu"
+                        Padding="7,6"
+                        CornerRadius="8"
+                        ToolTipService.ToolTip="More Options (Layout, PDF, Export, Diagnostics)">
+                        <FontIcon Glyph="&#xE712;" FontSize="14" />
+                        <Button.Flyout>
+                            <Flyout>
+                                <StackPanel Spacing="8" Width="230">
+                                    <TextBlock Text="Document &amp; View" FontWeight="SemiBold" FontSize="13" />
+                                    <ToggleButton
+                                        x:Name="TglScrollDirection"
+                                        AutomationProperties.AutomationId="ToggleScrollDirection"
+                                        Content="Scroll: Vertical"
+                                        HorizontalAlignment="Stretch"
+                                        Click="OnToggleScrollDirectionClick" />
+                                    <ToggleButton
+                                        x:Name="TglCanvasMode"
+                                        AutomationProperties.AutomationId="ToggleCanvasMode"
+                                        Content="Infinite Canvas Mode"
+                                        HorizontalAlignment="Stretch"
+                                        Click="OnToggleCanvasModeClick" />
+                                    <Button
+                                        x:Name="BtnOpenPdf"
+                                        AutomationProperties.AutomationId="BtnOpenPdf"
+                                        Content="Open 300-Page PDF Fixture"
+                                        HorizontalAlignment="Stretch"
+                                        Click="OnOpenPdfClick" />
+                                    <Button
+                                        x:Name="BtnExportPdf"
+                                        AutomationProperties.AutomationId="BtnExportPdf"
+                                        Content="Export Annotated Vector PDF"
+                                        HorizontalAlignment="Stretch"
+                                        Click="OnExportPdfClick" />
+                                    <Border Height="1" Background="#33FFFFFF" Margin="0,2" />
+                                    <TextBlock Text="Engine &amp; Diagnostics" FontWeight="SemiBold" FontSize="13" />
+                                    <Button
+                                        x:Name="BtnLoad10k"
+                                        AutomationProperties.AutomationId="BtnLoad10k"
+                                        Content="Load 10k-Stroke Stress Fixture"
+                                        HorizontalAlignment="Stretch"
+                                        Click="OnLoad10kClick" />
+                                    <ToggleButton
+                                        x:Name="TglIndependentInput"
+                                        AutomationProperties.AutomationId="ToggleIndependentInput"
+                                        Content="Independent Input Thread"
+                                        IsChecked="True"
+                                        HorizontalAlignment="Stretch"
+                                        Click="OnToggleIndependentInputClick" />
+                                    <ToggleButton
+                                        x:Name="TglTelemetryHud"
+                                        AutomationProperties.AutomationId="ToggleTelemetryHud"
+                                        Content="Performance Telemetry HUD"
+                                        HorizontalAlignment="Stretch"
+                                        Click="OnToggleTelemetryHudClick" />
+                                </StackPanel>
+                            </Flyout>
+                        </Button.Flyout>
+                    </Button>
+                </StackPanel>
             </Border>
 
             <!-- Zoom Window with Auto-Advance Guide Zone -->
