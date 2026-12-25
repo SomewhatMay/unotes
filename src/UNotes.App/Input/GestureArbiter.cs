@@ -76,6 +76,7 @@ public sealed class GestureArbiter
 
     public bool IsPenToolEraser { get; set; }
     public bool IsSpaceHeld { get; set; }
+    public bool IsReadOnly { get; set; }
 
     public ArbitratedAction Process(in RawInputSample s)
     {
@@ -106,6 +107,10 @@ public sealed class GestureArbiter
         if (s.DeviceKind == InputDeviceKind.Pen)
         {
             _lastPenActivityMs = nowMs;
+            if (IsReadOnly)
+            {
+                return ProcessReadOnlyDrag(in s);
+            }
             bool erase = IsPenToolEraser || s.IsEraserTail || s.IsBarrelButtonPressed;
             return ProcessInkOrErasePointer(in s, erase);
         }
@@ -113,7 +118,7 @@ public sealed class GestureArbiter
         // Mouse
         if (s.DeviceKind == InputDeviceKind.Mouse)
         {
-            bool wantsPan = s.IsMiddleButtonPressed || s.IsSpacePressed || IsSpaceHeld;
+            bool wantsPan = IsReadOnly || s.IsMiddleButtonPressed || s.IsSpacePressed || IsSpaceHeld;
             if (s.Action == PointerAction.Pressed && wantsPan)
             {
                 _activeMousePanPointerId = s.PointerId;
@@ -138,9 +143,38 @@ public sealed class GestureArbiter
                 }
             }
 
+            if (IsReadOnly) return default;
             return ProcessInkOrErasePointer(in s, IsPenToolEraser);
         }
 
+        return default;
+    }
+
+    private ArbitratedAction ProcessReadOnlyDrag(in RawInputSample s)
+    {
+        if (s.Action == PointerAction.Pressed)
+        {
+            _activeMousePanPointerId = s.PointerId;
+            _lastPanX = s.ScreenX;
+            _lastPanY = s.ScreenY;
+            return default;
+        }
+        if (_activeMousePanPointerId == s.PointerId)
+        {
+            if (s.Action == PointerAction.Moved)
+            {
+                float dx = s.ScreenX - _lastPanX;
+                float dy = s.ScreenY - _lastPanY;
+                _lastPanX = s.ScreenX;
+                _lastPanY = s.ScreenY;
+                return new ArbitratedAction(ArbiterActionKind.PanDelta, deltaX: dx, deltaY: dy, timestampUs: s.TimestampUs);
+            }
+            if (s.Action == PointerAction.Released)
+            {
+                _activeMousePanPointerId = null;
+                return default;
+            }
+        }
         return default;
     }
 

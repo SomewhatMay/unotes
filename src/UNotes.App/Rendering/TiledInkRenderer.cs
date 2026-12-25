@@ -1,7 +1,6 @@
 using System.Buffers;
 using System.Numerics;
 using Microsoft.Graphics.Canvas;
-using Microsoft.Graphics.Canvas.Brushes;
 using Microsoft.Graphics.Canvas.Effects;
 using Microsoft.Graphics.Canvas.Geometry;
 using UNotes.Core.Camera;
@@ -16,7 +15,8 @@ namespace UNotes.App.Rendering;
 /// <summary>
 /// Strictly owned by the single RenderThread. Manages CanvasDevice, CanvasSwapChain(s),
 /// 3-layer 512x512 CanvasRenderTarget LRU cache (Paper/PDF -> Multiply Highlighter -> Committed Ink),
-/// Wet Active-Stroke Overlay, Zoom Window rendering, and DXGI device-lost recovery.
+/// Wet Active-Stroke Overlay, multi-page fixed-page rendering with templates & paper colors,
+/// Zoom Window rendering with Auto-Advance guide zone, and DXGI device-lost recovery.
 /// </summary>
 public sealed class TiledInkRenderer : IDisposable
 {
@@ -226,20 +226,31 @@ public sealed class TiledInkRenderer : IDisposable
         RTreeIndex spatialIndex,
         Stroke? wetStroke,
         PaperTemplate paperTemplate,
-        RectD? zoomWindowWorldRect = null)
+        RectD? zoomWindowWorldRect = null,
+        PaperColor paperColor = PaperColor.White,
+        IReadOnlyList<PageLayoutRect>? pageLayouts = null,
+        IReadOnlyList<PageModel>? pages = null)
     {
         if (_device == null || _mainSwapChain == null) return;
-        RenderToSwapChain(_mainSwapChain, camera, spatialIndex, wetStroke, paperTemplate, zoomWindowWorldRect);
+        RenderToSwapChain(
+            _mainSwapChain, camera, spatialIndex, wetStroke, paperTemplate, paperColor,
+            pageLayouts, pages, zoomWindowWorldRect, showAutoAdvanceZone: false);
     }
 
     public void RenderZoomFrame(
         ViewportCamera zoomCamera,
         RTreeIndex spatialIndex,
         Stroke? wetStroke,
-        PaperTemplate paperTemplate)
+        PaperTemplate paperTemplate,
+        PaperColor paperColor = PaperColor.White,
+        IReadOnlyList<PageLayoutRect>? pageLayouts = null,
+        IReadOnlyList<PageModel>? pages = null,
+        bool showAutoAdvanceZone = true)
     {
         if (_device == null || _zoomSwapChain == null) return;
-        RenderToSwapChain(_zoomSwapChain, zoomCamera, spatialIndex, wetStroke, paperTemplate, zoomBoxOverlay: null);
+        RenderToSwapChain(
+            _zoomSwapChain, zoomCamera, spatialIndex, wetStroke, paperTemplate, paperColor,
+            pageLayouts, pages, zoomBoxOverlay: null, showAutoAdvanceZone);
     }
 
     private void RenderToSwapChain(
@@ -248,11 +259,19 @@ public sealed class TiledInkRenderer : IDisposable
         RTreeIndex spatialIndex,
         Stroke? wetStroke,
         PaperTemplate paperTemplate,
-        RectD? zoomBoxOverlay)
+        PaperColor paperColor,
+        IReadOnlyList<PageLayoutRect>? pageLayouts,
+        IReadOnlyList<PageModel>? pages,
+        RectD? zoomBoxOverlay,
+        bool showAutoAdvanceZone)
     {
+        var deskClear = paperColor == PaperColor.Dark
+            ? Color.FromArgb(255, 15, 23, 42)
+            : Color.FromArgb(255, 232, 236, 242);
+
         try
         {
-            using var ds = swapChain.CreateDrawingSession(Color.FromArgb(255, 240, 242, 246));
+            using var ds = swapChain.CreateDrawingSession(deskClear);
             int lod = camera.GetDiscreteLodBucket();
             var visibleWorld = camera.GetVisibleWorldRect();
 
@@ -260,7 +279,7 @@ public sealed class TiledInkRenderer : IDisposable
             {
                 if (!_tileCache.TryGet(tileKey, out var layers))
                 {
-                    layers = BuildTile(tileKey, spatialIndex, paperTemplate, camera.Mode);
+                    layers = BuildTile(tileKey, spatialIndex, paperTemplate, paperColor, camera.Mode, pageLayouts, pages);
                     _tileCache.Put(tileKey, layers, BytesPerCompositeTile);
                 }
 
@@ -269,7 +288,6 @@ public sealed class TiledInkRenderer : IDisposable
                 Vector2 botRight = camera.WorldToScreen(tileWorld.MaxX, tileWorld.MaxY);
                 var destRect = new Rect(topLeft.X, topLeft.Y, Math.Max(1, botRight.X - topLeft.X), Math.Max(1, botRight.Y - topLeft.Y));
 
-                // Single composited tile pass (Paper/PDF -> Multiply Highlighter -> Committed Ink)
                 ds.DrawImage(layers.CompositeLayer, destRect);
             }
 
@@ -288,6 +306,16 @@ public sealed class TiledInkRenderer : IDisposable
                 var rect = new Rect(tl.X, tl.Y, Math.Max(4, br.X - tl.X), Math.Max(4, br.Y - tl.Y));
                 ds.DrawRectangle(rect, Color.FromArgb(220, 37, 99, 235), 2.0f);
             }
+
+            // GoodNotes-style blue Auto-Advance guide zone on the right 30% of the Zoom Window
+            if (showAutoAdvanceZone)
+            {
+                float zoneX = (float)(camera.ViewportWidthDip * 0.70);
+                float zoneW = (float)(camera.ViewportWidthDip * 0.30);
+                float zoneH = (float)camera.ViewportHeightDip;
+                ds.FillRectangle(zoneX, 0, zoneW, zoneH, Color.FromArgb(26, 37, 99, 235));
+                ds.DrawLine(zoneX, 0, zoneX, zoneH, Color.FromArgb(140, 37, 99, 235), 1.5f);
+            }
         }
         catch (Exception ex) when (_device != null && _device.IsDeviceLost(ex.HResult))
         {
@@ -305,13 +333,19 @@ public sealed class TiledInkRenderer : IDisposable
         }
     }
 
-    private TileLayers BuildTile(TileKey key, RTreeIndex spatialIndex, PaperTemplate template, CanvasMode mode)
+    private TileLayers BuildTile(
+        TileKey key,
+        RTreeIndex spatialIndex,
+        PaperTemplate template,
+        PaperColor paperColor,
+        CanvasMode mode,
+        IReadOnlyList<PageLayoutRect>? pageLayouts,
+        IReadOnlyList<PageModel>? pages)
     {
         var composite = new CanvasRenderTarget(_device!, TileSize, TileSize, _mainDpi);
         var worldRect = key.GetWorldRect();
         float scale = (float)key.LodBucket;
 
-        // Query strokes intersecting this tile once
         _queryBuffer.Clear();
         spatialIndex.Query(in worldRect, _queryBuffer);
 
@@ -328,13 +362,11 @@ public sealed class TiledInkRenderer : IDisposable
 
         if (hasHighlighter && _scratchPaper != null && _scratchHighlighter != null)
         {
-            // Layer 1: Paper or PDF onto scratch target
             using (var pds = _scratchPaper.CreateDrawingSession())
             {
-                DrawTileBackground(pds, worldRect, scale, template, mode);
+                DrawTileBackground(pds, worldRect, scale, template, paperColor, mode, pageLayouts, pages);
             }
 
-            // Layer 2: Highlighters (white base for Multiply blend) onto scratch target
             using (var hds = _scratchHighlighter.CreateDrawingSession())
             {
                 hds.Clear(Color.FromArgb(255, 255, 255, 255));
@@ -346,7 +378,6 @@ public sealed class TiledInkRenderer : IDisposable
                 }
             }
 
-            // Composite Paper * Highlighter (Multiply) + Layer 3 Committed Ink ONCE into cached tile
             using var cds = composite.CreateDrawingSession();
             using var blend = new BlendEffect
             {
@@ -365,9 +396,8 @@ public sealed class TiledInkRenderer : IDisposable
         }
         else
         {
-            // Fast path: no highlighters in tile — render Paper/PDF + Committed Ink directly into cached tile
             using var cds = composite.CreateDrawingSession();
-            DrawTileBackground(cds, worldRect, scale, template, mode);
+            DrawTileBackground(cds, worldRect, scale, template, paperColor, mode, pageLayouts, pages);
             for (int i = 0; i < _queryBuffer.Count; i++)
             {
                 var s = _queryBuffer[i].Stroke;
@@ -382,9 +412,68 @@ public sealed class TiledInkRenderer : IDisposable
         };
     }
 
-    private void DrawTileBackground(CanvasDrawingSession ds, RectD worldRect, float scale, PaperTemplate template, CanvasMode mode)
+    private void DrawTileBackground(
+        CanvasDrawingSession ds,
+        RectD worldRect,
+        float scale,
+        PaperTemplate defaultTemplate,
+        PaperColor defaultPaperColor,
+        CanvasMode mode,
+        IReadOnlyList<PageLayoutRect>? pageLayouts,
+        IReadOnlyList<PageModel>? pages)
     {
-        ds.Clear(Color.FromArgb(255, 255, 255, 255));
+        if (mode == CanvasMode.FixedPages && pageLayouts != null && pageLayouts.Count > 0)
+        {
+            var deskBg = defaultPaperColor == PaperColor.Dark
+                ? Color.FromArgb(255, 15, 23, 42)
+                : Color.FromArgb(255, 232, 236, 242);
+            ds.Clear(deskBg);
+
+            for (int i = 0; i < pageLayouts.Count; i++)
+            {
+                var pl = pageLayouts[i];
+                var shadowCheck = pl.WorldRect.Inflate(10.0);
+                if (!worldRect.Intersects(shadowCheck)) continue;
+
+                float px = (float)((pl.WorldRect.MinX - worldRect.MinX) * scale);
+                float py = (float)((pl.WorldRect.MinY - worldRect.MinY) * scale);
+                float pw = (float)(pl.WorldRect.Width * scale);
+                float ph = (float)(pl.WorldRect.Height * scale);
+                var pageRectLocal = new Rect(px, py, pw, ph);
+
+                // Subtle drop shadow under each page
+                var shadowRect = new Rect(px + 3f * scale, py + 4f * scale, pw, ph);
+                ds.FillRectangle(shadowRect, Color.FromArgb(28, 15, 23, 42));
+
+                var pageModel = (pages != null && i < pages.Count) ? pages[i] : null;
+                var pageColor = pageModel?.PaperColor ?? defaultPaperColor;
+                var pageTemplate = pageModel?.Template ?? defaultTemplate;
+
+                using (ds.CreateLayer(1.0f, pageRectLocal))
+                {
+                    ds.FillRectangle(pageRectLocal, GetPaperFillColor(pageColor));
+
+                    if (_pdfPageBitmap != null && (_lastPdfTile == null || _lastPdfTile.PageIndex == pl.PageIndex))
+                    {
+                        ds.DrawImage(_pdfPageBitmap, pageRectLocal);
+                    }
+                    else
+                    {
+                        DrawPaperTemplate(ds, worldRect, pl.WorldRect, scale, pageTemplate, pageColor, mode);
+                    }
+                }
+
+                // Crisp page border
+                var borderCol = pageColor == PaperColor.Dark
+                    ? Color.FromArgb(80, 148, 163, 184)
+                    : Color.FromArgb(45, 15, 23, 42);
+                ds.DrawRectangle(pageRectLocal, borderCol, 1.0f);
+            }
+            return;
+        }
+
+        // InfiniteCanvas or fallback single-surface mode
+        ds.Clear(GetPaperFillColor(defaultPaperColor));
         if (_pdfPageBitmap != null)
         {
             var pdfWorld = new RectD(0, 0, 794.0, 1123.0);
@@ -398,45 +487,144 @@ public sealed class TiledInkRenderer : IDisposable
         }
         else
         {
-            DrawPaperTemplate(ds, worldRect, scale, template, mode);
+            DrawPaperTemplate(ds, worldRect, worldRect, scale, defaultTemplate, defaultPaperColor, mode);
         }
     }
 
-    private static void DrawPaperTemplate(CanvasDrawingSession ds, RectD worldRect, float scale, PaperTemplate template, CanvasMode mode)
+    private static Color GetPaperFillColor(PaperColor color) => color switch
     {
-        var lineColor = Color.FromArgb(255, 226, 232, 240);
+        PaperColor.Cream => Color.FromArgb(255, 253, 248, 236),
+        PaperColor.Dark => Color.FromArgb(255, 30, 36, 48),
+        _ => Color.FromArgb(255, 255, 255, 255)
+    };
+
+    private static Color GetPaperLineColor(PaperColor color) => color switch
+    {
+        PaperColor.Cream => Color.FromArgb(255, 226, 217, 198),
+        PaperColor.Dark => Color.FromArgb(255, 51, 65, 85),
+        _ => Color.FromArgb(255, 226, 232, 240)
+    };
+
+    private static Color GetPaperMarginColor(PaperColor color) => color switch
+    {
+        PaperColor.Dark => Color.FromArgb(140, 248, 113, 113),
+        _ => Color.FromArgb(160, 248, 113, 113)
+    };
+
+    private static void DrawPaperTemplate(
+        CanvasDrawingSession ds,
+        RectD tileWorldRect,
+        RectD pageWorldRect,
+        float scale,
+        PaperTemplate template,
+        PaperColor paperColor,
+        CanvasMode mode)
+    {
+        if (template == PaperTemplate.Blank) return;
+
+        var lineColor = GetPaperLineColor(paperColor);
+        var marginColor = GetPaperMarginColor(paperColor);
+
         if (template == PaperTemplate.Ruled)
         {
             const double spacing = 32.0;
-            double firstY = Math.Floor(worldRect.MinY / spacing) * spacing;
-            for (double y = firstY; y <= worldRect.MaxY; y += spacing)
+            double originY = mode == CanvasMode.FixedPages ? pageWorldRect.MinY : 0.0;
+            double firstY = originY + Math.Floor((tileWorldRect.MinY - originY) / spacing) * spacing;
+            for (double y = firstY; y <= tileWorldRect.MaxY; y += spacing)
             {
-                float sy = (float)((y - worldRect.MinY) * scale);
+                if (mode == CanvasMode.FixedPages && y < pageWorldRect.MinY + 48.0) continue;
+                float sy = (float)((y - tileWorldRect.MinY) * scale);
                 ds.DrawLine(0, sy, TileSize, sy, lineColor, 1.0f);
             }
             if (mode == CanvasMode.FixedPages)
             {
-                float marginX = (float)((64.0 - worldRect.MinX) * scale);
+                float marginX = (float)((pageWorldRect.MinX + 64.0 - tileWorldRect.MinX) * scale);
                 if (marginX >= 0 && marginX <= TileSize)
                 {
-                    ds.DrawLine(marginX, 0, marginX, TileSize, Color.FromArgb(160, 248, 113, 113), 1.0f);
+                    ds.DrawLine(marginX, 0, marginX, TileSize, marginColor, 1.0f);
                 }
             }
         }
         else if (template == PaperTemplate.Grid)
         {
             const double spacing = 28.0;
-            double firstX = Math.Floor(worldRect.MinX / spacing) * spacing;
-            double firstY = Math.Floor(worldRect.MinY / spacing) * spacing;
-            for (double x = firstX; x <= worldRect.MaxX; x += spacing)
+            double ox = mode == CanvasMode.FixedPages ? pageWorldRect.MinX : 0.0;
+            double oy = mode == CanvasMode.FixedPages ? pageWorldRect.MinY : 0.0;
+            double firstX = ox + Math.Floor((tileWorldRect.MinX - ox) / spacing) * spacing;
+            double firstY = oy + Math.Floor((tileWorldRect.MinY - oy) / spacing) * spacing;
+            for (double x = firstX; x <= tileWorldRect.MaxX; x += spacing)
             {
-                float sx = (float)((x - worldRect.MinX) * scale);
+                float sx = (float)((x - tileWorldRect.MinX) * scale);
                 ds.DrawLine(sx, 0, sx, TileSize, lineColor, 1.0f);
             }
-            for (double y = firstY; y <= worldRect.MaxY; y += spacing)
+            for (double y = firstY; y <= tileWorldRect.MaxY; y += spacing)
             {
-                float sy = (float)((y - worldRect.MinY) * scale);
+                float sy = (float)((y - tileWorldRect.MinY) * scale);
                 ds.DrawLine(0, sy, TileSize, sy, lineColor, 1.0f);
+            }
+        }
+        else if (template == PaperTemplate.Dotted)
+        {
+            const double spacing = 28.0;
+            double ox = mode == CanvasMode.FixedPages ? pageWorldRect.MinX : 0.0;
+            double oy = mode == CanvasMode.FixedPages ? pageWorldRect.MinY : 0.0;
+            double firstX = ox + Math.Floor((tileWorldRect.MinX - ox) / spacing) * spacing;
+            double firstY = oy + Math.Floor((tileWorldRect.MinY - oy) / spacing) * spacing;
+            float r = Math.Max(1.1f, 1.2f * scale);
+            var dotColor = paperColor == PaperColor.Dark
+                ? Color.FromArgb(255, 71, 85, 105)
+                : Color.FromArgb(255, 180, 190, 205);
+
+            for (double y = firstY; y <= tileWorldRect.MaxY; y += spacing)
+            {
+                float sy = (float)((y - tileWorldRect.MinY) * scale);
+                for (double x = firstX; x <= tileWorldRect.MaxX; x += spacing)
+                {
+                    float sx = (float)((x - tileWorldRect.MinX) * scale);
+                    ds.FillCircle(sx, sy, r, dotColor);
+                }
+            }
+        }
+        else if (template == PaperTemplate.Cornell)
+        {
+            double headerY = pageWorldRect.MinY + 96.0;
+            double summaryY = pageWorldRect.MaxY - 160.0;
+            double cueX = pageWorldRect.MinX + pageWorldRect.Width * 0.28;
+
+            // Ruled body lines between header and summary
+            const double spacing = 30.0;
+            double firstY = headerY + Math.Max(0, Math.Floor((tileWorldRect.MinY - headerY) / spacing)) * spacing;
+            for (double y = firstY; y <= Math.Min(tileWorldRect.MaxY, summaryY); y += spacing)
+            {
+                if (y <= headerY + 1.0) continue;
+                float sy = (float)((y - tileWorldRect.MinY) * scale);
+                ds.DrawLine(0, sy, TileSize, sy, lineColor, 1.0f);
+            }
+
+            // Header divider
+            float hSy = (float)((headerY - tileWorldRect.MinY) * scale);
+            if (hSy >= 0 && hSy <= TileSize)
+            {
+                ds.DrawLine(0, hSy, TileSize, hSy, marginColor, 1.5f);
+            }
+
+            // Summary divider
+            float sSy = (float)((summaryY - tileWorldRect.MinY) * scale);
+            if (sSy >= 0 && sSy <= TileSize)
+            {
+                ds.DrawLine(0, sSy, TileSize, sSy, marginColor, 1.5f);
+            }
+
+            // Cue column divider
+            float cSx = (float)((cueX - tileWorldRect.MinX) * scale);
+            if (cSx >= 0 && cSx <= TileSize)
+            {
+                float topY = Math.Clamp(hSy, 0, TileSize);
+                float botY = Math.Clamp(sSy, 0, TileSize);
+                if (botY > topY)
+                {
+                    ds.DrawLine(cSx, topY, cSx, botY, marginColor, 1.5f);
+                }
             }
         }
     }
@@ -461,6 +649,13 @@ public sealed class TiledInkRenderer : IDisposable
             pb.EndFigure(CanvasFigureLoop.Closed);
             using var geom = CanvasGeometry.CreatePath(pb);
             var c = ArgbToColor(stroke.ColorArgb);
+
+            float alphaMul = StrokeTessellator.ComputeAlphaMultiplier(stroke);
+            if (alphaMul < 0.999f)
+            {
+                c = Color.FromArgb((byte)Math.Clamp((int)(c.A * alphaMul), 10, 255), c.R, c.G, c.B);
+            }
+
             ds.FillGeometry(geom, c);
         }
         finally

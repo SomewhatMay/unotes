@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Threading.Channels;
 using Microsoft.Graphics.Canvas;
 using UNotes.App.Input;
@@ -11,7 +12,7 @@ namespace UNotes.App.Rendering;
 
 /// <summary>
 /// Strict single-owner render thread consuming immutable RenderCmds and RawInputSamples.
-/// Owns TiledInkRenderer, RTreeIndex, EraseEngine, ViewportCamera, and ZoomCamera.
+/// Owns TiledInkRenderer, RTreeIndex, EraseEngine, ViewportCamera, ZoomCamera, and PageLayoutEngine.
 /// </summary>
 public sealed class RenderThread : IDisposable
 {
@@ -26,16 +27,31 @@ public sealed class RenderThread : IDisposable
     private readonly EraseEngine _eraseEngine = new();
     private readonly GestureArbiter _arbiter = new();
     private readonly StrokeStabilizer _stabilizer = new();
+    private readonly PageLayoutEngine _pageLayout = new();
     private readonly List<Stroke> _strokes = new();
+    private readonly Dictionary<Guid, Stroke> _strokesById = new();
+    private List<PageModel> _pages = new();
 
     private readonly ViewportCamera _mainCamera = new();
     private readonly ViewportCamera _zoomCamera = new() { ViewportWidthDip = 420, ViewportHeightDip = 200 };
 
     private StrokeTool _activeTool = StrokeTool.FountainPen;
+    private StrokeTool _lastNonEraserTool = StrokeTool.FountainPen;
     private EraserMode _eraserMode = EraserMode.Stroke;
     private bool _highlighterOnly;
+    private bool _highlighterSnap;
+    private bool _autoDeselectEraser;
     private bool _zoomWindowEnabled;
+    private bool _zoomAutoAdvance = true;
     private PaperTemplate _paperTemplate = PaperTemplate.Ruled;
+    private PaperColor _paperColor = PaperColor.White;
+
+    private uint _penColorArgb = 0xFF1A1A2E;
+    private float _penBaseWidth = 2.8f;
+    private float _penTipSharpness = 0.55f;
+    private uint _highlighterColorArgb = 0x66FFE600;
+    private float _highlighterBaseWidth = 18.0f;
+
     private long _nextZOrder = 1;
     private long _latestMainResizeGen;
     private long _latestZoomResizeGen;
@@ -46,6 +62,8 @@ public sealed class RenderThread : IDisposable
     private bool _isErasing;
     private double _lastEraseWorldX;
     private double _lastEraseWorldY;
+    private readonly List<Stroke> _eraseGestureRemoved = new();
+    private readonly List<Stroke> _eraseGestureAdded = new();
 
     // Telemetry ring buffers
     private readonly double[] _frameTimesMs = new double[240];
@@ -67,6 +85,10 @@ public sealed class RenderThread : IDisposable
     public ChannelWriter<RawInputSample> Inputs => _inputChannel.Writer;
     public TelemetrySnapshot LatestTelemetry => _latestTelemetry;
 
+    public Action<Stroke>? OnStrokeCommitted { get; set; }
+    public Action<IReadOnlyList<Stroke>, IReadOnlyList<Stroke>>? OnEraseCommitted { get; set; }
+    public Action? OnEraserAutoDeselected { get; set; }
+
     public RenderThread(
         Action<CanvasSwapChain?> attachMainSwapChain,
         Action<CanvasSwapChain?> attachZoomSwapChain)
@@ -75,6 +97,9 @@ public sealed class RenderThread : IDisposable
         _zoomCamera.SetZoomDirect(2.5);
         _zoomCamera.WorldX = 60;
         _zoomCamera.WorldY = 60;
+
+        _pages.Add(new PageModel { PageIndex = 0 });
+        _pageLayout.UpdateLayout(_pages, ScrollDirection.Vertical);
 
         _latestTelemetry = new TelemetrySnapshot(
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, false, false, 0, CanvasMode.FixedPages, "Fountain Pen");
@@ -106,7 +131,6 @@ public sealed class RenderThread : IDisposable
             {
                 bool processedAny = false;
 
-                // Drain control commands
                 while (_cmdChannel.Reader.TryRead(out var cmd))
                 {
                     processedAny = true;
@@ -121,7 +145,6 @@ public sealed class RenderThread : IDisposable
 
                 if (!_running) break;
 
-                // Drain raw input samples
                 while (_inputChannel.Reader.TryRead(out var sample))
                 {
                     processedAny = true;
@@ -130,7 +153,6 @@ public sealed class RenderThread : IDisposable
                     dirty = true;
                 }
 
-                // Update input Hz every 250ms
                 long nowTicks = Stopwatch.GetTimestamp();
                 double elapsedSec = (nowTicks - _inputWindowStartTicks) / (double)Stopwatch.Frequency;
                 if (elapsedSec >= 0.25)
@@ -144,10 +166,14 @@ public sealed class RenderThread : IDisposable
                 {
                     long f0 = Stopwatch.GetTimestamp();
                     RectD? zoomBox = _zoomWindowEnabled ? _zoomCamera.GetVisibleWorldRect() : null;
-                    _renderer.RenderMainFrame(_mainCamera, _spatialIndex, _wetStrokePreview, _paperTemplate, zoomBox);
+                    _renderer.RenderMainFrame(
+                        _mainCamera, _spatialIndex, _wetStrokePreview, _paperTemplate, zoomBox,
+                        _paperColor, _pageLayout.Layouts, _pages);
                     if (_zoomWindowEnabled)
                     {
-                        _renderer.RenderZoomFrame(_zoomCamera, _spatialIndex, _wetStrokePreview, _paperTemplate);
+                        _renderer.RenderZoomFrame(
+                            _zoomCamera, _spatialIndex, _wetStrokePreview, _paperTemplate,
+                            _paperColor, _pageLayout.Layouts, _pages, _zoomAutoAdvance);
                     }
                     long f1 = Stopwatch.GetTimestamp();
 
@@ -198,6 +224,7 @@ public sealed class RenderThread : IDisposable
 
             case SetToolCmd t:
                 _activeTool = t.Tool;
+                if (!t.IsEraser) _lastNonEraserTool = t.Tool;
                 _arbiter.IsPenToolEraser = t.IsEraser;
                 break;
 
@@ -210,10 +237,75 @@ public sealed class RenderThread : IDisposable
                 _highlighterOnly = hl.HighlighterOnly;
                 break;
 
+            case SetHighlighterSnapCmd hs:
+                _highlighterSnap = hs.Enabled;
+                break;
+
+            case SetPenStyleCmd ps:
+                if (ps.ForHighlighter)
+                {
+                    _highlighterColorArgb = ps.ColorArgb;
+                    _highlighterBaseWidth = ps.BaseWidth;
+                }
+                else
+                {
+                    _penColorArgb = ps.ColorArgb;
+                    _penBaseWidth = ps.BaseWidth;
+                    _penTipSharpness = ps.TipSharpness;
+                }
+                break;
+
+            case SetPaperStyleCmd paper:
+                _paperTemplate = paper.Template;
+                _paperColor = paper.PaperColor;
+                foreach (var p in _pages)
+                {
+                    p.Template = paper.Template;
+                    p.PaperColor = paper.PaperColor;
+                }
+                _renderer.InvalidateAllTiles();
+                break;
+
+            case SetPagesCmd pagesCmd:
+                _pages = pagesCmd.Pages.ToList();
+                _pageLayout.UpdateLayout(_pages, pagesCmd.ScrollDirection);
+                _renderer.InvalidateAllTiles();
+                break;
+
+            case NavigateToPageCmd nav:
+                if (_mainCamera.Mode == CanvasMode.FixedPages && _pageLayout.Layouts.Count > 0)
+                {
+                    var rect = _pageLayout.GetPageRect(nav.PageIndex);
+                    _mainCamera.WorldX = rect.MinX - Math.Max(0, (_mainCamera.ViewportWidthDip / _mainCamera.Zoom - rect.Width) * 0.5);
+                    _mainCamera.WorldY = rect.MinY - 20.0;
+                }
+                break;
+
+            case SetReadOnlyCmd ro:
+                _arbiter.IsReadOnly = ro.ReadOnly;
+                if (ro.ReadOnly)
+                {
+                    _wetPoints.Clear();
+                    _wetStrokePreview = null;
+                    _isErasing = false;
+                }
+                break;
+
+            case SetAutoDeselectEraserCmd ad:
+                _autoDeselectEraser = ad.Enabled;
+                break;
+
+            case SetZoomAutoAdvanceCmd za:
+                _zoomAutoAdvance = za.Enabled;
+                break;
+
             case SetCanvasModeCmd cm:
                 _mainCamera.Mode = cm.Mode;
                 _zoomCamera.Mode = cm.Mode;
-                _paperTemplate = cm.Mode == CanvasMode.InfiniteCanvas ? PaperTemplate.Grid : PaperTemplate.Ruled;
+                if (cm.Mode == CanvasMode.InfiniteCanvas && _paperTemplate == PaperTemplate.Ruled)
+                {
+                    _paperTemplate = PaperTemplate.Grid;
+                }
                 _renderer.InvalidateAllTiles();
                 break;
 
@@ -221,17 +313,78 @@ public sealed class RenderThread : IDisposable
                 if (load.ReplaceExisting)
                 {
                     _strokes.Clear();
+                    _strokesById.Clear();
                     _spatialIndex.Clear();
                 }
-                _strokes.AddRange(load.Strokes);
-                _spatialIndex.BulkLoad(_strokes);
-                _nextZOrder = Math.Max(_nextZOrder, _strokes.Count + 10);
+                foreach (var s in load.Strokes)
+                {
+                    _strokes.Add(s);
+                    _strokesById[s.Id] = s;
+                    if (s.ZOrder >= _nextZOrder) _nextZOrder = s.ZOrder + 1;
+                }
+                _spatialIndex.BulkLoad(_strokes.Where(s => !s.IsDeleted));
                 _renderer.InvalidateAllTiles();
                 break;
 
-            case ClearPageCmd:
-                _strokes.Clear();
-                _spatialIndex.Clear();
+            case ApplyStrokeMutationCmd mut:
+                if (mut.DeletedIds != null)
+                {
+                    foreach (var id in mut.DeletedIds)
+                    {
+                        if (_strokesById.TryGetValue(id, out var existing))
+                        {
+                            existing.IsDeleted = true;
+                            _spatialIndex.Remove(id);
+                            _renderer.InvalidateWorldRect(0, existing.Bounds);
+                        }
+                    }
+                }
+                if (mut.Added != null)
+                {
+                    foreach (var s in mut.Added)
+                    {
+                        s.IsDeleted = false;
+                        if (!_strokesById.ContainsKey(s.Id))
+                        {
+                            _strokes.Add(s);
+                            _strokesById[s.Id] = s;
+                        }
+                        _spatialIndex.Insert(s);
+                        _renderer.InvalidateWorldRect(0, s.Bounds);
+                    }
+                }
+                break;
+
+            case ClearPageCmd clear:
+                if (clear.PageIndex.HasValue)
+                {
+                    int targetPage = clear.PageIndex.Value;
+                    var removed = new List<Stroke>();
+                    foreach (var s in _strokes)
+                    {
+                        if (!s.IsDeleted && s.PageIndex == targetPage)
+                        {
+                            s.IsDeleted = true;
+                            _spatialIndex.Remove(s.Id);
+                            removed.Add(s);
+                        }
+                    }
+                    if (removed.Count > 0)
+                    {
+                        OnEraseCommitted?.Invoke(removed, Array.Empty<Stroke>());
+                    }
+                }
+                else
+                {
+                    var removed = _strokes.Where(s => !s.IsDeleted).ToList();
+                    _strokes.Clear();
+                    _strokesById.Clear();
+                    _spatialIndex.Clear();
+                    if (removed.Count > 0)
+                    {
+                        OnEraseCommitted?.Invoke(removed, Array.Empty<Stroke>());
+                    }
+                }
                 _wetPoints.Clear();
                 _wetStrokePreview = null;
                 _renderer.InvalidateAllTiles();
@@ -260,7 +413,9 @@ public sealed class RenderThread : IDisposable
                 bool ok = _renderer.RecoverFromDeviceLost();
                 if (ok)
                 {
-                    _renderer.RenderMainFrame(_mainCamera, _spatialIndex, _wetStrokePreview, _paperTemplate);
+                    _renderer.RenderMainFrame(
+                        _mainCamera, _spatialIndex, _wetStrokePreview, _paperTemplate,
+                        null, _paperColor, _pageLayout.Layouts, _pages);
                 }
                 sw.Stop();
                 _deviceLostRecovered = ok;
@@ -313,8 +468,6 @@ public sealed class RenderThread : IDisposable
             {
                 if (_wetPoints.Count > 0)
                 {
-                    // Append the exact unfiltered lift-off point so fast strokes (e.g. closing an 'O')
-                    // never stop short of where the pen actually left the glass.
                     var (wx, wy) = _mainCamera.ScreenToWorld(action.ScreenX, action.ScreenY);
                     var last = _wetPoints[_wetPoints.Count - 1];
                     double dx = wx - last.X;
@@ -327,8 +480,33 @@ public sealed class RenderThread : IDisposable
 
                     var committed = BuildStrokeFromWetPoints();
                     _strokes.Add(committed);
+                    _strokesById[committed.Id] = committed;
                     _spatialIndex.Insert(committed);
                     _renderer.InvalidateWorldRect(0, committed.Bounds);
+                    OnStrokeCommitted?.Invoke(committed);
+
+                    // GoodNotes Zoom Window Auto-Advance: lifting pen past 70% right edge advances zoom camera
+                    if (_zoomWindowEnabled && _zoomAutoAdvance && committed.Points.Length > 0)
+                    {
+                        var (endX, endY) = committed.GetWorldXY(committed.Points.Length - 1);
+                        var zr = _zoomCamera.GetVisibleWorldRect();
+                        if (zr.Contains(endX, endY) && endX >= zr.MinX + zr.Width * 0.70)
+                        {
+                            double stepX = zr.Width * 0.60;
+                            double nextX = _zoomCamera.WorldX + stepX;
+                            var pageRect = _pageLayout.GetPageRect(committed.PageIndex);
+                            if (_mainCamera.Mode == CanvasMode.FixedPages && nextX + zr.Width * 0.4 > pageRect.MaxX)
+                            {
+                                // Wrap to next line on left margin
+                                _zoomCamera.WorldX = pageRect.MinX + 40.0;
+                                _zoomCamera.WorldY += Math.Max(48.0, zr.Height * 0.55);
+                            }
+                            else
+                            {
+                                _zoomCamera.WorldX = nextX;
+                            }
+                        }
+                    }
                 }
                 _wetPoints.Clear();
                 _wetStrokePreview = null;
@@ -343,6 +521,8 @@ public sealed class RenderThread : IDisposable
             {
                 var (wx, wy) = _mainCamera.ScreenToWorld(action.ScreenX, action.ScreenY);
                 _isErasing = true;
+                _eraseGestureRemoved.Clear();
+                _eraseGestureAdded.Clear();
                 _lastEraseWorldX = wx;
                 _lastEraseWorldY = wy;
                 RunEraseStep(wx, wy, wx, wy);
@@ -358,8 +538,23 @@ public sealed class RenderThread : IDisposable
                 break;
             }
             case ArbiterActionKind.EraseEnd:
+            {
                 _isErasing = false;
+                if (_eraseGestureRemoved.Count > 0 || _eraseGestureAdded.Count > 0)
+                {
+                    OnEraseCommitted?.Invoke(_eraseGestureRemoved.ToArray(), _eraseGestureAdded.ToArray());
+                    _eraseGestureRemoved.Clear();
+                    _eraseGestureAdded.Clear();
+
+                    if (_autoDeselectEraser && _arbiter.IsPenToolEraser)
+                    {
+                        _arbiter.IsPenToolEraser = false;
+                        _activeTool = _lastNonEraserTool;
+                        OnEraserAutoDeselected?.Invoke();
+                    }
+                }
                 break;
+            }
 
             case ArbiterActionKind.PanDelta:
                 _mainCamera.PanByScreenDelta(action.DeltaX, action.DeltaY);
@@ -382,9 +577,15 @@ public sealed class RenderThread : IDisposable
         _lastEraseMs = (t1 - t0) * (1000.0 / Stopwatch.Frequency);
         if (res.AnyChanged)
         {
+            foreach (var rem in res.RemovedStrokes)
+            {
+                _eraseGestureRemoved.Add(rem);
+            }
             foreach (var frag in res.AddedFragments)
             {
                 _strokes.Add(frag);
+                _strokesById[frag.Id] = frag;
+                _eraseGestureAdded.Add(frag);
             }
             _lastDirtyTiles = res.DirtyTiles.Count;
             _renderer.InvalidateWorldRect(0, res.DirtyWorldRect);
@@ -398,24 +599,41 @@ public sealed class RenderThread : IDisposable
 
     private Stroke BuildStrokeFromWetPoints()
     {
-        uint color = _activeTool switch
-        {
-            StrokeTool.Highlighter => 0x66FFE600,
-            StrokeTool.BallPen => 0xFF1D4ED8,
-            _ => 0xFF1A1A2E
-        };
-        float width = _activeTool == StrokeTool.Highlighter ? 16.0f : 2.6f;
+        bool isHl = _activeTool == StrokeTool.Highlighter;
+        uint color = isHl ? _highlighterColorArgb : _penColorArgb;
+        float width = isHl ? _highlighterBaseWidth : _penBaseWidth;
+        float sharp = _activeTool == StrokeTool.FountainPen ? _penTipSharpness : 0.55f;
 
-        var span = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_wetPoints);
-        return Stroke.CreateFromWorldPoints(0, _activeTool, color, width, 0.55f, span, _nextZOrder++);
+        ReadOnlySpan<(double X, double Y, float Pressure, float TiltX, float TiltY, long TsUs)> span;
+        List<(double X, double Y, float Pressure, float TiltX, float TiltY, long TimestampUs)>? snapped = null;
+
+        if (isHl && _highlighterSnap && _wetPoints.Count >= 2)
+        {
+            snapped = HighlighterSnap.SnapToStraightLine(CollectionsMarshal.AsSpan(_wetPoints), snapToAxis: true);
+            span = CollectionsMarshal.AsSpan(snapped);
+        }
+        else
+        {
+            span = CollectionsMarshal.AsSpan(_wetPoints);
+        }
+
+        int pageIndex = 0;
+        if (_mainCamera.Mode == CanvasMode.FixedPages && span.Length > 0 && _pageLayout.Layouts.Count > 0)
+        {
+            pageIndex = _pageLayout.WorldToPage(span[0].X, span[0].Y);
+        }
+
+        return Stroke.CreateFromWorldPoints(pageIndex, _activeTool, color, width, sharp, span, _nextZOrder++);
     }
 
     private void UpdateTelemetrySnapshot()
     {
         var stats = LatencyStats.Compute(_frameTimesMs.AsSpan(0, _frameTimeCount));
-        string toolLabel = _arbiter.IsPenToolEraser
-            ? $"Eraser ({_eraserMode}{(_highlighterOnly ? ", HL-only" : "")})"
-            : _activeTool.ToString();
+        string toolLabel = _arbiter.IsReadOnly
+            ? "Read-Only"
+            : (_arbiter.IsPenToolEraser
+                ? $"Eraser ({_eraserMode}{(_highlighterOnly ? ", HL-only" : "")})"
+                : _activeTool.ToString());
 
         _latestTelemetry = new TelemetrySnapshot(
             Math.Round(_currentInputHz, 1),
