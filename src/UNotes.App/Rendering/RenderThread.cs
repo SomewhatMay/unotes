@@ -97,6 +97,7 @@ public sealed class RenderThread : IDisposable
     private long _nextZOrder = 1;
     private long _latestMainResizeGen;
     private long _latestZoomResizeGen;
+    private long _lastCameraPosGen;
 
     // Wet active stroke & Hold-to-Snap state
     private readonly List<(double X, double Y, float Pressure, float TiltX, float TiltY, long TsUs)> _wetPoints = new(256);
@@ -952,8 +953,9 @@ public sealed class RenderThread : IDisposable
                 break;
 
             case SetCameraWorldPosCmd camPos:
-                _mainCamera.WorldX = camPos.WorldX;
-                _mainCamera.WorldY = camPos.WorldY;
+                if (camPos.WorldX.HasValue) _mainCamera.WorldX = camPos.WorldX.Value;
+                if (camPos.WorldY.HasValue) _mainCamera.WorldY = camPos.WorldY.Value;
+                if (camPos.Generation > _lastCameraPosGen) _lastCameraPosGen = camPos.Generation;
                 ClampMainCameraIfFixedPages();
                 if (_lassoSelection != null && !_lassoSelection.IsEmpty) NotifyLassoSelectionChanged();
                 break;
@@ -2335,7 +2337,8 @@ public sealed class RenderThread : IDisposable
             _pageLayout.TotalBounds,
             anchorRect,
             activePage,
-            _mainCamera.Mode);
+            _mainCamera.Mode,
+            _lastCameraPosGen);
     }
 
     private void ClampMainCameraIfFixedPages()

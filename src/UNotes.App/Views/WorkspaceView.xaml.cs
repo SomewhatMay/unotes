@@ -87,6 +87,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private bool _renderingHooked;
     private long _mainResizeGen;
     private long _zoomResizeGen;
+    private long _pendingScrollGen;
     private XamlRoot? _trackedXamlRoot;
     private double _lastRasterizationScale = 1.0;
     private AppSettings _settings;
@@ -1302,6 +1303,8 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         double minY = vp.TotalWorldBounds.MinY - 64.0;
         double maxY = vp.TotalWorldBounds.MaxY + 110.0 - viewH;
 
+        bool syncValues = vp.LastCameraPosGeneration >= _pendingScrollGen;
+
         _suppressScrollBarEvent = true;
         try
         {
@@ -1311,9 +1314,12 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                 VerticalCanvasScrollBar.Minimum = minY;
                 VerticalCanvasScrollBar.Maximum = maxY;
                 VerticalCanvasScrollBar.ViewportSize = viewH;
-                double clampedY = Math.Clamp(vp.WorldY, minY, maxY);
-                if (Math.Abs(VerticalCanvasScrollBar.Value - clampedY) > 0.5)
-                    VerticalCanvasScrollBar.Value = clampedY;
+                if (syncValues)
+                {
+                    double clampedY = Math.Clamp(vp.WorldY, minY, maxY);
+                    if (Math.Abs(VerticalCanvasScrollBar.Value - clampedY) > 0.5)
+                        VerticalCanvasScrollBar.Value = clampedY;
+                }
             }
             else
             {
@@ -1326,9 +1332,12 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                 HorizontalCanvasScrollBar.Minimum = minX;
                 HorizontalCanvasScrollBar.Maximum = maxX;
                 HorizontalCanvasScrollBar.ViewportSize = viewW;
-                double clampedX = Math.Clamp(vp.WorldX, minX, maxX);
-                if (Math.Abs(HorizontalCanvasScrollBar.Value - clampedX) > 0.5)
-                    HorizontalCanvasScrollBar.Value = clampedX;
+                if (syncValues)
+                {
+                    double clampedX = Math.Clamp(vp.WorldX, minX, maxX);
+                    if (Math.Abs(HorizontalCanvasScrollBar.Value - clampedX) > 0.5)
+                        HorizontalCanvasScrollBar.Value = clampedX;
+                }
             }
             else
             {
@@ -1377,15 +1386,15 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void OnVerticalScrollBarValueChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
         if (_suppressScrollBarEvent || _disposed) return;
-        var vp = _renderThread.LatestViewport;
-        _renderThread.Commands.TryWrite(new SetCameraWorldPosCmd(vp.WorldX, e.NewValue));
+        long gen = ++_pendingScrollGen;
+        _renderThread.Commands.TryWrite(new SetCameraWorldPosCmd(null, e.NewValue, gen));
     }
 
     private void OnHorizontalScrollBarValueChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
         if (_suppressScrollBarEvent || _disposed) return;
-        var vp = _renderThread.LatestViewport;
-        _renderThread.Commands.TryWrite(new SetCameraWorldPosCmd(e.NewValue, vp.WorldY));
+        long gen = ++_pendingScrollGen;
+        _renderThread.Commands.TryWrite(new SetCameraWorldPosCmd(e.NewValue, null, gen));
     }
 
     private void OnToggleExpandToolsClick(object sender, RoutedEventArgs e)

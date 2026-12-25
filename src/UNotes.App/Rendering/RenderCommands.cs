@@ -69,7 +69,7 @@ public sealed record QueryLassoSelectionCmd(TaskCompletionSource<(IReadOnlyList<
 public sealed record SetCameraZoomCmd(double Zoom, bool FitToWidth = false) : RenderCmd;
 public sealed record ZoomByFactorCmd(double Factor) : RenderCmd;
 public sealed record SetCanvasBackdropColorCmd(uint Argb) : RenderCmd;
-public sealed record SetCameraWorldPosCmd(double WorldX, double WorldY) : RenderCmd;
+public sealed record SetCameraWorldPosCmd(double? WorldX, double? WorldY, long Generation = 0) : RenderCmd;
 public sealed record SetAllowWritingOutsidePageBoundsCmd(bool Allow) : RenderCmd;
 public sealed record FocusLostCmd : RenderCmd;
 public sealed record SimulateDeviceLostCmd(TaskCompletionSource<(bool Succeeded, double ElapsedMs)> Completion) : RenderCmd;
@@ -95,7 +95,8 @@ public sealed record CameraViewportSnapshot(
     RectD TotalWorldBounds,
     RectD AnchorPageWorldRect,
     int ActivePageIndex,
-    CanvasMode CanvasMode);
+    CanvasMode CanvasMode,
+    long LastCameraPosGeneration = 0);
 
 public sealed record LassoOverlayState(
     IReadOnlyList<(double X, double Y)>? DrawingLoop,
