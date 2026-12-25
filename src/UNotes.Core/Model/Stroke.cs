@@ -88,6 +88,22 @@ public sealed class Stroke
         return (OriginX + p.X, OriginY + p.Y);
     }
 
+    public Stroke Clone(bool? isDeleted = null) => new(
+        Id,
+        PageIndex,
+        Tool,
+        ColorArgb,
+        BaseWidth,
+        TipSharpness,
+        OriginX,
+        OriginY,
+        (StrokePoint[])Points.Clone(),
+        ZOrder,
+        isDeleted ?? IsDeleted)
+    {
+        UpdatedAtUtcMs = UpdatedAtUtcMs
+    };
+
     public static RectD ComputeBounds(double originX, double originY, ReadOnlySpan<StrokePoint> points, float baseWidth)
     {
         if (points.Length == 0) return RectD.Empty;

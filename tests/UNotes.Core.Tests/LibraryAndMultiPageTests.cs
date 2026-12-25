@@ -1,3 +1,5 @@
+using Microsoft.Data.Sqlite;
+using UNotes.Core.Geometry;
 using UNotes.Core.Model;
 using UNotes.Core.Storage;
 using Xunit;
@@ -184,6 +186,216 @@ public sealed class LibraryAndMultiPageTests
             Assert.Equal(3, store.LoadPages(doc.Id).Count);
             Assert.True(undo.Undo(store, doc.Id));
             Assert.Equal(4, store.LoadPages(doc.Id).Count);
+        }
+        finally
+        {
+            TryDelete(dbPath);
+            TryDelete(dbPath + "-wal");
+            TryDelete(dbPath + "-shm");
+        }
+    }
+
+    [Fact]
+    public void SoftDeletePage_ExcludesDeletedPageStrokes_TranslatesSurvivingStrokes_AndEmptyTrashPurges()
+    {
+        string dbPath = Path.Combine(Path.GetTempPath(), $"unotes-delpage-{Guid.NewGuid():N}.db");
+        try
+        {
+            using var store = new SqliteStore(dbPath, synchronousFull: true);
+            var doc = store.CreateNotebook(new NotebookModel
+            {
+                Title = "Stroke Sync Notebook",
+                CanvasMode = CanvasMode.FixedPages,
+                ScrollDirection = ScrollDirection.Vertical
+            }, initialPageCount: 2);
+
+            var layout = new PageLayoutEngine();
+            layout.UpdateLayout(doc.Pages, ScrollDirection.Vertical);
+            var p0Rect = layout.GetPageRect(0);
+            var p1Rect = layout.GetPageRect(1);
+
+            var strokeOnP0 = MakeStroke(0, p0Rect.MinX + 50, p0Rect.MinY + 60, z: 1);
+            var strokeOnP1 = MakeStroke(1, p1Rect.MinX + 80, p1Rect.MinY + 90, z: 2);
+            store.UpsertStroke(doc.Id, strokeOnP0, doc.Pages[0].PageId);
+            store.UpsertStroke(doc.Id, strokeOnP1, doc.Pages[1].PageId);
+
+            // Duplicate Page 0: cloned stroke must be translated to the new Page 1 rect
+            var dupPage = store.DuplicatePage(doc.Id, doc.Pages[0].PageId);
+            var pagesAfterDup = store.LoadPages(doc.Id);
+            layout.UpdateLayout(pagesAfterDup, ScrollDirection.Vertical);
+            var dupRect = layout.GetPageRect(dupPage.PageIndex);
+            var dupStroke = Assert.Single(store.LoadStrokes(doc.Id, pageIndex: dupPage.PageIndex));
+            Assert.Equal(dupRect.MinX + 50, dupStroke.OriginX, precision: 3);
+            Assert.Equal(dupRect.MinY + 60, dupStroke.OriginY, precision: 3);
+
+            // Toggle Vertical -> Horizontal: surviving strokes must translate to Horizontal rects
+            store.SetNotebookScrollDirection(doc.Id, ScrollDirection.Horizontal);
+            layout.UpdateLayout(pagesAfterDup, ScrollDirection.Horizontal);
+            var p2HorizRect = layout.GetPageRect(2);
+            var p2StrokeHoriz = Assert.Single(store.LoadStrokes(doc.Id, pageIndex: 2));
+            Assert.Equal(p2HorizRect.MinX + 80, p2StrokeHoriz.OriginX, precision: 3);
+            Assert.Equal(p2HorizRect.MinY + 90, p2StrokeHoriz.OriginY, precision: 3);
+
+            // Toggle back to Vertical and SoftDelete Page 0
+            store.SetNotebookScrollDirection(doc.Id, ScrollDirection.Vertical);
+            store.SoftDeletePage(doc.Id, doc.Pages[0].PageId);
+
+            // Deleted Page 0's stroke must NOT resurrect in LoadStrokes or LoadDocument
+            var activeStrokes = store.LoadStrokes(doc.Id, includeDeleted: false);
+            Assert.DoesNotContain(activeStrokes, s => s.Id == strokeOnP0.Id);
+            Assert.Equal(2, activeStrokes.Count);
+
+            var reloadedDoc = store.LoadDocument(doc.Id);
+            Assert.NotNull(reloadedDoc);
+            Assert.Equal(2, reloadedDoc!.Pages.Count);
+            Assert.DoesNotContain(reloadedDoc.Pages.SelectMany(p => p.Strokes), s => s.Id == strokeOnP0.Id);
+
+            // Former Page 1 (dupPage) is now at index 0 (Y=0); its stroke shifted to Page 0's rect
+            var newP0Stroke = Assert.Single(reloadedDoc.Pages[0].Strokes);
+            Assert.Equal(50.0, newP0Stroke.OriginX, precision: 3);
+            Assert.Equal(60.0, newP0Stroke.OriginY, precision: 3);
+
+            // EmptyTrash must permanently purge the trashed page's strokes from SQLite
+            store.EmptyTrash();
+            var allStrokesIncludingDeleted = store.LoadStrokes(doc.Id, includeDeleted: true);
+            Assert.DoesNotContain(allStrokesIncludingDeleted, s => s.Id == strokeOnP0.Id);
+        }
+        finally
+        {
+            TryDelete(dbPath);
+            TryDelete(dbPath + "-wal");
+            TryDelete(dbPath + "-shm");
+        }
+    }
+
+    [Fact]
+    public void Phase1Migration_MaterializesPagesAndBackfillsStrokePageIds()
+    {
+        string dbPath = Path.Combine(Path.GetTempPath(), $"unotes-p1mig-{Guid.NewGuid():N}.db");
+        try
+        {
+            Guid legacyDocId = Guid.NewGuid();
+            Guid legacyStrokeId = Guid.NewGuid();
+            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+            // Create a genuine Phase 1 schema DB (documents + strokes without page_id, no pages table)
+            using (var conn = new SqliteConnection($"Data Source={dbPath};Pooling=False"))
+            {
+                conn.Open();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = """
+                    CREATE TABLE documents (
+                        id TEXT PRIMARY KEY,
+                        title TEXT NOT NULL,
+                        canvas_mode INTEGER NOT NULL,
+                        pdf_path TEXT NULL,
+                        updated_at_ms INTEGER NOT NULL
+                    );
+                    CREATE TABLE strokes (
+                        id TEXT PRIMARY KEY,
+                        document_id TEXT NOT NULL,
+                        page_index INTEGER NOT NULL,
+                        tool INTEGER NOT NULL,
+                        color_argb INTEGER NOT NULL,
+                        base_width REAL NOT NULL,
+                        tip_sharpness REAL NOT NULL,
+                        origin_x REAL NOT NULL,
+                        origin_y REAL NOT NULL,
+                        points_blob BLOB NOT NULL,
+                        z_order INTEGER NOT NULL,
+                        is_deleted INTEGER NOT NULL DEFAULT 0,
+                        updated_at_ms INTEGER NOT NULL
+                    );
+                    """;
+                cmd.ExecuteNonQuery();
+
+                using var insDoc = conn.CreateCommand();
+                insDoc.CommandText = "INSERT INTO documents (id, title, canvas_mode, pdf_path, updated_at_ms) VALUES ($id, 'Legacy Phase 1 Note', 0, NULL, $ts);";
+                insDoc.Parameters.AddWithValue("$id", legacyDocId.ToString("D"));
+                insDoc.Parameters.AddWithValue("$ts", now);
+                insDoc.ExecuteNonQuery();
+
+                var legacyStroke = MakeStroke(0, 40, 50, z: 1);
+                var blob = Stroke.SerializePoints(legacyStroke.Points);
+                using var insStroke = conn.CreateCommand();
+                insStroke.CommandText = """
+                    INSERT INTO strokes (id, document_id, page_index, tool, color_argb, base_width, tip_sharpness,
+                                         origin_x, origin_y, points_blob, z_order, is_deleted, updated_at_ms)
+                    VALUES ($id, $docId, 0, 0, 4279900718, 3.0, 0.55, 40.0, 50.0, $blob, 1, 0, $ts);
+                    """;
+                insStroke.Parameters.AddWithValue("$id", legacyStrokeId.ToString("D"));
+                insStroke.Parameters.AddWithValue("$docId", legacyDocId.ToString("D"));
+                insStroke.Parameters.Add("$blob", SqliteType.Blob).Value = blob;
+                insStroke.Parameters.AddWithValue("$ts", now);
+                insStroke.ExecuteNonQuery();
+            }
+
+            // Open with Phase 2A SqliteStore — triggers automatic migration
+            using var store = new SqliteStore(dbPath, synchronousFull: true);
+            var pages = store.LoadPages(legacyDocId);
+            Assert.Single(pages);
+            Assert.Equal(0, pages[0].PageIndex);
+
+            // Multi-page operations must succeed seamlessly on migrated Phase 1 DB
+            var dup = store.DuplicatePage(legacyDocId, pages[0].PageId);
+            Assert.Equal(2, store.LoadPages(legacyDocId).Count);
+            Assert.Single(store.LoadStrokes(legacyDocId, pageIndex: dup.PageIndex));
+
+            int rot = store.RotatePage(legacyDocId, pages[0].PageId, 90);
+            Assert.Equal(90, rot);
+
+            store.SetPageBookmarked(pages[0].PageId, true);
+            Assert.True(store.LoadPages(legacyDocId).Single(p => p.PageId == pages[0].PageId).IsBookmarked);
+
+            var added = store.AddPage(legacyDocId, 2);
+            Assert.Equal(3, store.LoadPages(legacyDocId).Count);
+            Assert.Equal(2, added.PageIndex);
+        }
+        finally
+        {
+            TryDelete(dbPath);
+            TryDelete(dbPath + "-wal");
+            TryDelete(dbPath + "-shm");
+        }
+    }
+
+    [Fact]
+    public void SoftDeleteFolder_RecursivelyHidesNestedSubfoldersAndNotebooks_AndRestoreRecovers()
+    {
+        string dbPath = Path.Combine(Path.GetTempPath(), $"unotes-recfolder-{Guid.NewGuid():N}.db");
+        try
+        {
+            using var store = new SqliteStore(dbPath, synchronousFull: true);
+            var parent = store.CreateFolder("Year 1");
+            var child = store.CreateFolder("Fall Term", parent.Id);
+            var grandChild = store.CreateFolder("Physics 101", child.Id);
+
+            var nbInParent = store.CreateNotebook(new NotebookModel { Title = "Parent Overview", FolderId = parent.Id });
+            var nbInGrandChild = store.CreateNotebook(new NotebookModel { Title = "Quantum Mechanics Notes", FolderId = grandChild.Id });
+            store.SetNotebookFavorite(nbInGrandChild.Id, true);
+
+            Assert.Single(store.ListNotebooks(favoritesOnly: true));
+            Assert.Single(store.Search("Quantum"));
+
+            var trashedNotebookIds = store.SoftDeleteFolder(parent.Id);
+            Assert.Contains(nbInParent.Id, trashedNotebookIds);
+            Assert.Contains(nbInGrandChild.Id, trashedNotebookIds);
+
+            // Nested subfolders and notebooks are hidden from Documents, Favorites, and Search
+            Assert.Empty(store.ListFolders(parentFolderId: null));
+            Assert.Empty(store.ListFolders(parentFolderId: parent.Id));
+            Assert.Empty(store.ListFolders(parentFolderId: child.Id));
+            Assert.Empty(store.ListNotebooks(favoritesOnly: true));
+            Assert.Empty(store.Search("Quantum"));
+            Assert.Empty(store.Search("Overview"));
+
+            // RestoreFolder restores the entire subtree and notebooks
+            store.RestoreFolder(parent.Id);
+            Assert.Single(store.ListFolders(parentFolderId: null));
+            Assert.Single(store.ListFolders(parentFolderId: parent.Id));
+            Assert.Single(store.ListFolders(parentFolderId: child.Id));
+            Assert.Single(store.ListNotebooks(favoritesOnly: true));
+            Assert.Single(store.Search("Quantum"));
         }
         finally
         {

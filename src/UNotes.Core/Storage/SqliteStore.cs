@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using UNotes.Core.Geometry;
 using UNotes.Core.Model;
 
 namespace UNotes.Core.Storage;
@@ -42,12 +43,18 @@ public sealed class EraseBatchOperation : IUndoableOperation
     public IReadOnlyList<Stroke> RemovedStrokes { get; }
     public IReadOnlyList<Stroke> AddedFragments { get; }
     public Guid? PageId { get; }
+    private readonly IReadOnlyDictionary<int, Guid>? _pageIdsByIndex;
 
-    public EraseBatchOperation(IReadOnlyList<Stroke> removedStrokes, IReadOnlyList<Stroke> addedFragments, Guid? pageId = null)
+    public EraseBatchOperation(
+        IReadOnlyList<Stroke> removedStrokes,
+        IReadOnlyList<Stroke> addedFragments,
+        Guid? pageId = null,
+        IReadOnlyDictionary<int, Guid>? pageIdsByIndex = null)
     {
         RemovedStrokes = removedStrokes;
         AddedFragments = addedFragments;
         PageId = pageId;
+        _pageIdsByIndex = pageIdsByIndex;
     }
 
     public void Apply(SqliteStore store, Guid documentId, Action<Stroke>? onStrokeAdded = null, Action<Guid>? onStrokeDeleted = null)
@@ -63,7 +70,12 @@ public sealed class EraseBatchOperation : IUndoableOperation
             foreach (var f in AddedFragments)
             {
                 f.IsDeleted = false;
-                store.UpsertStroke(documentId, f, PageId);
+                Guid? fragPageId = PageId;
+                if (_pageIdsByIndex != null && _pageIdsByIndex.TryGetValue(f.PageIndex, out var mappedId))
+                {
+                    fragPageId = mappedId;
+                }
+                store.UpsertStroke(documentId, f, fragPageId);
                 onStrokeAdded?.Invoke(f);
             }
         });
@@ -395,6 +407,92 @@ public sealed class SqliteStore : IDisposable
                 WHERE document_id NOT IN (SELECT DISTINCT document_id FROM fts_documents);
                 """);
         }
+
+        // Materialize real pages rows for any migrated notebooks lacking pages, and backfill strokes.page_id
+        MigrateMissingPagesAndBackfillStrokePageIds();
+    }
+
+    private void MigrateMissingPagesAndBackfillStrokePageIds()
+    {
+        ExecuteInTransaction(() =>
+        {
+            var notebooksMissingPages = new List<(Guid Id, PaperTemplate Template, PaperColor Color, PageSize Size, bool IsLandscape, string? PdfPath)>();
+            using (var nbCmd = CreateCommand("""
+                SELECT n.id, n.paper_template, n.paper_color, n.page_size, n.is_landscape, n.pdf_path
+                FROM notebooks n
+                WHERE NOT EXISTS (SELECT 1 FROM pages p WHERE p.notebook_id = n.id);
+                """))
+            using (var r = nbCmd.ExecuteReader())
+            {
+                while (r.Read())
+                {
+                    notebooksMissingPages.Add((
+                        Guid.Parse(r.GetString(0)),
+                        (PaperTemplate)r.GetInt32(1),
+                        (PaperColor)r.GetInt32(2),
+                        (PageSize)r.GetInt32(3),
+                        r.GetInt32(4) != 0,
+                        r.IsDBNull(5) ? null : r.GetString(5)));
+                }
+            }
+
+            foreach (var nb in notebooksMissingPages)
+            {
+                var pageIndices = new SortedSet<int> { 0 };
+                using (var idxCmd = CreateCommand("SELECT DISTINCT page_index FROM strokes WHERE document_id = $docId;"))
+                {
+                    idxCmd.Parameters.AddWithValue("$docId", nb.Id.ToString("D"));
+                    using var ir = idxCmd.ExecuteReader();
+                    while (ir.Read())
+                    {
+                        int pIdx = ir.GetInt32(0);
+                        if (pIdx >= 0) pageIndices.Add(pIdx);
+                    }
+                }
+
+                var (w, h) = PageSizeDimensions.GetDipSize(nb.Size, nb.IsLandscape);
+                foreach (int pIdx in pageIndices)
+                {
+                    var page = new PageModel
+                    {
+                        PageId = Guid.NewGuid(),
+                        NotebookId = nb.Id,
+                        PageIndex = pIdx,
+                        Width = w,
+                        Height = h,
+                        Template = nb.Template,
+                        PaperColor = nb.Color,
+                        PdfSourcePath = nb.PdfPath,
+                        PdfPageIndex = nb.PdfPath != null ? pIdx : null
+                    };
+                    UpsertPageInternal(page);
+
+                    using var bfCmd = CreateCommand("""
+                        UPDATE strokes
+                        SET page_id = $pid
+                        WHERE document_id = $docId AND page_index = $pIdx AND page_id IS NULL;
+                        """);
+                    bfCmd.Parameters.AddWithValue("$pid", page.PageId.ToString("D"));
+                    bfCmd.Parameters.AddWithValue("$docId", nb.Id.ToString("D"));
+                    bfCmd.Parameters.AddWithValue("$pIdx", pIdx);
+                    bfCmd.ExecuteNonQuery();
+                }
+            }
+
+            // Backfill any remaining strokes with NULL page_id whose notebook already has matching active pages
+            using var backfillRemaining = CreateCommand("""
+                UPDATE strokes
+                SET page_id = (
+                    SELECT p.id FROM pages p
+                    WHERE p.notebook_id = strokes.document_id
+                      AND p.page_index = strokes.page_index
+                      AND p.deleted_at_ms IS NULL
+                    LIMIT 1
+                )
+                WHERE page_id IS NULL;
+                """);
+            backfillRemaining.ExecuteNonQuery();
+        });
     }
 
     private bool TableExists(string tableName)
@@ -489,21 +587,59 @@ public sealed class SqliteStore : IDisposable
         }
     }
 
-    public void SoftDeleteFolder(Guid folderId)
+    public IReadOnlyList<Guid> SoftDeleteFolder(Guid folderId)
     {
         long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var affectedNotebooks = new List<Guid>();
         ExecuteInTransaction(() =>
         {
-            using var cmd = CreateCommand("UPDATE folders SET deleted_at_ms = $ts, updated_at_ms = $ts WHERE id = $id;");
+            using (var selNb = CreateCommand("""
+                WITH RECURSIVE sub(id) AS (
+                    SELECT $id
+                    UNION ALL
+                    SELECT f.id FROM folders f JOIN sub ON f.parent_folder_id = sub.id
+                )
+                SELECT id FROM notebooks
+                WHERE folder_id IN (SELECT id FROM sub) AND deleted_at_ms IS NULL;
+                """))
+            {
+                selNb.Parameters.AddWithValue("$id", folderId.ToString("D"));
+                using var r = selNb.ExecuteReader();
+                while (r.Read())
+                {
+                    affectedNotebooks.Add(Guid.Parse(r.GetString(0)));
+                }
+            }
+
+            using var cmd = CreateCommand("""
+                WITH RECURSIVE sub(id) AS (
+                    SELECT $id
+                    UNION ALL
+                    SELECT f.id FROM folders f JOIN sub ON f.parent_folder_id = sub.id
+                )
+                UPDATE folders
+                SET deleted_at_ms = $ts, updated_at_ms = $ts
+                WHERE id IN (SELECT id FROM sub) AND deleted_at_ms IS NULL;
+                """);
             cmd.Parameters.AddWithValue("$ts", now);
             cmd.Parameters.AddWithValue("$id", folderId.ToString("D"));
             cmd.ExecuteNonQuery();
 
-            using var nbCmd = CreateCommand("UPDATE notebooks SET deleted_at_ms = $ts, updated_at_ms = $ts WHERE folder_id = $id AND deleted_at_ms IS NULL;");
+            using var nbCmd = CreateCommand("""
+                WITH RECURSIVE sub(id) AS (
+                    SELECT $id
+                    UNION ALL
+                    SELECT f.id FROM folders f JOIN sub ON f.parent_folder_id = sub.id
+                )
+                UPDATE notebooks
+                SET deleted_at_ms = $ts, updated_at_ms = $ts
+                WHERE folder_id IN (SELECT id FROM sub) AND deleted_at_ms IS NULL;
+                """);
             nbCmd.Parameters.AddWithValue("$ts", now);
             nbCmd.Parameters.AddWithValue("$id", folderId.ToString("D"));
             nbCmd.ExecuteNonQuery();
         });
+        return affectedNotebooks;
     }
 
     public void RestoreFolder(Guid folderId)
@@ -511,12 +647,40 @@ public sealed class SqliteStore : IDisposable
         long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         ExecuteInTransaction(() =>
         {
-            using var cmd = CreateCommand("UPDATE folders SET deleted_at_ms = NULL, updated_at_ms = $ts WHERE id = $id;");
+            // If parent folder is still deleted, detach restored folder to root so it is reachable
+            using var detachCmd = CreateCommand("""
+                UPDATE folders
+                SET parent_folder_id = NULL
+                WHERE id = $id
+                  AND parent_folder_id IN (SELECT id FROM folders WHERE deleted_at_ms IS NOT NULL);
+                """);
+            detachCmd.Parameters.AddWithValue("$id", folderId.ToString("D"));
+            detachCmd.ExecuteNonQuery();
+
+            using var cmd = CreateCommand("""
+                WITH RECURSIVE sub(id) AS (
+                    SELECT $id
+                    UNION ALL
+                    SELECT f.id FROM folders f JOIN sub ON f.parent_folder_id = sub.id
+                )
+                UPDATE folders
+                SET deleted_at_ms = NULL, updated_at_ms = $ts
+                WHERE id IN (SELECT id FROM sub);
+                """);
             cmd.Parameters.AddWithValue("$ts", now);
             cmd.Parameters.AddWithValue("$id", folderId.ToString("D"));
             cmd.ExecuteNonQuery();
 
-            using var nbCmd = CreateCommand("UPDATE notebooks SET deleted_at_ms = NULL, updated_at_ms = $ts WHERE folder_id = $id;");
+            using var nbCmd = CreateCommand("""
+                WITH RECURSIVE sub(id) AS (
+                    SELECT $id
+                    UNION ALL
+                    SELECT f.id FROM folders f JOIN sub ON f.parent_folder_id = sub.id
+                )
+                UPDATE notebooks
+                SET deleted_at_ms = NULL, updated_at_ms = $ts
+                WHERE folder_id IN (SELECT id FROM sub);
+                """);
             nbCmd.Parameters.AddWithValue("$ts", now);
             nbCmd.Parameters.AddWithValue("$id", folderId.ToString("D"));
             nbCmd.ExecuteNonQuery();
@@ -721,14 +885,28 @@ public sealed class SqliteStore : IDisposable
 
     public void SetNotebookScrollDirection(Guid notebookId, ScrollDirection scrollDirection)
     {
-        lock (_sync)
+        ExecuteInTransaction(() =>
         {
+            var (canvasMode, oldScrollDir) = GetNotebookLayoutModeInternal(notebookId);
+            Dictionary<Guid, RectD>? oldRects = null;
+            List<PageModel>? pages = null;
+            if (canvasMode == CanvasMode.FixedPages && oldScrollDir != scrollDirection)
+            {
+                pages = LoadPages(notebookId, includeDeleted: false);
+                oldRects = ComputePageRectsById(pages, oldScrollDir);
+            }
+
             using var cmd = CreateCommand("UPDATE notebooks SET scroll_direction = $sd, updated_at_ms = $ts WHERE id = $id;");
             cmd.Parameters.AddWithValue("$sd", (int)scrollDirection);
             cmd.Parameters.AddWithValue("$ts", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             cmd.Parameters.AddWithValue("$id", notebookId.ToString("D"));
             cmd.ExecuteNonQuery();
-        }
+
+            if (oldRects != null && pages != null)
+            {
+                TranslateStrokesForLayoutChangeInternal(notebookId, oldRects, pages, scrollDirection);
+            }
+        });
     }
 
     public void MoveNotebook(Guid notebookId, Guid? targetFolderId)
@@ -779,7 +957,8 @@ public sealed class SqliteStore : IDisposable
 
             using var strokeDel = CreateCommand("""
                 DELETE FROM strokes
-                WHERE document_id IN (SELECT id FROM notebooks WHERE deleted_at_ms IS NOT NULL);
+                WHERE document_id IN (SELECT id FROM notebooks WHERE deleted_at_ms IS NOT NULL)
+                   OR page_id IN (SELECT id FROM pages WHERE deleted_at_ms IS NOT NULL);
                 """);
             strokeDel.ExecuteNonQuery();
 
@@ -998,7 +1177,9 @@ public sealed class SqliteStore : IDisposable
         PageModel created = null!;
         ExecuteInTransaction(() =>
         {
+            var (canvasMode, scrollDir) = GetNotebookLayoutModeInternal(notebookId);
             var pages = LoadPages(notebookId, includeDeleted: false);
+            var oldRects = canvasMode == CanvasMode.FixedPages ? ComputePageRectsById(pages, scrollDir) : null;
             int clampedIndex = Math.Clamp(insertAtIndex, 0, pages.Count);
 
             created = templatePage != null
@@ -1013,8 +1194,12 @@ public sealed class SqliteStore : IDisposable
             created.PageIndex = clampedIndex;
 
             pages.Insert(clampedIndex, created);
-            ReindexPagesInternal(notebookId, pages);
             UpsertPageInternal(created);
+            ReindexPagesInternal(notebookId, pages);
+            if (oldRects != null)
+            {
+                TranslateStrokesForLayoutChangeInternal(notebookId, oldRects, pages, scrollDir);
+            }
             TouchNotebookInternal(notebookId);
         });
         return created;
@@ -1024,7 +1209,9 @@ public sealed class SqliteStore : IDisposable
     {
         ExecuteInTransaction(() =>
         {
+            var (canvasMode, scrollDir) = GetNotebookLayoutModeInternal(notebookId);
             var pages = LoadPages(notebookId, includeDeleted: false);
+            var oldRects = canvasMode == CanvasMode.FixedPages ? ComputePageRectsById(pages, scrollDir) : null;
             int clampedIndex = Math.Clamp(page.PageIndex, 0, pages.Count);
             page.NotebookId = notebookId;
             page.PageIndex = clampedIndex;
@@ -1032,6 +1219,10 @@ public sealed class SqliteStore : IDisposable
             pages.Insert(clampedIndex, page);
             UpsertPageInternal(page);
             ReindexPagesInternal(notebookId, pages);
+            if (oldRects != null)
+            {
+                TranslateStrokesForLayoutChangeInternal(notebookId, oldRects, pages, scrollDir);
+            }
             TouchNotebookInternal(notebookId);
         });
     }
@@ -1041,7 +1232,9 @@ public sealed class SqliteStore : IDisposable
         PageModel copy = null!;
         ExecuteInTransaction(() =>
         {
+            var (canvasMode, scrollDir) = GetNotebookLayoutModeInternal(notebookId);
             var pages = LoadPages(notebookId, includeDeleted: false);
+            var oldRects = canvasMode == CanvasMode.FixedPages ? ComputePageRectsById(pages, scrollDir) : null;
             int srcIdx = pages.FindIndex(p => p.PageId == sourcePageId);
             if (srcIdx < 0) throw new InvalidOperationException($"Page {sourcePageId} not found.");
 
@@ -1050,9 +1243,26 @@ public sealed class SqliteStore : IDisposable
             pages.Insert(srcIdx + 1, copy);
             UpsertPageInternal(copy);
             ReindexPagesInternal(notebookId, pages);
+            if (oldRects != null)
+            {
+                TranslateStrokesForLayoutChangeInternal(notebookId, oldRects, pages, scrollDir);
+            }
 
-            // Duplicate active strokes on that page onto the new page
-            var srcStrokes = LoadStrokes(notebookId, src.PageIndex, includeDeleted: false);
+            double dx = 0.0;
+            double dy = 0.0;
+            if (canvasMode == CanvasMode.FixedPages)
+            {
+                var newRects = ComputePageRectsById(pages, scrollDir);
+                if (newRects.TryGetValue(src.PageId, out var srcRect) &&
+                    newRects.TryGetValue(copy.PageId, out var copyRect))
+                {
+                    dx = copyRect.MinX - srcRect.MinX;
+                    dy = copyRect.MinY - srcRect.MinY;
+                }
+            }
+
+            // Duplicate active strokes on that page onto the new page, translated to the new page's rect
+            var srcStrokes = LoadStrokesByPageIdInternal(notebookId, src.PageId, includeDeleted: false);
             foreach (var s in srcStrokes)
             {
                 var clonedStroke = new Stroke(
@@ -1062,8 +1272,8 @@ public sealed class SqliteStore : IDisposable
                     s.ColorArgb,
                     s.BaseWidth,
                     s.TipSharpness,
-                    s.OriginX,
-                    s.OriginY,
+                    s.OriginX + dx,
+                    s.OriginY + dy,
                     (StrokePoint[])s.Points.Clone(),
                     s.ZOrder,
                     isDeleted: false);
@@ -1080,6 +1290,10 @@ public sealed class SqliteStore : IDisposable
         int newRot = 0;
         ExecuteInTransaction(() =>
         {
+            var (canvasMode, scrollDir) = GetNotebookLayoutModeInternal(notebookId);
+            var oldPages = LoadPages(notebookId, includeDeleted: false);
+            var oldRects = canvasMode == CanvasMode.FixedPages ? ComputePageRectsById(oldPages, scrollDir) : null;
+
             using var getCmd = CreateCommand("SELECT rotation_degrees FROM pages WHERE id = $id;");
             getCmd.Parameters.AddWithValue("$id", pageId.ToString("D"));
             var raw = getCmd.ExecuteScalar();
@@ -1091,6 +1305,12 @@ public sealed class SqliteStore : IDisposable
             upd.Parameters.AddWithValue("$id", pageId.ToString("D"));
             upd.ExecuteNonQuery();
 
+            if (oldRects != null)
+            {
+                var newPages = LoadPages(notebookId, includeDeleted: false);
+                TranslateStrokesForLayoutChangeInternal(notebookId, oldRects, newPages, scrollDir);
+            }
+
             TouchNotebookInternal(notebookId);
         });
         return newRot;
@@ -1100,7 +1320,9 @@ public sealed class SqliteStore : IDisposable
     {
         ExecuteInTransaction(() =>
         {
+            var (canvasMode, scrollDir) = GetNotebookLayoutModeInternal(notebookId);
             var pages = LoadPages(notebookId, includeDeleted: false);
+            var oldRects = canvasMode == CanvasMode.FixedPages ? ComputePageRectsById(pages, scrollDir) : null;
             int oldIdx = pages.FindIndex(p => p.PageId == pageId);
             if (oldIdx < 0) return;
 
@@ -1109,6 +1331,10 @@ public sealed class SqliteStore : IDisposable
             int targetIdx = Math.Clamp(newIndex, 0, pages.Count);
             pages.Insert(targetIdx, page);
             ReindexPagesInternal(notebookId, pages);
+            if (oldRects != null)
+            {
+                TranslateStrokesForLayoutChangeInternal(notebookId, oldRects, pages, scrollDir);
+            }
             TouchNotebookInternal(notebookId);
         });
     }
@@ -1129,6 +1355,10 @@ public sealed class SqliteStore : IDisposable
         long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         ExecuteInTransaction(() =>
         {
+            var (canvasMode, scrollDir) = GetNotebookLayoutModeInternal(notebookId);
+            var oldPages = LoadPages(notebookId, includeDeleted: false);
+            var oldRects = canvasMode == CanvasMode.FixedPages ? ComputePageRectsById(oldPages, scrollDir) : null;
+
             using var cmd = CreateCommand("UPDATE pages SET deleted_at_ms = $ts WHERE id = $id;");
             cmd.Parameters.AddWithValue("$ts", now);
             cmd.Parameters.AddWithValue("$id", pageId.ToString("D"));
@@ -1136,6 +1366,10 @@ public sealed class SqliteStore : IDisposable
 
             var remaining = LoadPages(notebookId, includeDeleted: false);
             ReindexPagesInternal(notebookId, remaining);
+            if (oldRects != null)
+            {
+                TranslateStrokesForLayoutChangeInternal(notebookId, oldRects, remaining, scrollDir);
+            }
             TouchNotebookInternal(notebookId);
         });
     }
@@ -1144,6 +1378,10 @@ public sealed class SqliteStore : IDisposable
     {
         ExecuteInTransaction(() =>
         {
+            var (canvasMode, scrollDir) = GetNotebookLayoutModeInternal(notebookId);
+            var oldPages = LoadPages(notebookId, includeDeleted: false);
+            var oldRects = canvasMode == CanvasMode.FixedPages ? ComputePageRectsById(oldPages, scrollDir) : null;
+
             using var cmd = CreateCommand("UPDATE pages SET deleted_at_ms = NULL WHERE id = $id;");
             cmd.Parameters.AddWithValue("$id", pageId.ToString("D"));
             cmd.ExecuteNonQuery();
@@ -1160,8 +1398,89 @@ public sealed class SqliteStore : IDisposable
                 }
             }
             ReindexPagesInternal(notebookId, pages);
+            if (oldRects != null)
+            {
+                TranslateStrokesForLayoutChangeInternal(notebookId, oldRects, pages, scrollDir);
+            }
             TouchNotebookInternal(notebookId);
         });
+    }
+
+    private (CanvasMode CanvasMode, ScrollDirection ScrollDirection) GetNotebookLayoutModeInternal(Guid notebookId)
+    {
+        using var cmd = CreateCommand("SELECT canvas_mode, scroll_direction FROM notebooks WHERE id = $id;");
+        cmd.Parameters.AddWithValue("$id", notebookId.ToString("D"));
+        using var r = cmd.ExecuteReader();
+        if (r.Read())
+        {
+            return ((CanvasMode)r.GetInt32(0), (ScrollDirection)r.GetInt32(1));
+        }
+        return (CanvasMode.FixedPages, ScrollDirection.Vertical);
+    }
+
+    private static Dictionary<Guid, RectD> ComputePageRectsById(IReadOnlyList<PageModel> pages, ScrollDirection scrollDirection)
+    {
+        var engine = new PageLayoutEngine();
+        engine.UpdateLayout(pages, scrollDirection);
+        var map = new Dictionary<Guid, RectD>(engine.Layouts.Count);
+        foreach (var layout in engine.Layouts)
+        {
+            map[layout.PageId] = layout.WorldRect;
+        }
+        return map;
+    }
+
+    private void TranslateStrokesForLayoutChangeInternal(
+        Guid notebookId,
+        Dictionary<Guid, RectD> oldRects,
+        IReadOnlyList<PageModel> newPages,
+        ScrollDirection newScrollDir)
+    {
+        var newRects = ComputePageRectsById(newPages, newScrollDir);
+        string nbStr = notebookId.ToString("D");
+        foreach (var (pageId, newRect) in newRects)
+        {
+            if (!oldRects.TryGetValue(pageId, out var oldRect)) continue;
+            double dx = newRect.MinX - oldRect.MinX;
+            double dy = newRect.MinY - oldRect.MinY;
+            if (Math.Abs(dx) < 1e-6 && Math.Abs(dy) < 1e-6) continue;
+
+            using var upd = CreateCommand("""
+                UPDATE strokes
+                SET origin_x = origin_x + $dx,
+                    origin_y = origin_y + $dy
+                WHERE document_id = $nb AND page_id = $pid;
+                """);
+            upd.Parameters.AddWithValue("$dx", dx);
+            upd.Parameters.AddWithValue("$dy", dy);
+            upd.Parameters.AddWithValue("$nb", nbStr);
+            upd.Parameters.AddWithValue("$pid", pageId.ToString("D"));
+            upd.ExecuteNonQuery();
+        }
+    }
+
+    private List<Stroke> LoadStrokesByPageIdInternal(Guid documentId, Guid pageId, bool includeDeleted)
+    {
+        var sql = """
+            SELECT id, page_index, tool, color_argb, base_width, tip_sharpness,
+                   origin_x, origin_y, points_blob, z_order, is_deleted
+            FROM strokes
+            WHERE document_id = $docId AND page_id = $pid
+            """;
+        if (!includeDeleted) sql += " AND is_deleted = 0";
+        sql += " ORDER BY z_order ASC;";
+
+        using var cmd = CreateCommand(sql);
+        cmd.Parameters.AddWithValue("$docId", documentId.ToString("D"));
+        cmd.Parameters.AddWithValue("$pid", pageId.ToString("D"));
+
+        var list = new List<Stroke>();
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            list.Add(ReadStroke(reader));
+        }
+        return list;
     }
 
     private void UpsertPageInternal(PageModel page)
@@ -1288,14 +1607,15 @@ public sealed class SqliteStore : IDisposable
         lock (_sync)
         {
             var sql = """
-                SELECT id, page_index, tool, color_argb, base_width, tip_sharpness,
-                       origin_x, origin_y, points_blob, z_order, is_deleted
-                FROM strokes
-                WHERE document_id = $docId
+                SELECT s.id, s.page_index, s.tool, s.color_argb, s.base_width, s.tip_sharpness,
+                       s.origin_x, s.origin_y, s.points_blob, s.z_order, s.is_deleted
+                FROM strokes s
+                LEFT JOIN pages p ON s.page_id = p.id
+                WHERE s.document_id = $docId
                 """;
-            if (pageIndex.HasValue) sql += " AND page_index = $page";
-            if (!includeDeleted) sql += " AND is_deleted = 0";
-            sql += " ORDER BY z_order ASC;";
+            if (pageIndex.HasValue) sql += " AND s.page_index = $page";
+            if (!includeDeleted) sql += " AND s.is_deleted = 0 AND (s.page_id IS NULL OR p.deleted_at_ms IS NULL)";
+            sql += " ORDER BY s.z_order ASC;";
 
             using var cmd = CreateCommand(sql);
             cmd.Parameters.AddWithValue("$docId", documentId.ToString("D"));
@@ -1305,24 +1625,29 @@ public sealed class SqliteStore : IDisposable
             using var reader = cmd.ExecuteReader();
             while (reader.Read())
             {
-                var id = Guid.Parse(reader.GetString(0));
-                int pIdx = reader.GetInt32(1);
-                var tool = (StrokeTool)reader.GetInt32(2);
-                uint color = unchecked((uint)reader.GetInt64(3));
-                float width = (float)reader.GetDouble(4);
-                float sharp = (float)reader.GetDouble(5);
-                double ox = reader.GetDouble(6);
-                double oy = reader.GetDouble(7);
-                byte[] blob = (byte[])reader[8];
-                long z = reader.GetInt64(9);
-                bool deleted = reader.GetInt32(10) != 0;
-
-                var pts = Stroke.DeserializePoints(blob);
-                list.Add(new Stroke(id, pIdx, tool, color, width, sharp, ox, oy, pts, z, deleted));
+                list.Add(ReadStroke(reader));
             }
 
             return list;
         }
+    }
+
+    private static Stroke ReadStroke(SqliteDataReader reader)
+    {
+        var id = Guid.Parse(reader.GetString(0));
+        int pIdx = reader.GetInt32(1);
+        var tool = (StrokeTool)reader.GetInt32(2);
+        uint color = unchecked((uint)reader.GetInt64(3));
+        float width = (float)reader.GetDouble(4);
+        float sharp = (float)reader.GetDouble(5);
+        double ox = reader.GetDouble(6);
+        double oy = reader.GetDouble(7);
+        byte[] blob = (byte[])reader[8];
+        long z = reader.GetInt64(9);
+        bool deleted = reader.GetInt32(10) != 0;
+
+        var pts = Stroke.DeserializePoints(blob);
+        return new Stroke(id, pIdx, tool, color, width, sharp, ox, oy, pts, z, deleted);
     }
 
     // -------------------------------------------------------------------------

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Threading.Channels;
 using Microsoft.UI;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
@@ -27,6 +28,9 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private readonly RenderThread _renderThread;
     private readonly PdfService _pdfService = new();
     private readonly UndoRedoManager _undoRedo = new();
+    private readonly Channel<Action> _persistChannel = Channel.CreateUnbounded<Action>(
+        new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
+    private readonly Task _persistWorker;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _hudTimer;
 
     private readonly PenPreset _penPreset = PenPreset.CreateDefaultPen();
@@ -66,6 +70,8 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _renderThread = new RenderThread(
             attachMainSwapChain: sc => AttachSwapChainToPanel(MainCanvasPanel, sc),
             attachZoomSwapChain: sc => AttachSwapChainToPanel(ZoomCanvasPanel, sc));
+
+        _persistWorker = Task.Run(RunPersistenceLoopAsync);
 
         _renderThread.OnStrokeCommitted = HandleStrokeCommitted;
         _renderThread.OnEraseCommitted = HandleEraseCommitted;
@@ -288,36 +294,94 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         }
     }
 
-    private void HandleStrokeCommitted(Stroke stroke)
+    private async Task RunPersistenceLoopAsync()
+    {
+        var reader = _persistChannel.Reader;
+        while (await reader.WaitToReadAsync().ConfigureAwait(false))
+        {
+            while (reader.TryRead(out var work))
+            {
+                try
+                {
+                    work();
+                }
+                catch
+                {
+                    // Keep background writer resilient even if ephemeral benchmark DB is busy
+                }
+            }
+        }
+    }
+
+    private void EnqueuePersist(Action work)
+    {
+        _persistChannel.Writer.TryWrite(work);
+    }
+
+    private void FlushPersistence()
+    {
+        using var gate = new ManualResetEventSlim(false);
+        if (_persistChannel.Writer.TryWrite(() => gate.Set()))
+        {
+            gate.Wait(TimeSpan.FromSeconds(3));
+        }
+    }
+
+    private void HandleStrokeCommitted(Stroke stroke, Guid? pageId)
     {
         if (_disposed) return;
-        Guid? pageId = _document.Pages.FirstOrDefault(p => p.PageIndex == stroke.PageIndex)?.PageId;
-        var op = new AddStrokeOperation(stroke, pageId);
-        try
+        DispatcherQueue.TryEnqueue(() =>
         {
-            op.Apply(_store, _document.Id);
+            if (_disposed) return;
+            Guid? resolvedPageId = pageId ?? _document.Pages.FirstOrDefault(p => p.PageIndex == stroke.PageIndex)?.PageId;
+            var op = new AddStrokeOperation(stroke, resolvedPageId);
             _undoRedo.Record(op);
-        }
-        catch
-        {
-            // Keep render thread resilient even if ephemeral benchmark DB is busy
-        }
-
-        DispatcherQueue.TryEnqueue(UpdateUndoRedoButtons);
+            UpdateUndoRedoButtons();
+            EnqueuePersist(() => _store.UpsertStroke(_document.Id, stroke, resolvedPageId));
+        });
     }
 
     private void HandleEraseCommitted(IReadOnlyList<Stroke> removed, IReadOnlyList<Stroke> addedFragments)
     {
         if (_disposed) return;
-        var op = new EraseBatchOperation(removed, addedFragments);
-        try
+        DispatcherQueue.TryEnqueue(() =>
         {
-            op.Apply(_store, _document.Id);
-            _undoRedo.Record(op);
-        }
-        catch { }
+            if (_disposed) return;
+            var pageIdsByIndex = new Dictionary<int, Guid>(_document.Pages.Count);
+            foreach (var p in _document.Pages)
+            {
+                pageIdsByIndex[p.PageIndex] = p.PageId;
+            }
 
-        DispatcherQueue.TryEnqueue(UpdateUndoRedoButtons);
+            Guid? primaryPageId = null;
+            if (addedFragments.Count > 0 && pageIdsByIndex.TryGetValue(addedFragments[0].PageIndex, out var fpId))
+            {
+                primaryPageId = fpId;
+            }
+            else if (removed.Count > 0 && pageIdsByIndex.TryGetValue(removed[0].PageIndex, out var rpId))
+            {
+                primaryPageId = rpId;
+            }
+
+            var op = new EraseBatchOperation(removed, addedFragments, primaryPageId, pageIdsByIndex);
+            _undoRedo.Record(op);
+            UpdateUndoRedoButtons();
+            EnqueuePersist(() =>
+            {
+                _store.ExecuteInTransaction(() =>
+                {
+                    foreach (var s in removed)
+                    {
+                        _store.SetStrokeDeleted(s.Id, true);
+                    }
+                    foreach (var f in addedFragments)
+                    {
+                        Guid? fragPageId = pageIdsByIndex.TryGetValue(f.PageIndex, out var mapped) ? mapped : primaryPageId;
+                        _store.UpsertStroke(_document.Id, f, fragPageId);
+                    }
+                });
+            });
+        });
     }
 
     private void HandleEraserAutoDeselected()
@@ -328,9 +392,10 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void PerformUndo()
     {
         if (!_undoRedo.CanUndo) return;
+        FlushPersistence();
         var added = new List<Stroke>();
         var deleted = new List<Guid>();
-        bool ok = _undoRedo.Undo(_store, _document.Id, s => added.Add(s), id => deleted.Add(id));
+        bool ok = _undoRedo.Undo(_store, _document.Id, s => added.Add(s.Clone(isDeleted: false)), id => deleted.Add(id));
         if (!ok) return;
 
         if (added.Count > 0 || deleted.Count > 0)
@@ -347,9 +412,10 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void PerformRedo()
     {
         if (!_undoRedo.CanRedo) return;
+        FlushPersistence();
         var added = new List<Stroke>();
         var deleted = new List<Guid>();
-        bool ok = _undoRedo.Redo(_store, _document.Id, s => added.Add(s), id => deleted.Add(id));
+        bool ok = _undoRedo.Redo(_store, _document.Id, s => added.Add(s.Clone(isDeleted: false)), id => deleted.Add(id));
         if (!ok) return;
 
         if (added.Count > 0 || deleted.Count > 0)
@@ -371,6 +437,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
     private void ReloadPagesFromStore()
     {
+        FlushPersistence();
         var freshPages = _store.LoadPages(_document.Id, includeDeleted: false);
         _document.Pages.Clear();
         _document.Pages.AddRange(freshPages);
@@ -379,8 +446,18 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             var p = _store.AddPage(_document.Id, 0);
             _document.Pages.Add(p);
         }
+        var freshStrokes = _store.LoadStrokes(_document.Id, includeDeleted: false);
+        var byIndex = _document.Pages.ToDictionary(p => p.PageIndex);
+        foreach (var s in freshStrokes)
+        {
+            if (byIndex.TryGetValue(s.PageIndex, out var page))
+            {
+                page.Strokes.Add(s);
+            }
+        }
         _activePageIndex = Math.Clamp(_activePageIndex, 0, _document.Pages.Count - 1);
         _renderThread.Commands.TryWrite(new SetPagesCmd(_document.Pages.ToList(), _document.ScrollDirection));
+        _renderThread.Commands.TryWrite(new LoadStrokesCmd(freshStrokes, ReplaceExisting: true));
         RebuildSidebar();
     }
 
@@ -634,11 +711,12 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
     private void OnToggleScrollDirectionClick(object sender, RoutedEventArgs e)
     {
+        FlushPersistence();
         bool horiz = TglScrollDirection.IsChecked == true;
         _document.ScrollDirection = horiz ? ScrollDirection.Horizontal : ScrollDirection.Vertical;
         TglScrollDirection.Content = horiz ? "Horiz" : "Vert";
         _store.SetNotebookScrollDirection(_document.Id, _document.ScrollDirection);
-        _renderThread.Commands.TryWrite(new SetPagesCmd(_document.Pages.ToList(), _document.ScrollDirection));
+        ReloadPagesFromStore();
     }
 
     private void OnToggleCanvasModeClick(object sender, RoutedEventArgs e)
@@ -741,6 +819,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
     private void AddPageAt(int index)
     {
+        FlushPersistence();
         var templateSrc = _document.Pages.ElementAtOrDefault(_activePageIndex);
         var page = templateSrc != null
             ? templateSrc.CloneMetadata(index)
@@ -762,6 +841,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
     private void OnDuplicateCurrentPageClick(object sender, RoutedEventArgs e)
     {
+        FlushPersistence();
         var cur = _document.Pages.ElementAtOrDefault(_activePageIndex);
         if (cur == null) return;
         var dup = _store.DuplicatePage(_document.Id, cur.PageId);
@@ -772,6 +852,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
     private void OnRotateCurrentPageClick(object sender, RoutedEventArgs e)
     {
+        FlushPersistence();
         var cur = _document.Pages.ElementAtOrDefault(_activePageIndex);
         if (cur == null) return;
         var op = new RotatePageOperation(cur.PageId, 90);
@@ -946,6 +1027,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             var upBtn = new Button { Content = "↑", Padding = new Thickness(5, 2, 5, 2), FontSize = 11 };
             upBtn.Click += (_, _) =>
             {
+                FlushPersistence();
                 var op = new ReorderPageOperation(page.PageId, page.PageIndex, page.PageIndex - 1);
                 op.Apply(_store, _document.Id);
                 _undoRedo.Record(op);
@@ -960,6 +1042,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             var dnBtn = new Button { Content = "↓", Padding = new Thickness(5, 2, 5, 2), FontSize = 11 };
             dnBtn.Click += (_, _) =>
             {
+                FlushPersistence();
                 var op = new ReorderPageOperation(page.PageId, page.PageIndex, page.PageIndex + 1);
                 op.Apply(_store, _document.Id);
                 _undoRedo.Record(op);
@@ -974,6 +1057,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             var delBtn = new Button { Content = "✕", Padding = new Thickness(5, 2, 5, 2), FontSize = 11, Foreground = new SolidColorBrush(Color.FromArgb(255, 220, 38, 38)) };
             delBtn.Click += (_, _) =>
             {
+                FlushPersistence();
                 var op = new DeletePageOperation(page.PageId, page.PageIndex);
                 op.Apply(_store, _document.Id);
                 _undoRedo.Record(op);
@@ -1045,6 +1129,8 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         }
         catch { }
         _renderThread.Dispose();
+        _persistChannel.Writer.TryComplete();
+        try { _persistWorker.Wait(TimeSpan.FromSeconds(3)); } catch { }
         _pdfService.Dispose();
     }
 }

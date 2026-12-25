@@ -274,7 +274,18 @@ public sealed partial class LibraryView : UserControl
             menu.Items.Add(renameItem);
 
             var delItem = new MenuFlyoutItem { Text = "Move to Trash" };
-            delItem.Click += (_, _) => { _store?.SoftDeleteFolder(folder.Id); Refresh(); };
+            delItem.Click += (_, _) =>
+            {
+                var trashedNotebooks = _store?.SoftDeleteFolder(folder.Id);
+                if (trashedNotebooks != null)
+                {
+                    foreach (var nbId in trashedNotebooks)
+                    {
+                        NotebookTrashed?.Invoke(nbId);
+                    }
+                }
+                Refresh();
+            };
             menu.Items.Add(delItem);
         }
         else

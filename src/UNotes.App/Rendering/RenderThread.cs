@@ -85,7 +85,7 @@ public sealed class RenderThread : IDisposable
     public ChannelWriter<RawInputSample> Inputs => _inputChannel.Writer;
     public TelemetrySnapshot LatestTelemetry => _latestTelemetry;
 
-    public Action<Stroke>? OnStrokeCommitted { get; set; }
+    public Action<Stroke, Guid?>? OnStrokeCommitted { get; set; }
     public Action<IReadOnlyList<Stroke>, IReadOnlyList<Stroke>>? OnEraseCommitted { get; set; }
     public Action? OnEraserAutoDeselected { get; set; }
 
@@ -317,8 +317,9 @@ public sealed class RenderThread : IDisposable
                     _strokesById.Clear();
                     _spatialIndex.Clear();
                 }
-                foreach (var s in load.Strokes)
+                foreach (var incoming in load.Strokes)
                 {
+                    var s = incoming.Clone();
                     _strokes.Add(s);
                     _strokesById[s.Id] = s;
                     if (s.ZOrder >= _nextZOrder) _nextZOrder = s.ZOrder + 1;
@@ -346,22 +347,29 @@ public sealed class RenderThread : IDisposable
                 }
                 if (mut.Added != null)
                 {
-                    foreach (var s in mut.Added)
+                    foreach (var incoming in mut.Added)
                     {
-                        s.IsDeleted = false;
-                        if (!_strokesById.ContainsKey(s.Id))
+                        var owned = incoming.Clone(isDeleted: false);
+                        if (_strokesById.TryGetValue(owned.Id, out var existing))
                         {
-                            _strokes.Add(s);
-                            _strokesById[s.Id] = s;
-                        }
-                        _spatialIndex.Insert(s);
-                        if (s.Tool != StrokeTool.Highlighter)
-                        {
-                            _renderer.PromoteToHotRing(s);
+                            int idx = _strokes.IndexOf(existing);
+                            if (idx >= 0) _strokes[idx] = owned;
+                            else _strokes.Add(owned);
+                            _strokesById[owned.Id] = owned;
                         }
                         else
                         {
-                            _renderer.InvalidateWorldRect(0, s.Bounds);
+                            _strokes.Add(owned);
+                            _strokesById[owned.Id] = owned;
+                        }
+                        _spatialIndex.Insert(owned);
+                        if (owned.Tool != StrokeTool.Highlighter)
+                        {
+                            _renderer.PromoteToHotRing(owned);
+                        }
+                        else
+                        {
+                            _renderer.InvalidateWorldRect(0, owned.Bounds);
                         }
                     }
                 }
@@ -378,7 +386,7 @@ public sealed class RenderThread : IDisposable
                         {
                             s.IsDeleted = true;
                             _spatialIndex.Remove(s.Id);
-                            removed.Add(s);
+                            removed.Add(s.Clone(isDeleted: true));
                         }
                     }
                     if (removed.Count > 0)
@@ -388,7 +396,7 @@ public sealed class RenderThread : IDisposable
                 }
                 else
                 {
-                    var removed = _strokes.Where(s => !s.IsDeleted).ToList();
+                    var removed = _strokes.Where(s => !s.IsDeleted).Select(s => s.Clone(isDeleted: true)).ToList();
                     _strokes.Clear();
                     _strokesById.Clear();
                     _spatialIndex.Clear();
@@ -503,7 +511,8 @@ public sealed class RenderThread : IDisposable
                     {
                         _renderer.InvalidateWorldRect(0, committed.Bounds);
                     }
-                    OnStrokeCommitted?.Invoke(committed);
+                    Guid? pageId = _pages.FirstOrDefault(p => p.PageIndex == committed.PageIndex)?.PageId;
+                    OnStrokeCommitted?.Invoke(committed.Clone(isDeleted: false), pageId);
 
                     // GoodNotes Zoom Window Auto-Advance: lifting pen past 70% right edge advances zoom camera
                     if (_zoomWindowEnabled && _zoomAutoAdvance && committed.Points.Length > 0)
@@ -562,9 +571,11 @@ public sealed class RenderThread : IDisposable
                 _isErasing = false;
                 if (_eraseGestureRemoved.Count > 0 || _eraseGestureAdded.Count > 0)
                 {
-                    OnEraseCommitted?.Invoke(_eraseGestureRemoved.ToArray(), _eraseGestureAdded.ToArray());
+                    var removedCopy = _eraseGestureRemoved.Select(s => s.Clone(isDeleted: true)).ToArray();
+                    var addedCopy = _eraseGestureAdded.Select(s => s.Clone(isDeleted: false)).ToArray();
                     _eraseGestureRemoved.Clear();
                     _eraseGestureAdded.Clear();
+                    OnEraseCommitted?.Invoke(removedCopy, addedCopy);
 
                     if (_autoDeselectEraser && _arbiter.IsPenToolEraser)
                     {
@@ -590,8 +601,13 @@ public sealed class RenderThread : IDisposable
     {
         double radius = 12.0 / Math.Max(0.5, _mainCamera.Zoom);
         int lod = _mainCamera.GetDiscreteLodBucket();
+        int targetPageIndex = 0;
+        if (_mainCamera.Mode == CanvasMode.FixedPages && _pageLayout.Layouts.Count > 0)
+        {
+            targetPageIndex = _pageLayout.WorldToPage(bx, by);
+        }
         long t0 = Stopwatch.GetTimestamp();
-        var res = _eraseEngine.EraseSegment(_spatialIndex, 0, ax, ay, bx, by, radius, _eraserMode, _highlighterOnly, lod);
+        var res = _eraseEngine.EraseSegment(_spatialIndex, targetPageIndex, ax, ay, bx, by, radius, _eraserMode, _highlighterOnly, lod);
         long t1 = Stopwatch.GetTimestamp();
 
         _lastEraseMs = (t1 - t0) * (1000.0 / Stopwatch.Frequency);
