@@ -91,17 +91,37 @@
                     </Button>
                 </StackPanel>
 
-                <!-- Trash Action Footer -->
-                <Button
-                    x:Name="BtnEmptyTrash"
-                    Grid.Row="3"
-                    AutomationProperties.AutomationId="BtnEmptyTrash"
-                    Visibility="Collapsed"
-                    HorizontalAlignment="Stretch"
-                    CornerRadius="8"
-                    Foreground="#DC2626"
-                    Content="Empty Trash"
-                    Click="OnEmptyTrashClick" />
+                <!-- Sidebar Footer: Trash Action + Settings -->
+                <StackPanel Grid.Row="3" Spacing="6">
+                    <Button
+                        x:Name="BtnEmptyTrash"
+                        AutomationProperties.AutomationId="BtnEmptyTrash"
+                        Visibility="Collapsed"
+                        HorizontalAlignment="Stretch"
+                        CornerRadius="8"
+                        Foreground="#DC2626"
+                        Content="Empty Trash"
+                        Click="OnEmptyTrashClick" />
+
+                    <Border Height="1" Background="#E2E8F0" Margin="0,2" />
+
+                    <Button
+                        x:Name="BtnSettings"
+                        AutomationProperties.AutomationId="BtnSettings"
+                        HorizontalAlignment="Stretch"
+                        HorizontalContentAlignment="Left"
+                        BorderThickness="0"
+                        Background="Transparent"
+                        Foreground="#334155"
+                        CornerRadius="8"
+                        Padding="12,9"
+                        Click="OnSettingsClick">
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                            <FontIcon Glyph="&#xE713;" FontSize="15" />
+                            <TextBlock Text="Settings" FontWeight="Medium" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
             </Grid>
         </Border>
 

@@ -1,6 +1,7 @@
 using UNotes.Core.Geometry;
 using UNotes.Core.Model;
 using UNotes.Core.Pdf;
+using UNotes.Core.Settings;
 
 namespace UNotes.App.Rendering;
 
@@ -12,7 +13,8 @@ public enum ActiveInteractionMode : byte
     Lasso = 3,
     TextBox = 4,
     Tape = 5,
-    Laser = 6
+    Laser = 6,
+    SelectMove = 7
 }
 
 public enum LaserMode : byte
@@ -59,6 +61,10 @@ public sealed record ClearLassoSelectionCmd : RenderCmd;
 public sealed record QueryCameraStateCmd(TaskCompletionSource<CameraStateSnapshot> Completion) : RenderCmd;
 public sealed record SetZoomWindowEnabledCmd(bool Enabled) : RenderCmd;
 public sealed record AdvanceZoomWindowCmd(double DeltaWorldX, double DeltaWorldY) : RenderCmd;
+public sealed record SetPenButtonMappingsCmd(PenButtonAction Button1, PenButtonAction Button2) : RenderCmd;
+public sealed record SetStabilizationCmd(double Strength) : RenderCmd;
+public sealed record SetCameraZoomCmd(double Zoom, bool FitToWidth = false) : RenderCmd;
+public sealed record ZoomByFactorCmd(double Factor) : RenderCmd;
 public sealed record FocusLostCmd : RenderCmd;
 public sealed record SimulateDeviceLostCmd(TaskCompletionSource<(bool Succeeded, double ElapsedMs)> Completion) : RenderCmd;
 public sealed record SnapshotDocumentCmd(TaskCompletionSource<IReadOnlyList<Stroke>> Completion) : RenderCmd;
@@ -98,4 +104,6 @@ public sealed record TelemetrySnapshot(
     bool DeviceLostRecoverySucceeded,
     double DeviceLostRecoveryMs,
     CanvasMode CanvasMode,
-    string ActiveToolLabel);
+    string ActiveToolLabel,
+    double Zoom = 1.0,
+    int ActivePageIndex = 0);

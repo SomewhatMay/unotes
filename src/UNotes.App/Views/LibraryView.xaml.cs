@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using UNotes.Core.Model;
 using UNotes.Core.Pdf;
+using UNotes.Core.Settings;
 using UNotes.Core.Storage;
 using Windows.Storage.Pickers;
 using Windows.UI;
@@ -34,17 +35,26 @@ public sealed partial class LibraryView : UserControl
 
     public event Action<Guid>? OpenNotebookRequested;
     public event Action<Guid>? NotebookTrashed;
+    public event Action? SettingsRequested;
+
+    private AppSettings _settings = new();
 
     public LibraryView()
     {
         InitializeComponent();
     }
 
-    public void Initialize(SqliteStore store, Window hostWindow)
+    public void Initialize(SqliteStore store, Window hostWindow, AppSettings? settings = null)
     {
         _store = store;
         _hostWindow = hostWindow;
+        _settings = settings ?? new AppSettings();
         Refresh();
+    }
+
+    public void UpdateSettings(AppSettings settings)
+    {
+        _settings = settings;
     }
 
     public void Refresh()
@@ -465,11 +475,25 @@ public sealed partial class LibraryView : UserControl
         Refresh();
     }
 
+    private void OnSettingsClick(object sender, RoutedEventArgs e)
+    {
+        SettingsRequested?.Invoke();
+    }
+
     private void OnQuickNoteClick(object sender, RoutedEventArgs e)
     {
         if (_store == null) return;
         var folderId = _activeSection == LibrarySection.Documents ? _currentFolderId : null;
-        var doc = _store.CreateQuickNote(folderId);
+        var nb = new NotebookModel
+        {
+            Title = $"QuickNote {DateTime.Now:MMM d, HH:mm}",
+            FolderId = folderId,
+            PaperTemplate = _settings.DefaultPaperTemplate,
+            PaperColor = _settings.DefaultPaperColor,
+            PageSize = _settings.DefaultPageSize,
+            CanvasMode = _settings.DefaultCanvasMode
+        };
+        var doc = _store.CreateNotebook(nb, initialPageCount: 1);
         Refresh();
         OpenNotebookRequested?.Invoke(doc.Id);
     }
@@ -478,6 +502,7 @@ public sealed partial class LibraryView : UserControl
     {
         if (_store == null || XamlRoot == null) return;
 
+        var templates = Enum.GetValues<PaperTemplate>();
         var titleBox = new TextBox { Header = "Notebook Title", PlaceholderText = "e.g., Linear Algebra", Text = "Untitled Notebook" };
         var coverCombo = new ComboBox { Header = "Cover Color", HorizontalAlignment = HorizontalAlignment.Stretch };
         foreach (var (name, _) in CoverSwatches) coverCombo.Items.Add(name);
@@ -487,22 +512,22 @@ public sealed partial class LibraryView : UserControl
         {
             Header = "Paper Template",
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            ItemsSource = Enum.GetNames<PaperTemplate>(),
-            SelectedIndex = (int)PaperTemplate.Ruled
+            ItemsSource = templates.Select(t => t.GetDisplayName()).ToArray(),
+            SelectedIndex = Math.Max(0, Array.IndexOf(templates, _settings.DefaultPaperTemplate))
         };
         var paperColorCombo = new ComboBox
         {
             Header = "Paper Color",
             HorizontalAlignment = HorizontalAlignment.Stretch,
             ItemsSource = Enum.GetNames<PaperColor>(),
-            SelectedIndex = (int)PaperColor.White
+            SelectedIndex = (int)_settings.DefaultPaperColor
         };
         var pageSizeCombo = new ComboBox
         {
             Header = "Page Size",
             HorizontalAlignment = HorizontalAlignment.Stretch,
             ItemsSource = Enum.GetNames<PageSize>(),
-            SelectedIndex = (int)PageSize.A4
+            SelectedIndex = (int)_settings.DefaultPageSize
         };
         var landscapeSwitch = new ToggleSwitch { Header = "Orientation", OnContent = "Landscape", OffContent = "Portrait" };
         var canvasModeCombo = new ComboBox
@@ -510,7 +535,7 @@ public sealed partial class LibraryView : UserControl
             Header = "Canvas Mode",
             HorizontalAlignment = HorizontalAlignment.Stretch,
             ItemsSource = new[] { "Fixed Pages", "Infinite Canvas" },
-            SelectedIndex = 0
+            SelectedIndex = _settings.DefaultCanvasMode == CanvasMode.InfiniteCanvas ? 1 : 0
         };
 
         var panel = new StackPanel { Spacing = 10, MinWidth = 340 };
@@ -522,14 +547,33 @@ public sealed partial class LibraryView : UserControl
         panel.Children.Add(landscapeSwitch);
         panel.Children.Add(canvasModeCombo);
 
+        var scroll = new ScrollViewer
+        {
+            MaxHeight = 480,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Padding = new Thickness(0, 0, 12, 0),
+            Content = panel
+        };
+
         var dialog = new ContentDialog
         {
             Title = "New Notebook",
-            Content = panel,
+            Content = scroll,
             PrimaryButtonText = "Create",
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Primary,
             XamlRoot = XamlRoot
+        };
+
+        titleBox.Loaded += (_, _) =>
+        {
+            titleBox.Focus(FocusState.Programmatic);
+            titleBox.SelectAll();
+        };
+        dialog.Opened += (_, _) =>
+        {
+            titleBox.Focus(FocusState.Programmatic);
+            titleBox.SelectAll();
         };
 
         if (await dialog.ShowAsync() == ContentDialogResult.Primary)
@@ -540,7 +584,7 @@ public sealed partial class LibraryView : UserControl
                 FolderId = _activeSection == LibrarySection.Documents ? _currentFolderId : null,
                 CoverColorArgb = CoverSwatches[Math.Clamp(coverCombo.SelectedIndex, 0, CoverSwatches.Length - 1)].Argb,
                 CoverStyle = NotebookCoverStyle.Minimal,
-                PaperTemplate = (PaperTemplate)Math.Max(0, templateCombo.SelectedIndex),
+                PaperTemplate = templates[Math.Clamp(templateCombo.SelectedIndex, 0, templates.Length - 1)],
                 PaperColor = (PaperColor)Math.Max(0, paperColorCombo.SelectedIndex),
                 PageSize = (PageSize)Math.Max(0, pageSizeCombo.SelectedIndex),
                 IsLandscape = landscapeSwitch.IsOn,

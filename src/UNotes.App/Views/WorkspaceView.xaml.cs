@@ -16,6 +16,7 @@ using UNotes.Core.Benchmarks;
 using UNotes.Core.Geometry;
 using UNotes.Core.Model;
 using UNotes.Core.Pdf;
+using UNotes.Core.Settings;
 using UNotes.Core.Storage;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage.Pickers;
@@ -79,25 +80,39 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private volatile bool _isSpaceHeld;
     private volatile bool _disposed;
     private bool _started;
+    private bool _suppressTemplateEvent;
     private long _mainResizeGen;
     private long _zoomResizeGen;
     private XamlRoot? _trackedXamlRoot;
     private double _lastRasterizationScale = 1.0;
+    private AppSettings _settings;
+
+    public event Action? SettingsRequested;
 
     public Guid DocumentId => _document.Id;
     public string DocumentTitle => _document.Title;
 
-    public WorkspaceView(SqliteStore store, DocumentModel document, bool showHudByDefault = false)
+    public WorkspaceView(SqliteStore store, DocumentModel document, bool showHudByDefault = false, AppSettings? settings = null)
     {
         _store = store;
         _document = document;
+        _settings = settings ?? new AppSettings();
         InitializeComponent();
 
-        TelemetryHud.Visibility = showHudByDefault ? Visibility.Visible : Visibility.Collapsed;
-        TglTelemetryHud.IsChecked = showHudByDefault;
+        bool showHud = showHudByDefault || _settings.ShowTelemetryHudByDefault;
+        TelemetryHud.Visibility = showHud ? Visibility.Visible : Visibility.Collapsed;
+        TglTelemetryHud.IsChecked = showHud;
+        TglZoomAutoAdvance.IsChecked = _settings.DefaultZoomAutoAdvance;
         TglCanvasMode.IsChecked = _document.CanvasMode == CanvasMode.InfiniteCanvas;
         TglScrollDirection.IsChecked = _document.ScrollDirection == ScrollDirection.Horizontal;
         TglScrollDirection.Content = _document.ScrollDirection == ScrollDirection.Horizontal ? "Scroll: Horizontal" : "Scroll: Vertical";
+
+        TxtDocTitle.Text = _document.Title;
+        var allTemplates = Enum.GetValues<PaperTemplate>();
+        _suppressTemplateEvent = true;
+        CmbPageTemplate.ItemsSource = allTemplates.Select(t => t.GetDisplayName()).ToArray();
+        CmbPageTemplate.SelectedIndex = Math.Max(0, Array.IndexOf(allTemplates, _document.PaperTemplate));
+        _suppressTemplateEvent = false;
 
         _renderThread = new RenderThread(
             attachMainSwapChain: sc => AttachSwapChainToPanel(MainCanvasPanel, sc),
@@ -125,12 +140,34 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         ZoomCanvasPanel.SizeChanged += OnZoomCanvasSizeChanged;
 
         _hudTimer = DispatcherQueue.CreateTimer();
-        _hudTimer.Interval = TimeSpan.FromMilliseconds(250);
-        _hudTimer.Tick += (_, _) => UpdateHudText();
+        _hudTimer.Interval = TimeSpan.FromMilliseconds(200);
+        _hudTimer.Tick += (_, _) =>
+        {
+            UpdateHudText();
+            UpdateHeaderAndFooterIndicators();
+        };
 
         SyncPresetVisuals();
         RebuildSidebar();
+        UpdateHeaderAndFooterIndicators();
     }
+
+    public void UpdateTitle(string newTitle)
+    {
+        _document.Title = newTitle;
+        TxtDocTitle.Text = newTitle;
+    }
+
+    public void ApplySettings(AppSettings settings)
+    {
+        _settings = settings;
+        _renderThread.Commands.TryWrite(new SetPenButtonMappingsCmd(settings.PenButton1Action, settings.PenButton2Action));
+        _renderThread.Commands.TryWrite(new SetStabilizationCmd(settings.StabilizationStrength));
+        TglZoomAutoAdvance.IsChecked = settings.DefaultZoomAutoAdvance;
+        _renderThread.Commands.TryWrite(new SetZoomAutoAdvanceCmd(settings.DefaultZoomAutoAdvance));
+    }
+
+    public void TriggerExportPdf() => OnExportPdfClick(this, new RoutedEventArgs());
 
     public void OnWindowFocusLost()
     {
@@ -140,9 +177,41 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
     public void HandleKeyDown(VirtualKey key, bool ctrlDown, bool shiftDown)
     {
-        if (TextBoxEditorHost.Visibility == Visibility.Visible) return;
+        if (TextBoxEditorHost.Visibility == Visibility.Visible)
+        {
+            if (key == VirtualKey.Escape)
+            {
+                CommitLiveTextBoxEdit();
+            }
+            return;
+        }
 
         if (key == VirtualKey.Space) _isSpaceHeld = true;
+
+        // Zoom shortcuts work in both Read-Only and Edit modes
+        if (ctrlDown && key is VirtualKey.Number0 or VirtualKey.NumberPad0)
+        {
+            _renderThread.Commands.TryWrite(new SetCameraZoomCmd(1.0));
+            return;
+        }
+        if (ctrlDown && (key == VirtualKey.Add || (int)key == 187))
+        {
+            _renderThread.Commands.TryWrite(new ZoomByFactorCmd(1.25));
+            return;
+        }
+        if (ctrlDown && (key == VirtualKey.Subtract || (int)key == 189))
+        {
+            _renderThread.Commands.TryWrite(new ZoomByFactorCmd(1.0 / 1.25));
+            return;
+        }
+        if (key == VirtualKey.Escape)
+        {
+            _renderThread.Commands.TryWrite(new ClearLassoSelectionCmd());
+            _renderThread.Commands.TryWrite(new SetPdfTextSelectionCmd(Array.Empty<RectD>()));
+            LassoActionBar.Visibility = Visibility.Collapsed;
+            PdfSelectionBar.Visibility = Visibility.Collapsed;
+            return;
+        }
 
         bool isReadOnly = TglReadOnly.IsChecked == true;
         if (isReadOnly) return;
@@ -203,7 +272,10 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         float dpi = (float)(96.0 * _lastRasterizationScale);
         _renderThread.Commands.TryWrite(new ResizeCmd(w, h, dpi, Interlocked.Increment(ref _mainResizeGen), IsZoomWindow: false));
 
-        // Push initial document state into RenderThread
+        // Push initial document state & settings into RenderThread
+        _renderThread.Commands.TryWrite(new SetPenButtonMappingsCmd(_settings.PenButton1Action, _settings.PenButton2Action));
+        _renderThread.Commands.TryWrite(new SetStabilizationCmd(_settings.StabilizationStrength));
+        _renderThread.Commands.TryWrite(new SetZoomAutoAdvanceCmd(_settings.DefaultZoomAutoAdvance));
         _renderThread.Commands.TryWrite(new SetCanvasModeCmd(_document.CanvasMode));
         _renderThread.Commands.TryWrite(new SetPaperStyleCmd(_document.PaperTemplate, _document.PaperColor));
         _renderThread.Commands.TryWrite(new SetPagesCmd(_document.Pages.ToList(), _document.ScrollDirection));
@@ -245,7 +317,9 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             BtnThickness0, BtnThickness1, BtnThickness2,
             TglScrollDirection, TglReadOnly, TglZoomAutoAdvance, TglTelemetryHud,
             // Phase 2B Shapes, Lasso, Media & More AutomationIds
-            BtnShapes, BtnLasso, BtnInsertImage, BtnTextBox, BtnTape, BtnLaser, BtnMoreMenu
+            BtnShapes, BtnLasso, BtnInsertImage, BtnTextBox, BtnTape, BtnLaser, BtnMoreMenu,
+            // Phase 2C UX Polish, Select/Move, Split Add Page, Page Footer & Zoom Pill AutomationIds
+            BtnSelectMove, BtnAddPageSplit, PageFooterBar, BtnZoomPercent, BtnWorkspaceSettings
         };
         return expectedIds
             .Select(AutomationProperties.GetAutomationId)
@@ -1303,6 +1377,44 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void OnToolLassoClick(SplitButton sender, SplitButtonClickEventArgs args) =>
         _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.Lasso));
 
+    private void OnToolSelectMoveClick(object sender, RoutedEventArgs e) =>
+        _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.SelectMove));
+
+    private void OnZoomPercentPillClick(SplitButton sender, SplitButtonClickEventArgs args) =>
+        _renderThread.Commands.TryWrite(new SetCameraZoomCmd(1.0));
+
+    private void OnResetZoom100Click(object sender, RoutedEventArgs e) =>
+        _renderThread.Commands.TryWrite(new SetCameraZoomCmd(1.0));
+
+    private void OnFitWidthClick(object sender, RoutedEventArgs e) =>
+        _renderThread.Commands.TryWrite(new SetCameraZoomCmd(1.0, FitToWidth: true));
+
+    private void OnZoomInClick(object sender, RoutedEventArgs e) =>
+        _renderThread.Commands.TryWrite(new ZoomByFactorCmd(1.25));
+
+    private void OnZoomOutClick(object sender, RoutedEventArgs e) =>
+        _renderThread.Commands.TryWrite(new ZoomByFactorCmd(1.0 / 1.25));
+
+    private void OnAddPageSplitClick(SplitButton sender, SplitButtonClickEventArgs args) =>
+        AddPageAt(_document.Pages.Count);
+
+    private void OnWorkspaceSettingsClick(object sender, RoutedEventArgs e) =>
+        SettingsRequested?.Invoke();
+
+    private void OnPageTemplateSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressTemplateEvent || CmbPageTemplate.SelectedIndex < 0) return;
+        var allTemplates = Enum.GetValues<PaperTemplate>();
+        var tpl = allTemplates[Math.Clamp(CmbPageTemplate.SelectedIndex, 0, allTemplates.Length - 1)];
+        _document.PaperTemplate = tpl;
+        foreach (var p in _document.Pages)
+        {
+            p.Template = tpl;
+        }
+        _renderThread.Commands.TryWrite(new SetPaperStyleCmd(tpl, _document.PaperColor));
+        RebuildSidebar();
+    }
+
     private void OnLassoFilterChanged(object sender, RoutedEventArgs e)
     {
         var filter = LassoFilter.None;
@@ -1428,7 +1540,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         ActivePreset.SelectedThicknessIndex = slot;
         ThicknessSlider.Value = ActivePreset.ActiveThickness;
         PushActivePenStyle();
-        SyncPresetVisuals();
+        UpdateThicknessButtonHighlights();
     }
 
     private void OnThickness0Click(object sender, RoutedEventArgs e) => SelectThicknessSlot(0);
@@ -1453,6 +1565,25 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             _highlighterPreset.ActiveColorArgb, _highlighterPreset.ActiveThickness, 0.55f, ForHighlighter: true));
     }
 
+    private void UpdateThicknessButtonHighlights()
+    {
+        var p = ActivePreset;
+        var selectedBorder = new SolidColorBrush(Color.FromArgb(255, 59, 130, 246)); // #3B82F6
+        var selectedBg = new SolidColorBrush(Color.FromArgb(46, 59, 130, 246));
+        var transparent = new SolidColorBrush(Colors.Transparent);
+
+        ThicknessRing0.BorderBrush = p.SelectedThicknessIndex == 0 ? selectedBorder : transparent;
+        ThicknessRing1.BorderBrush = p.SelectedThicknessIndex == 1 ? selectedBorder : transparent;
+        ThicknessRing2.BorderBrush = p.SelectedThicknessIndex == 2 ? selectedBorder : transparent;
+        ThicknessRing0.Background = p.SelectedThicknessIndex == 0 ? selectedBg : transparent;
+        ThicknessRing1.Background = p.SelectedThicknessIndex == 1 ? selectedBg : transparent;
+        ThicknessRing2.Background = p.SelectedThicknessIndex == 2 ? selectedBg : transparent;
+
+        BtnThickness0.BorderBrush = p.SelectedThicknessIndex == 0 ? selectedBorder : transparent;
+        BtnThickness1.BorderBrush = p.SelectedThicknessIndex == 1 ? selectedBorder : transparent;
+        BtnThickness2.BorderBrush = p.SelectedThicknessIndex == 2 ? selectedBorder : transparent;
+    }
+
     private void SyncPresetVisuals()
     {
         var p = ActivePreset;
@@ -1460,22 +1591,67 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         ColorDot1.Fill = new SolidColorBrush(ArgbToOpaqueColor(p.ColorPresets[1]));
         ColorDot2.Fill = new SolidColorBrush(ArgbToOpaqueColor(p.ColorPresets[2]));
 
-        var selectedBorder = new SolidColorBrush(Color.FromArgb(255, 37, 99, 235));
+        var selectedBorder = new SolidColorBrush(Color.FromArgb(255, 59, 130, 246)); // #3B82F6
         var normalBorder = new SolidColorBrush(Colors.Transparent);
 
-        BtnColorPreset0.BorderBrush = p.SelectedColorIndex == 0 ? selectedBorder : normalBorder;
-        BtnColorPreset1.BorderBrush = p.SelectedColorIndex == 1 ? selectedBorder : normalBorder;
-        BtnColorPreset2.BorderBrush = p.SelectedColorIndex == 2 ? selectedBorder : normalBorder;
-        BtnColorPreset0.BorderThickness = new Thickness(p.SelectedColorIndex == 0 ? 2 : 0);
-        BtnColorPreset1.BorderThickness = new Thickness(p.SelectedColorIndex == 1 ? 2 : 0);
-        BtnColorPreset2.BorderThickness = new Thickness(p.SelectedColorIndex == 2 ? 2 : 0);
+        ColorRing0.BorderBrush = p.SelectedColorIndex == 0 ? selectedBorder : normalBorder;
+        ColorRing1.BorderBrush = p.SelectedColorIndex == 1 ? selectedBorder : normalBorder;
+        ColorRing2.BorderBrush = p.SelectedColorIndex == 2 ? selectedBorder : normalBorder;
 
-        BtnThickness0.BorderBrush = p.SelectedThicknessIndex == 0 ? selectedBorder : normalBorder;
-        BtnThickness1.BorderBrush = p.SelectedThicknessIndex == 1 ? selectedBorder : normalBorder;
-        BtnThickness2.BorderBrush = p.SelectedThicknessIndex == 2 ? selectedBorder : normalBorder;
-        BtnThickness0.BorderThickness = new Thickness(p.SelectedThicknessIndex == 0 ? 2 : 0);
-        BtnThickness1.BorderThickness = new Thickness(p.SelectedThicknessIndex == 1 ? 2 : 0);
-        BtnThickness2.BorderThickness = new Thickness(p.SelectedThicknessIndex == 2 ? 2 : 0);
+        UpdateThicknessButtonHighlights();
+    }
+
+    private void UpdateHeaderAndFooterIndicators()
+    {
+        if (_disposed) return;
+        var t = _renderThread.LatestTelemetry;
+        int totalPages = Math.Max(1, _document.Pages.Count);
+        int currentPage = Math.Clamp(t.ActivePageIndex, 0, totalPages - 1);
+        _activePageIndex = currentPage;
+
+        TxtPageIndicator.Text = _document.CanvasMode == CanvasMode.InfiniteCanvas
+            ? "Infinite Canvas"
+            : $"Page {currentPage + 1} / {totalPages}";
+
+        int zoomPct = (int)Math.Round(Math.Clamp(t.Zoom, 0.25, 8.0) * 100.0);
+        TxtZoomPercent.Text = $"{zoomPct}%";
+
+        bool readOnly = TglReadOnly.IsChecked == true;
+        bool showFooter = !readOnly && _document.CanvasMode == CanvasMode.FixedPages;
+        PageFooterBar.Visibility = showFooter ? Visibility.Visible : Visibility.Collapsed;
+
+        var curPage = _document.Pages.ElementAtOrDefault(currentPage);
+        if (curPage != null)
+        {
+            TxtFooterBookmarkStar.Text = curPage.IsBookmarked ? "★" : "☆";
+            TxtFooterBookmarkStar.Foreground = new SolidColorBrush(
+                curPage.IsBookmarked ? Color.FromArgb(255, 250, 204, 21) : Color.FromArgb(255, 226, 232, 240));
+        }
+        BtnFooterDelete.IsEnabled = _document.Pages.Count > 1;
+    }
+
+    private void OnFooterBookmarkClick(object sender, RoutedEventArgs e)
+    {
+        var cur = _document.Pages.ElementAtOrDefault(_activePageIndex);
+        if (cur == null) return;
+        cur.IsBookmarked = !cur.IsBookmarked;
+        _store.SetPageBookmarked(cur.PageId, cur.IsBookmarked);
+        UpdateHeaderAndFooterIndicators();
+        RebuildSidebar();
+    }
+
+    private void OnFooterDeletePageClick(object sender, RoutedEventArgs e)
+    {
+        if (_document.Pages.Count <= 1) return;
+        var cur = _document.Pages.ElementAtOrDefault(_activePageIndex);
+        if (cur == null) return;
+        FlushPersistence();
+        var op = new DeletePageOperation(cur.PageId, cur.PageIndex);
+        op.Apply(_store, _document.Id);
+        _undoRedo.Record(op);
+        ReloadPagesFromStore();
+        UpdateUndoRedoButtons();
+        UpdateHeaderAndFooterIndicators();
     }
 
     private void OnToggleScrollDirectionClick(object sender, RoutedEventArgs e)
@@ -1510,6 +1686,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         }
         _renderThread.Commands.TryWrite(new SetReadOnlyCmd(readOnly));
         UpdateUndoRedoButtons();
+        UpdateHeaderAndFooterIndicators();
     }
 
     private void OnToggleZoomWindowClick(object sender, RoutedEventArgs e)
