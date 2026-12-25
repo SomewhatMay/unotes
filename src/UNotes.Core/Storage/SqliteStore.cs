@@ -1531,6 +1531,27 @@ public sealed class SqliteStore : IDisposable
                 UpsertStroke(notebookId, clonedStroke, copy.PageId);
             }
 
+            // Duplicate active canvas_objects on that page onto the new page, translated to the new page's rect
+            var srcObjects = LoadCanvasObjectsByPageIdInternal(notebookId, src.PageId, includeDeleted: false);
+            foreach (var obj in srcObjects)
+            {
+                var clonedObj = obj.Clone(isDeleted: false, newId: Guid.NewGuid());
+                clonedObj.PageIndex = copy.PageIndex;
+                clonedObj.PageId = copy.PageId;
+                clonedObj.WorldRect = new RectD(
+                    obj.WorldRect.MinX + dx,
+                    obj.WorldRect.MinY + dy,
+                    obj.WorldRect.Width,
+                    obj.WorldRect.Height);
+                if (obj.Kind == CanvasObjectKind.PdfHighlight && obj.HighlightRects.Count > 0)
+                {
+                    clonedObj.HighlightRects = obj.HighlightRects
+                        .Select(r => RectD.FromMinMax(r.MinX + dx, r.MinY + dy, r.MaxX + dx, r.MaxY + dy))
+                        .ToList();
+                }
+                UpsertCanvasObject(notebookId, clonedObj);
+            }
+
             TouchNotebookInternal(notebookId);
         });
         return copy;
@@ -1719,6 +1740,48 @@ public sealed class SqliteStore : IDisposable
             objUpd.Parameters.AddWithValue("$nb", nbStr);
             objUpd.Parameters.AddWithValue("$pid", pageId.ToString("D"));
             objUpd.ExecuteNonQuery();
+
+            // Also shift HighlightRects inside payload_json for PdfHighlight objects
+            var hlUpdates = new List<(string Id, string Json)>();
+            using (var hlSel = CreateCommand("""
+                SELECT id, payload_json
+                FROM canvas_objects
+                WHERE document_id = $nb AND page_id = $pid AND kind = $kind;
+                """))
+            {
+                hlSel.Parameters.AddWithValue("$nb", nbStr);
+                hlSel.Parameters.AddWithValue("$pid", pageId.ToString("D"));
+                hlSel.Parameters.AddWithValue("$kind", (int)CanvasObjectKind.PdfHighlight);
+                using var hr = hlSel.ExecuteReader();
+                while (hr.Read())
+                {
+                    string objId = hr.GetString(0);
+                    string json = hr.GetString(1);
+                    var dto = JsonSerializer.Deserialize<CanvasObjectPayloadDto>(json);
+                    if (dto?.HighlightRects != null && dto.HighlightRects.Count > 0)
+                    {
+                        for (int i = 0; i < dto.HighlightRects.Count; i++)
+                        {
+                            var rectArr = dto.HighlightRects[i];
+                            if (rectArr.Length == 4)
+                            {
+                                rectArr[0] += dx;
+                                rectArr[1] += dy;
+                                rectArr[2] += dx;
+                                rectArr[3] += dy;
+                            }
+                        }
+                        hlUpdates.Add((objId, JsonSerializer.Serialize(dto)));
+                    }
+                }
+            }
+            foreach (var (objId, updatedJson) in hlUpdates)
+            {
+                using var hlUpd = CreateCommand("UPDATE canvas_objects SET payload_json = $json WHERE id = $id;");
+                hlUpd.Parameters.AddWithValue("$json", updatedJson);
+                hlUpd.Parameters.AddWithValue("$id", objId);
+                hlUpd.ExecuteNonQuery();
+            }
         }
     }
 
@@ -1797,6 +1860,12 @@ public sealed class SqliteStore : IDisposable
             sCmd.Parameters.AddWithValue("$nb", notebookId.ToString("D"));
             sCmd.Parameters.AddWithValue("$pid", pages[i].PageId.ToString("D"));
             sCmd.ExecuteNonQuery();
+
+            using var cCmd = CreateCommand("UPDATE canvas_objects SET page_index = $idx WHERE document_id = $nb AND page_id = $pid;");
+            cCmd.Parameters.AddWithValue("$idx", i);
+            cCmd.Parameters.AddWithValue("$nb", notebookId.ToString("D"));
+            cCmd.Parameters.AddWithValue("$pid", pages[i].PageId.ToString("D"));
+            cCmd.ExecuteNonQuery();
         }
     }
 
@@ -2061,45 +2130,74 @@ public sealed class SqliteStore : IDisposable
             using var r = cmd.ExecuteReader();
             while (r.Read())
             {
-                string json = r.GetString(10);
-                var dto = JsonSerializer.Deserialize<CanvasObjectPayloadDto>(json) ?? new CanvasObjectPayloadDto();
-                double wx = r.GetDouble(4);
-                double wy = r.GetDouble(5);
-                double ww = r.GetDouble(6);
-                double wh = r.GetDouble(7);
-
-                var obj = new CanvasObject
-                {
-                    Id = Guid.Parse(r.GetString(0)),
-                    PageId = r.IsDBNull(1) ? null : Guid.Parse(r.GetString(1)),
-                    PageIndex = r.GetInt32(2),
-                    Kind = (CanvasObjectKind)r.GetInt32(3),
-                    WorldRect = new RectD(wx, wy, ww, wh),
-                    RotationDegrees = r.GetDouble(8),
-                    ZOrder = r.GetInt64(9),
-                    IsDeleted = r.GetInt32(11) != 0,
-                    UpdatedAtUtcMs = r.GetInt64(12),
-                    AssetPath = dto.AssetPath,
-                    CropLeft = dto.CropLeft,
-                    CropTop = dto.CropTop,
-                    CropRight = dto.CropRight,
-                    CropBottom = dto.CropBottom,
-                    Text = dto.Text ?? string.Empty,
-                    FontFamily = string.IsNullOrWhiteSpace(dto.FontFamily) ? "Segoe UI" : dto.FontFamily,
-                    FontSize = dto.FontSize > 0 ? dto.FontSize : 16.0f,
-                    TextColorArgb = dto.TextColorArgb,
-                    BackgroundColorArgb = dto.BackgroundColorArgb,
-                    BorderColorArgb = dto.BorderColorArgb,
-                    FillColorArgb = dto.FillColorArgb,
-                    IsRevealed = dto.IsRevealed,
-                    HighlightRects = dto.HighlightRects != null
-                        ? dto.HighlightRects.Where(a => a.Length == 4).Select(a => RectD.FromMinMax(a[0], a[1], a[2], a[3])).ToList()
-                        : new List<RectD>()
-                };
-                list.Add(obj);
+                list.Add(ReadCanvasObject(r));
             }
             return list;
         }
+    }
+
+    private List<CanvasObject> LoadCanvasObjectsByPageIdInternal(Guid documentId, Guid pageId, bool includeDeleted)
+    {
+        var sql = """
+            SELECT id, page_id, page_index, kind,
+                   world_x, world_y, world_w, world_h,
+                   rotation_degrees, z_order, payload_json, is_deleted, updated_at_ms
+            FROM canvas_objects
+            WHERE document_id = $docId AND page_id = $pid
+            """;
+        if (!includeDeleted) sql += " AND is_deleted = 0";
+        sql += " ORDER BY z_order ASC, updated_at_ms ASC;";
+
+        using var cmd = CreateCommand(sql);
+        cmd.Parameters.AddWithValue("$docId", documentId.ToString("D"));
+        cmd.Parameters.AddWithValue("$pid", pageId.ToString("D"));
+
+        var list = new List<CanvasObject>();
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            list.Add(ReadCanvasObject(r));
+        }
+        return list;
+    }
+
+    private static CanvasObject ReadCanvasObject(SqliteDataReader r)
+    {
+        string json = r.GetString(10);
+        var dto = JsonSerializer.Deserialize<CanvasObjectPayloadDto>(json) ?? new CanvasObjectPayloadDto();
+        double wx = r.GetDouble(4);
+        double wy = r.GetDouble(5);
+        double ww = r.GetDouble(6);
+        double wh = r.GetDouble(7);
+
+        return new CanvasObject
+        {
+            Id = Guid.Parse(r.GetString(0)),
+            PageId = r.IsDBNull(1) ? null : Guid.Parse(r.GetString(1)),
+            PageIndex = r.GetInt32(2),
+            Kind = (CanvasObjectKind)r.GetInt32(3),
+            WorldRect = new RectD(wx, wy, ww, wh),
+            RotationDegrees = r.GetDouble(8),
+            ZOrder = r.GetInt64(9),
+            IsDeleted = r.GetInt32(11) != 0,
+            UpdatedAtUtcMs = r.GetInt64(12),
+            AssetPath = dto.AssetPath,
+            CropLeft = dto.CropLeft,
+            CropTop = dto.CropTop,
+            CropRight = dto.CropRight,
+            CropBottom = dto.CropBottom,
+            Text = dto.Text ?? string.Empty,
+            FontFamily = string.IsNullOrWhiteSpace(dto.FontFamily) ? "Segoe UI" : dto.FontFamily,
+            FontSize = dto.FontSize > 0 ? dto.FontSize : 16.0f,
+            TextColorArgb = dto.TextColorArgb,
+            BackgroundColorArgb = dto.BackgroundColorArgb,
+            BorderColorArgb = dto.BorderColorArgb,
+            FillColorArgb = dto.FillColorArgb,
+            IsRevealed = dto.IsRevealed,
+            HighlightRects = dto.HighlightRects != null
+                ? dto.HighlightRects.Where(a => a.Length == 4).Select(a => RectD.FromMinMax(a[0], a[1], a[2], a[3])).ToList()
+                : new List<RectD>()
+        };
     }
 
     // -------------------------------------------------------------------------

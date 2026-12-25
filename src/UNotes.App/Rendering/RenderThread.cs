@@ -124,6 +124,7 @@ public sealed class RenderThread : IDisposable
     private float _readOnlyStartScreenY;
     private double _readOnlyStartWorldX;
     private double _readOnlyStartWorldY;
+    private int _readOnlyStartPageIndex;
     private bool _readOnlyDraggingText;
 
     // Double-tap detection for TextBox editing
@@ -865,6 +866,7 @@ public sealed class RenderThread : IDisposable
                 var (wx, wy) = _mainCamera.ScreenToWorld(s.ScreenX, s.ScreenY);
                 _readOnlyStartWorldX = wx;
                 _readOnlyStartWorldY = wy;
+                _readOnlyStartPageIndex = _pageLayout.Layouts.Count > 0 ? _pageLayout.WorldToPage(wx, wy) : 0;
                 _readOnlyDraggingText = _hasPdfDocument;
                 if (!_hasPdfDocument)
                 {
@@ -879,7 +881,7 @@ public sealed class RenderThread : IDisposable
                 if (_readOnlyDraggingText && _hasPdfDocument)
                 {
                     var (wx, wy) = _mainCamera.ScreenToWorld(s.ScreenX, s.ScreenY);
-                    int pIdx = _pageLayout.Layouts.Count > 0 ? _pageLayout.WorldToPage(_readOnlyStartWorldX, _readOnlyStartWorldY) : 0;
+                    int pIdx = _readOnlyStartPageIndex;
                     var pRect = _pageLayout.Layouts.Count > 0 ? _pageLayout.GetPageRect(pIdx) : new RectD(0, 0, 794, 1123);
                     OnReadOnlyTextDrag?.Invoke(_readOnlyStartWorldX, _readOnlyStartWorldY, wx, wy, pIdx, pRect, false);
                     return true;
@@ -895,20 +897,22 @@ public sealed class RenderThread : IDisposable
                 float dx = s.ScreenX - _readOnlyStartScreenX;
                 float dy = s.ScreenY - _readOnlyStartScreenY;
                 var (wx, wy) = _mainCamera.ScreenToWorld(s.ScreenX, s.ScreenY);
-                int pIdx = _pageLayout.Layouts.Count > 0 ? _pageLayout.WorldToPage(wx, wy) : 0;
-                var pRect = _pageLayout.Layouts.Count > 0 ? _pageLayout.GetPageRect(pIdx) : new RectD(0, 0, 794, 1123);
 
                 if (dx * dx + dy * dy < 36f)
                 {
+                    int tapPageIdx = _pageLayout.Layouts.Count > 0 ? _pageLayout.WorldToPage(wx, wy) : 0;
+                    var tapPageRect = _pageLayout.Layouts.Count > 0 ? _pageLayout.GetPageRect(tapPageIdx) : new RectD(0, 0, 794, 1123);
                     _pdfTextSelectionRects = null;
                     if (!TryToggleTapeAt(wx, wy))
                     {
-                        OnReadOnlyTap?.Invoke(wx, wy, pIdx, pRect);
+                        OnReadOnlyTap?.Invoke(wx, wy, tapPageIdx, tapPageRect);
                     }
                 }
                 else if (_readOnlyDraggingText && _hasPdfDocument)
                 {
-                    OnReadOnlyTextDrag?.Invoke(_readOnlyStartWorldX, _readOnlyStartWorldY, wx, wy, pIdx, pRect, true);
+                    int dragPageIdx = _readOnlyStartPageIndex;
+                    var dragPageRect = _pageLayout.Layouts.Count > 0 ? _pageLayout.GetPageRect(dragPageIdx) : new RectD(0, 0, 794, 1123);
+                    OnReadOnlyTextDrag?.Invoke(_readOnlyStartWorldX, _readOnlyStartWorldY, wx, wy, dragPageIdx, dragPageRect, true);
                 }
                 else
                 {
@@ -1275,6 +1279,22 @@ public sealed class RenderThread : IDisposable
             }
 
             case ArbiterActionKind.DrawCancel:
+                if (_lassoDragMode is LassoDragMode.Moving or LassoDragMode.Scaling or LassoDragMode.Rotating &&
+                    _lassoDragStartSnapshot != null)
+                {
+                    var currentBounds = _lassoSelection?.Bounds ?? RectD.Empty;
+                    var restoredStrokes = _lassoDragStartSnapshot.Strokes.Select(s => s.Clone()).ToList();
+                    var restoredObjects = _lassoDragStartSnapshot.Objects.Select(o => o.Clone()).ToList();
+                    ApplyInMemorySelectionUpdate(restoredStrokes, restoredObjects);
+                    var restoredBounds = _lassoSelection?.Bounds ?? RectD.Empty;
+                    var unionBounds = currentBounds.IsEmpty
+                        ? restoredBounds
+                        : (restoredBounds.IsEmpty ? currentBounds : currentBounds.Union(restoredBounds));
+                    if (!unionBounds.IsEmpty)
+                    {
+                        _renderer.InvalidateWorldRect(0, unionBounds);
+                    }
+                }
                 _lassoLoop.Clear();
                 _lassoDragMode = LassoDragMode.None;
                 _lassoDragStartSnapshot = null;
@@ -1449,7 +1469,12 @@ public sealed class RenderThread : IDisposable
 
             case ArbiterActionKind.DrawMove:
                 if (!_isDrawingTape) return;
+                var prevBounds = _tapePreview?.GetBounds();
                 _tapePreview = BuildTapeObject(_tapeStartWorldX, _tapeStartWorldY, wx, wy);
+                if (prevBounds.HasValue && !prevBounds.Value.IsEmpty)
+                {
+                    _renderer.InvalidateWorldRect(0, prevBounds.Value);
+                }
                 _renderer.InvalidateWorldRect(0, _tapePreview.GetBounds());
                 break;
 
@@ -1476,7 +1501,15 @@ public sealed class RenderThread : IDisposable
 
             case ArbiterActionKind.DrawCancel:
                 _isDrawingTape = false;
-                _tapePreview = null;
+                if (_tapePreview != null)
+                {
+                    var cancelBounds = _tapePreview.GetBounds();
+                    _tapePreview = null;
+                    if (!cancelBounds.IsEmpty)
+                    {
+                        _renderer.InvalidateWorldRect(0, cancelBounds);
+                    }
+                }
                 break;
         }
     }

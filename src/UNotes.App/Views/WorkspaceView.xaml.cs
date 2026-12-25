@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
@@ -31,6 +32,8 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     // Process-wide in-app Lasso clipboard (supports Copy/Paste across tabs/notebooks)
     private static List<Stroke> s_clipboardStrokes = new();
     private static List<CanvasObject> s_clipboardObjects = new();
+    private static Guid s_clipboardSourceDocumentId;
+    private static int s_clipboardSourcePageIndex = -1;
 
     private readonly SqliteStore _store;
     private readonly DocumentModel _document;
@@ -45,8 +48,8 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private readonly PenPreset _penPreset = PenPreset.CreateDefaultPen();
     private readonly PenPreset _highlighterPreset = PenPreset.CreateDefaultHighlighter();
 
-    private readonly Dictionary<int, PdfPageText> _pdfTextCache = new();
-    private readonly Dictionary<int, IReadOnlyList<PdfLinkItem>> _pdfLinkCache = new();
+    private readonly ConcurrentDictionary<int, Task<PdfPageText>> _pdfTextCache = new();
+    private readonly ConcurrentDictionary<int, Task<IReadOnlyList<PdfLinkItem>>> _pdfLinkCache = new();
 
     private IInkInputAdapter? _inputAdapter;
     private StrokeTool _selectedPenTool = StrokeTool.FountainPen;
@@ -534,6 +537,10 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     {
         s_clipboardStrokes = strokes.Select(s => s.Clone()).ToList();
         s_clipboardObjects = objects.Select(o => o.Clone()).ToList();
+        s_clipboardSourceDocumentId = _document.Id;
+        s_clipboardSourcePageIndex = strokes.Count > 0
+            ? strokes[0].PageIndex
+            : (objects.Count > 0 ? objects[0].PageIndex : _activePageIndex);
     }
 
     private void HandleLassoSelectionChanged(bool hasSelection, RectD screenBounds, CanvasObject? singleImage)
@@ -569,6 +576,11 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         bool ok = _undoRedo.Undo(_store, _document.Id, s => added.Add(s.Clone(isDeleted: false)), id => deleted.Add(id));
         if (!ok) return;
 
+        _renderThread.Commands.TryWrite(new ClearLassoSelectionCmd());
+        LassoActionBar.Visibility = Visibility.Collapsed;
+        BtnLassoCrop.Visibility = Visibility.Collapsed;
+        _selectedSingleImage = null;
+
         if (added.Count > 0 || deleted.Count > 0)
         {
             _renderThread.Commands.TryWrite(new ApplyStrokeMutationCmd(added, deleted));
@@ -589,6 +601,11 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         var deleted = new List<Guid>();
         bool ok = _undoRedo.Redo(_store, _document.Id, s => added.Add(s.Clone(isDeleted: false)), id => deleted.Add(id));
         if (!ok) return;
+
+        _renderThread.Commands.TryWrite(new ClearLassoSelectionCmd());
+        LassoActionBar.Visibility = Visibility.Collapsed;
+        BtnLassoCrop.Visibility = Visibility.Collapsed;
+        _selectedSingleImage = null;
 
         if (added.Count > 0 || deleted.Count > 0)
         {
@@ -745,10 +762,16 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
         try
         {
-            if (!_pdfLinkCache.TryGetValue(pageIndex, out var links))
+            var linkTask = _pdfLinkCache.GetOrAdd(pageIndex, idx => _pdfService.GetPageLinksAsync(idx));
+            IReadOnlyList<PdfLinkItem> links;
+            try
             {
-                links = await _pdfService.GetPageLinksAsync(pageIndex);
-                _pdfLinkCache[pageIndex] = links;
+                links = await linkTask;
+            }
+            catch
+            {
+                _pdfLinkCache.TryRemove(new KeyValuePair<int, Task<IReadOnlyList<PdfLinkItem>>>(pageIndex, linkTask));
+                return;
             }
 
             if (links.Count == 0) return;
@@ -768,7 +791,11 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                             RebuildSidebar();
                         });
                     }
-                    else if (!string.IsNullOrWhiteSpace(link.Uri) && Uri.TryCreate(link.Uri, UriKind.Absolute, out var uri))
+                    else if (!string.IsNullOrWhiteSpace(link.Uri) &&
+                             Uri.TryCreate(link.Uri, UriKind.Absolute, out var uri) &&
+                             (uri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) ||
+                              uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) ||
+                              uri.Scheme.Equals("mailto", StringComparison.OrdinalIgnoreCase)))
                     {
                         _ = Launcher.LaunchUriAsync(uri);
                     }
@@ -788,10 +815,16 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
         try
         {
-            if (!_pdfTextCache.TryGetValue(pageIndex, out var pageText))
+            var textTask = _pdfTextCache.GetOrAdd(pageIndex, idx => _pdfService.ExtractPageTextAsync(idx));
+            PdfPageText pageText;
+            try
             {
-                pageText = await _pdfService.ExtractPageTextAsync(pageIndex);
-                _pdfTextCache[pageIndex] = pageText;
+                pageText = await textTask;
+            }
+            catch
+            {
+                _pdfTextCache.TryRemove(new KeyValuePair<int, Task<PdfPageText>>(pageIndex, textTask));
+                return;
             }
 
             var dragWorldRect = RectD.FromMinMax(
@@ -1203,14 +1236,23 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     {
         _selectedPenTool = tool;
         _isHighlighterActive = false;
-        ActivePenLabel.Text = label;
+        ToolTipService.SetToolTip(BtnPen, $"{label} Pen (Hold ~450ms to snap shapes)");
         _renderThread.Commands.TryWrite(new SetToolCmd(tool, IsEraser: false));
         PushActivePenStyle();
         SyncPresetVisuals();
     }
 
-    private void OnToolPenClick(SplitButton sender, SplitButtonClickEventArgs args) =>
-        SelectPenTool(_selectedPenTool, ActivePenLabel.Text);
+    private void OnToolPenClick(SplitButton sender, SplitButtonClickEventArgs args)
+    {
+        string label = _selectedPenTool switch
+        {
+            StrokeTool.BallPen => "Ball",
+            StrokeTool.BrushPen => "Brush",
+            StrokeTool.Pencil => "Pencil",
+            _ => "Fountain"
+        };
+        SelectPenTool(_selectedPenTool, label);
+    }
 
     private void OnSelectFountainPenClick(object sender, RoutedEventArgs e) => SelectPenTool(StrokeTool.FountainPen, "Fountain");
     private void OnSelectBallPenClick(object sender, RoutedEventArgs e) => SelectPenTool(StrokeTool.BallPen, "Ball");
@@ -1291,8 +1333,27 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         var tempSel = new LassoSelection();
         tempSel.Strokes.AddRange(s_clipboardStrokes);
         tempSel.Objects.AddRange(s_clipboardObjects);
+        tempSel.RecomputeBounds();
+
         Guid? pageId = _document.Pages.FirstOrDefault(p => p.PageIndex == _activePageIndex)?.PageId;
-        var (clonedStrokes, clonedObjects) = LassoEngine.CloneSelection(tempSel, 24.0, 24.0, _activePageIndex, pageId);
+        double offsetX = 24.0;
+        double offsetY = 24.0;
+        bool samePage = s_clipboardSourceDocumentId == _document.Id && s_clipboardSourcePageIndex == _activePageIndex;
+        if (!samePage && !tempSel.Bounds.IsEmpty && _document.Pages.Count > 0)
+        {
+            var layout = new PageLayoutEngine();
+            layout.UpdateLayout(_document.Pages, _document.ScrollDirection);
+            int targetIdx = Math.Clamp(_activePageIndex, 0, Math.Max(0, layout.Layouts.Count - 1));
+            var targetRect = layout.GetPageRect(targetIdx);
+            double srcCenterX = (tempSel.Bounds.MinX + tempSel.Bounds.MaxX) * 0.5;
+            double srcCenterY = (tempSel.Bounds.MinY + tempSel.Bounds.MaxY) * 0.5;
+            double dstCenterX = (targetRect.MinX + targetRect.MaxX) * 0.5;
+            double dstCenterY = (targetRect.MinY + targetRect.MaxY) * 0.5;
+            offsetX = dstCenterX - srcCenterX;
+            offsetY = dstCenterY - srcCenterY;
+        }
+
+        var (clonedStrokes, clonedObjects) = LassoEngine.CloneSelection(tempSel, offsetX, offsetY, _activePageIndex, pageId);
 
         _renderThread.Commands.TryWrite(new LassoPasteCmd(clonedStrokes, clonedObjects));
         var op = new SelectionBatchOperation(

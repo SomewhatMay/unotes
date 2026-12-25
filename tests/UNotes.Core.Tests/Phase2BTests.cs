@@ -288,6 +288,132 @@ public sealed class Phase2BTests
         }
     }
 
+    [Fact]
+    public void SqliteStore_PageReflow_AndDuplicatePage_PreserveAndTranslateCanvasObjects()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"unotes-reflow-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        string dbPath = Path.Combine(tempDir, "reflow.db");
+
+        try
+        {
+            using var store = new SqliteStore(dbPath);
+            var doc = store.CreateQuickNote();
+            var page0 = doc.Pages[0];
+            var page1 = store.AddPage(doc.Id, 1);
+
+            // Compute initial layout rects for vertical scroll
+            var initPages = store.LoadPages(doc.Id);
+            var layout = new PageLayoutEngine();
+            layout.UpdateLayout(initPages, ScrollDirection.Vertical);
+            var p0Rect = layout.GetPageRect(0);
+            var p1Rect = layout.GetPageRect(1);
+
+            // Place Image, TextBox, Tape, and PdfHighlight on page 0
+            var img = CanvasObject.CreateImage(0, page0.PageId, new RectD(p0Rect.MinX + 40, p0Rect.MinY + 50, 120, 90), "asset.png", zOrder: 1);
+            var txt = CanvasObject.CreateTextBox(0, page0.PageId, new RectD(p0Rect.MinX + 200, p0Rect.MinY + 60, 160, 40), "Reflow Test", zOrder: 2);
+            var tape = CanvasObject.CreateTape(0, page0.PageId, new RectD(p0Rect.MinX + 50, p0Rect.MinY + 180, 140, 26), zOrder: 3);
+            var hlRect0 = new RectD(p0Rect.MinX + 60, p0Rect.MinY + 250, 180, 16);
+            var hlRect1 = new RectD(p0Rect.MinX + 60, p0Rect.MinY + 272, 130, 16);
+            var hl = CanvasObject.CreatePdfHighlight(0, page0.PageId, [hlRect0, hlRect1], 0x66FFE600, zOrder: 4);
+
+            store.UpsertCanvasObject(doc.Id, img);
+            store.UpsertCanvasObject(doc.Id, txt);
+            store.UpsertCanvasObject(doc.Id, tape);
+            store.UpsertCanvasObject(doc.Id, hl);
+
+            // 1. Reorder page 0 -> index 1: page0 moves to p1Rect's position, page_index becomes 1
+            store.ReorderPage(doc.Id, page0.PageId, 1);
+            var reorderedPages = store.LoadPages(doc.Id);
+            var reorderedLayout = new PageLayoutEngine();
+            reorderedLayout.UpdateLayout(reorderedPages, ScrollDirection.Vertical);
+            var p0AfterReorder = reorderedLayout.GetPageRect(1);
+            double reorderDx = p0AfterReorder.MinX - p0Rect.MinX;
+            double reorderDy = p0AfterReorder.MinY - p0Rect.MinY;
+            Assert.True(Math.Abs(reorderDy) > 100.0);
+
+            var objsAfterReorder = store.LoadCanvasObjects(doc.Id);
+            Assert.Equal(4, objsAfterReorder.Count);
+            Assert.All(objsAfterReorder, o => Assert.Equal(1, o.PageIndex));
+
+            var hlAfterReorder = objsAfterReorder.Single(o => o.Id == hl.Id);
+            Assert.Equal(2, hlAfterReorder.HighlightRects.Count);
+            Assert.Equal(hlRect0.MinX + reorderDx, hlAfterReorder.HighlightRects[0].MinX, 3);
+            Assert.Equal(hlRect0.MinY + reorderDy, hlAfterReorder.HighlightRects[0].MinY, 3);
+            Assert.Equal(hlRect1.MaxX + reorderDx, hlAfterReorder.HighlightRects[1].MaxX, 3);
+            Assert.Equal(hlRect1.MaxY + reorderDy, hlAfterReorder.HighlightRects[1].MaxY, 3);
+
+            // 2. Switch scroll direction to Horizontal: page0 (now index 1) shifts horizontally & vertically
+            store.SetNotebookScrollDirection(doc.Id, ScrollDirection.Horizontal);
+            var horizPages = store.LoadPages(doc.Id);
+            var horizLayout = new PageLayoutEngine();
+            horizLayout.UpdateLayout(horizPages, ScrollDirection.Horizontal);
+            var p0HorizRect = horizLayout.GetPageRect(1);
+            double horizDx = p0HorizRect.MinX - p0AfterReorder.MinX;
+            double horizDy = p0HorizRect.MinY - p0AfterReorder.MinY;
+            Assert.True(Math.Abs(horizDx) > 100.0);
+
+            var objsAfterHoriz = store.LoadCanvasObjects(doc.Id);
+            var hlAfterHoriz = objsAfterHoriz.Single(o => o.Id == hl.Id);
+            Assert.Equal(hlRect0.MinX + reorderDx + horizDx, hlAfterHoriz.HighlightRects[0].MinX, 3);
+            Assert.Equal(hlRect0.MinY + reorderDy + horizDy, hlAfterHoriz.HighlightRects[0].MinY, 3);
+
+            // 3. Duplicate page0 (at index 1) -> creates copy at index 2 with cloned & translated canvas_objects
+            var dupPage = store.DuplicatePage(doc.Id, page0.PageId);
+            Assert.Equal(2, dupPage.PageIndex);
+
+            var dupPages = store.LoadPages(doc.Id);
+            var dupLayout = new PageLayoutEngine();
+            dupLayout.UpdateLayout(dupPages, ScrollDirection.Horizontal);
+            var srcRect = dupLayout.GetPageRect(1);
+            var copyRect = dupLayout.GetPageRect(2);
+            double dupDx = copyRect.MinX - srcRect.MinX;
+            double dupDy = copyRect.MinY - srcRect.MinY;
+            Assert.True(Math.Abs(dupDx) > 100.0);
+
+            var allObjs = store.LoadCanvasObjects(doc.Id);
+            Assert.Equal(8, allObjs.Count);
+
+            var origObjs = allObjs.Where(o => o.PageId == page0.PageId).ToList();
+            var clonedObjs = allObjs.Where(o => o.PageId == dupPage.PageId).ToList();
+            Assert.Equal(4, origObjs.Count);
+            Assert.Equal(4, clonedObjs.Count);
+            Assert.All(clonedObjs, o => Assert.Equal(2, o.PageIndex));
+
+            // All cloned IDs must be distinct from originals
+            var origIds = origObjs.Select(o => o.Id).ToHashSet();
+            Assert.All(clonedObjs, o => Assert.DoesNotContain(o.Id, origIds));
+
+            // Cloned Image, TextBox, Tape, and PdfHighlight positions & HighlightRects are translated by (dupDx, dupDy)
+            var origImg = origObjs.Single(o => o.Kind == CanvasObjectKind.Image);
+            var clonedImg = clonedObjs.Single(o => o.Kind == CanvasObjectKind.Image);
+            Assert.Equal(origImg.WorldRect.MinX + dupDx, clonedImg.WorldRect.MinX, 3);
+            Assert.Equal(origImg.WorldRect.MinY + dupDy, clonedImg.WorldRect.MinY, 3);
+            Assert.Equal("asset.png", clonedImg.AssetPath);
+
+            var origTxt = origObjs.Single(o => o.Kind == CanvasObjectKind.TextBox);
+            var clonedTxt = clonedObjs.Single(o => o.Kind == CanvasObjectKind.TextBox);
+            Assert.Equal("Reflow Test", clonedTxt.Text);
+            Assert.Equal(origTxt.WorldRect.MinX + dupDx, clonedTxt.WorldRect.MinX, 3);
+
+            var origTape = origObjs.Single(o => o.Kind == CanvasObjectKind.Tape);
+            var clonedTape = clonedObjs.Single(o => o.Kind == CanvasObjectKind.Tape);
+            Assert.Equal(origTape.WorldRect.MinX + dupDx, clonedTape.WorldRect.MinX, 3);
+
+            var origHl = origObjs.Single(o => o.Kind == CanvasObjectKind.PdfHighlight);
+            var clonedHl = clonedObjs.Single(o => o.Kind == CanvasObjectKind.PdfHighlight);
+            Assert.Equal(2, clonedHl.HighlightRects.Count);
+            Assert.Equal(origHl.HighlightRects[0].MinX + dupDx, clonedHl.HighlightRects[0].MinX, 3);
+            Assert.Equal(origHl.HighlightRects[0].MinY + dupDy, clonedHl.HighlightRects[0].MinY, 3);
+            Assert.Equal(origHl.HighlightRects[1].MaxX + dupDx, clonedHl.HighlightRects[1].MaxX, 3);
+            Assert.Equal(origHl.HighlightRects[1].MaxY + dupDy, clonedHl.HighlightRects[1].MaxY, 3);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
     private static (double X, double Y)[] SampleClosedEdges((double X, double Y)[] corners, int stepsPerEdge)
     {
         var list = new List<(double X, double Y)>(corners.Length * stepsPerEdge + 1);
