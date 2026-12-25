@@ -1241,6 +1241,13 @@ public sealed class SqliteStore : IDisposable
                 """);
             ftsDel.ExecuteNonQuery();
 
+            using var ftsHwDel = CreateCommand("""
+                DELETE FROM fts_handwriting
+                WHERE notebook_id IN (SELECT id FROM notebooks WHERE deleted_at_ms IS NOT NULL)
+                   OR page_id IN (SELECT id FROM pages WHERE deleted_at_ms IS NOT NULL);
+                """);
+            ftsHwDel.ExecuteNonQuery();
+
             using var strokeDel = CreateCommand("""
                 DELETE FROM strokes
                 WHERE document_id IN (SELECT id FROM notebooks WHERE deleted_at_ms IS NOT NULL)
@@ -2604,7 +2611,7 @@ public sealed class SqliteStore : IDisposable
                     SELECT h.notebook_id, n.title, p.page_index, snippet(fts_handwriting, 2, '[', ']', '...', 12)
                     FROM fts_handwriting h
                     INNER JOIN notebooks n ON n.id = h.notebook_id AND n.deleted_at_ms IS NULL
-                    LEFT JOIN pages p ON p.id = h.page_id AND p.deleted_at_ms IS NULL
+                    INNER JOIN pages p ON p.id = h.page_id AND p.deleted_at_ms IS NULL
                     WHERE fts_handwriting MATCH $q
                     ORDER BY rank
                     LIMIT $lim;

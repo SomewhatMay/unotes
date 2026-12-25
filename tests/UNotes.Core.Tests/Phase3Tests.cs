@@ -1,3 +1,4 @@
+using Microsoft.Data.Sqlite;
 using UNotes.Core.Geometry;
 using UNotes.Core.Model;
 using UNotes.Core.Settings;
@@ -224,6 +225,23 @@ public sealed class Phase3Tests
                 Assert.Equal("Physics Lecture 4", hits[0].Title);
                 Assert.Equal(0, hits[0].PageIndex);
                 Assert.Contains("Thermodynamics", hits[0].Snippet);
+
+                // Soft-deleting the page excludes its fts_handwriting hit (no ghost hit)
+                reopened.SoftDeletePage(nbId, pageId);
+                Assert.Empty(reopened.Search("Thermodynamics"));
+
+                // EmptyTrash() purges orphaned fts_handwriting rows
+                reopened.EmptyTrash();
+                Assert.Empty(reopened.Search("Thermodynamics"));
+            }
+
+            using (var conn = new SqliteConnection($"Data Source={dbPath}"))
+            {
+                conn.Open();
+                using var countCmd = conn.CreateCommand();
+                countCmd.CommandText = "SELECT COUNT(*) FROM fts_handwriting;";
+                long remaining = (long)(countCmd.ExecuteScalar() ?? -1L);
+                Assert.Equal(0L, remaining);
             }
         }
         finally

@@ -382,7 +382,12 @@
                 Background="#1F2430"
                 BorderBrush="#33FFFFFF"
                 BorderThickness="1">
-                <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                <ScrollViewer
+                    HorizontalScrollMode="Auto"
+                    HorizontalScrollBarVisibility="Hidden"
+                    VerticalScrollMode="Disabled"
+                    VerticalScrollBarVisibility="Disabled">
+                    <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
                     <!-- Undo / Redo -->
                     <Button
                         x:Name="BtnUndo"
@@ -777,7 +782,8 @@
                         Click="OnToggleZoomWindowClick">
                         <FontIcon Glyph="&#xE8A3;" FontSize="14" />
                     </ToggleButton>
-                </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
             </Border>
 
             <!-- Canva-Style Floating Bottom-of-Page Quick Action Bar -->

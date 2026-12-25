@@ -967,7 +967,17 @@ public sealed class RenderThread : IDisposable
     private void HandleInputSample(in RawInputSample sample)
     {
         // Intercept On-Screen Ruler & Protractor manipulation (drag body, rotate handles, wheel over ruler)
-        if (_ruler.IsVisible && !_arbiter.IsReadOnly && HandleRulerPointer(in sample))
+        // Only active in Ink / Shapes drawing modes (and not when the Eraser tool is selected),
+        // so Lasso, Select/Move, Eraser, Tape, Laser, and TextBox operate cleanly over strokes near the ruler.
+        bool rulerInteractive = _ruler.IsVisible && !_arbiter.IsReadOnly &&
+            _interactionMode is ActiveInteractionMode.Ink or ActiveInteractionMode.Shapes &&
+            !_arbiter.IsPenToolEraser;
+        if (!rulerInteractive && _rulerDragMode != RulerDragMode.None)
+        {
+            _rulerDragMode = RulerDragMode.None;
+            _rulerDragPointerId = null;
+        }
+        if (rulerInteractive && HandleRulerPointer(in sample))
         {
             return;
         }
