@@ -144,6 +144,7 @@
                     <StackPanel Orientation="Horizontal" Spacing="4">
                         <Button Content="Color" Padding="8,4" FontSize="12" CornerRadius="6" Click="OnLassoRecolorClick" ToolTipService.ToolTip="Apply Active Color to Selection" />
                         <Button x:Name="BtnLassoCrop" Content="Crop" Padding="8,4" FontSize="12" CornerRadius="6" Visibility="Collapsed" Click="OnLassoCropImageClick" ToolTipService.ToolTip="Crop Selected Image" />
+                        <Button x:Name="BtnSaveElement" AutomationProperties.AutomationId="BtnSaveElement" Content="Save Element" Padding="8,4" FontSize="12" CornerRadius="6" Click="OnSaveElementClick" ToolTipService.ToolTip="Save Selection as Reusable Element" />
                         <Button Content="Cut" Padding="8,4" FontSize="12" CornerRadius="6" Click="OnLassoCutClick" />
                         <Button Content="Copy" Padding="8,4" FontSize="12" CornerRadius="6" Click="OnLassoCopyClick" />
                         <Button Content="Paste" Padding="8,4" FontSize="12" CornerRadius="6" Click="OnLassoPasteClick" />
@@ -273,6 +274,18 @@
                             Click="OnToggleReadOnlyClick">
                             <FontIcon Glyph="&#xE736;" FontSize="14" Foreground="#334155" />
                         </ToggleButton>
+
+                        <Button
+                            x:Name="BtnSplitView"
+                            AutomationProperties.AutomationId="BtnSplitView"
+                            Padding="7,5"
+                            CornerRadius="8"
+                            BorderThickness="0"
+                            Background="Transparent"
+                            ToolTipService.ToolTip="Split View (Open Two Documents Side-by-Side)"
+                            Click="OnSplitViewClick">
+                            <FontIcon Glyph="&#xE89F;" FontSize="14" Foreground="#334155" />
+                        </Button>
 
                         <!-- More (...) Flyout holding template switcher, layout, PDF, Settings & diagnostics -->
                         <Button
@@ -595,6 +608,75 @@
                                 </MenuFlyout>
                             </SplitButton.Flyout>
                         </SplitButton>
+
+                        <!-- On-Screen Ruler & Protractor Toggle -->
+                        <ToggleButton
+                            x:Name="TglRuler"
+                            AutomationProperties.AutomationId="ToolRuler"
+                            Padding="6,5"
+                            CornerRadius="8"
+                            ToolTipService.ToolTip="On-Screen Ruler &amp; Protractor (drag body to move, drag ends or scroll to rotate, draw along edge to snap)"
+                            Click="OnToggleRulerClick">
+                            <FontIcon Glyph="&#xECC6;" FontSize="14" />
+                        </ToggleButton>
+
+                        <!-- Elements / Reusable Stickers & Diagrams Tray -->
+                        <Button
+                            x:Name="BtnElements"
+                            AutomationProperties.AutomationId="ToolElements"
+                            Padding="6,5"
+                            CornerRadius="8"
+                            ToolTipService.ToolTip="Elements Tray (Reusable Stickers &amp; Diagrams)">
+                            <FontIcon Glyph="&#xE734;" FontSize="14" />
+                            <Button.Flyout>
+                                <Flyout
+                                    x:Name="ElementsTrayFlyout"
+                                    FlyoutPresenterStyle="{StaticResource DarkFlyoutPresenterStyle}"
+                                    Opening="OnElementsTrayOpening">
+                                    <StackPanel Spacing="8" Width="264" MaxHeight="360">
+                                        <TextBlock Text="Elements &amp; Diagrams" FontWeight="SemiBold" FontSize="13.5" />
+                                        <ScrollViewer MaxHeight="300" VerticalScrollBarVisibility="Auto">
+                                            <StackPanel x:Name="ElementsTrayHost" Spacing="8" />
+                                        </ScrollViewer>
+                                    </StackPanel>
+                                </Flyout>
+                            </Button.Flyout>
+                        </Button>
+
+                        <Border Width="1" Height="20" Background="#33FFFFFF" Margin="3,0" />
+
+                        <!-- Compact 1-Tap Favorite Pen Slots (Pinned Pen + Color + Width Combos) -->
+                        <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                            <Button
+                                x:Name="BtnFavoritePenSlot0"
+                                AutomationProperties.AutomationId="FavoritePenSlot0"
+                                Height="24"
+                                MinWidth="24"
+                                Padding="4,0"
+                                CornerRadius="12"
+                                Background="#26FFFFFF"
+                                BorderBrush="#44FFFFFF"
+                                BorderThickness="1"
+                                ToolTipService.ToolTip="Favorite Pen 1 (right-click to replace/remove)"
+                                Click="OnFavoritePenSlot0Click">
+                                <StackPanel Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
+                                    <Ellipse x:Name="FavDot0" Width="10" Height="10" Fill="#1A1A2E" Stroke="#AAFFFFFF" StrokeThickness="1" />
+                                    <TextBlock x:Name="FavLabel0" Text="F" FontSize="10" FontWeight="SemiBold" Foreground="#F8FAFC" />
+                                </StackPanel>
+                            </Button>
+                            <StackPanel x:Name="FavoritePenExtraSlotsHost" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center" />
+                            <Button
+                                x:Name="BtnPinFavoritePen"
+                                Width="22"
+                                Height="22"
+                                Padding="0"
+                                CornerRadius="11"
+                                Background="Transparent"
+                                ToolTipService.ToolTip="Pin Current Pen + Color + Width as Favorite (max 5)"
+                                Click="OnPinFavoritePenClick">
+                                <FontIcon Glyph="&#xE710;" FontSize="10" />
+                            </Button>
+                        </StackPanel>
 
                         <Border Width="1" Height="20" Background="#33FFFFFF" Margin="3,0" />
 

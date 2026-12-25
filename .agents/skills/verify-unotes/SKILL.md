@@ -31,6 +31,7 @@ Feature verification guides live in `features/`:
 - [PDF & SQLite Storage](features/pdf-and-storage.md) — 300-page PDF lazy load, on-demand BGRA rasterization, `FPDFText` extraction, vector PDF export, SQLite WAL incremental persistence, undo/redo, crash recovery, FTS5 search.
 - [Library, Tabs & Workspace Toolbar](features/library-and-workspace.md) — Nested folders, notebooks, QuickNote, Favorites, Trash, multi-doc `TabView`, multi-page sidebar, Brush/Pencil/Straight-Line Highlighter, Read-Only mode, Zoom Window Auto-Advance.
 - [Shapes, Lasso, Media & Multi-Page PDF](features/shapes-lasso-media-pdf.md) — Hold-to-Snap & Shapes (+ Fill), Freehand Lasso (selective filters, move/scale/rotate/recolor/copy/paste), Images (+ Crop), DirectWrite TextBoxes, Study Tape, Laser Pointer (Dot/Trail), multi-page PDF LRU streaming, native PDF text selection & hyperlinks.
+- [Pro Features](features/pro-features.md) — Favorite Pen Slots, Smart Ink Gestures (Scribble-to-Erase & Circle-to-Lasso), On-Screen Ruler & Protractor, Elements Tray, Side-by-Side Split View, Offline Handwriting OCR Search (`fts_handwriting`).
 - [App Smoke, Overlay & Device-Lost](features/app-smoke.md) — Unpackaged `UNotes.App.exe` launch, `CanvasSwapChainPanel`, independent input, floating Acrylic toolbar `AutomationId`s, Zoom Window, `--simulate-device-lost` recovery, diagnostics JSON.
 
 ## Cleanup

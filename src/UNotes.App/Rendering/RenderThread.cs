@@ -28,6 +28,13 @@ public sealed class RenderThread : IDisposable
         Rotating = 4
     }
 
+    private enum RulerDragMode : byte
+    {
+        None = 0,
+        Moving = 1,
+        Rotating = 2
+    }
+
     private readonly Channel<RenderCmd> _cmdChannel = Channel.CreateUnbounded<RenderCmd>(
         new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
     private readonly Channel<RawInputSample> _inputChannel = Channel.CreateUnbounded<RawInputSample>(
@@ -59,8 +66,20 @@ public sealed class RenderThread : IDisposable
     private LassoFilter _lassoFilter = LassoFilter.All;
     private LaserMode _laserMode = LaserMode.Trail;
     private bool _autoDeselectEraser;
+    private bool _enableSmartInkGestures = true;
     private bool _zoomWindowEnabled;
     private bool _zoomAutoAdvance = true;
+
+    // On-screen Ruler & Protractor state
+    private readonly RulerState _ruler = new();
+    private RulerDragMode _rulerDragMode = RulerDragMode.None;
+    private uint? _rulerDragPointerId;
+    private double _rulerDragStartWorldX;
+    private double _rulerDragStartWorldY;
+    private double _rulerStartCenterX;
+    private double _rulerStartCenterY;
+    private double _rulerStartAngleDeg;
+    private double _rulerStartPointerAngleRad;
     private PaperTemplate _paperTemplate = PaperTemplate.Ruled;
     private PaperColor _paperColor = PaperColor.White;
 
@@ -240,21 +259,47 @@ public sealed class RenderThread : IDisposable
 
                 long nowTicks = Stopwatch.GetTimestamp();
 
-                // Hold-to-Snap check (~450ms stationary pause during Pen/Highlighter stroke)
+                // Hold-to-Snap & Circle-to-Lasso check (~450ms stationary pause during Pen/Highlighter stroke)
                 if (_interactionMode is ActiveInteractionMode.Ink or ActiveInteractionMode.Shapes &&
                     _wetPoints.Count >= 6 && !_wetSnapped && _holdStartTicks > 0)
                 {
                     double heldMs = (nowTicks - _holdStartTicks) * ticksToMs;
                     if (heldMs >= 450.0)
                     {
-                        if (TrySnapWetPointsToShape(minConfidence: 0.65))
+                        bool convertedToLasso = false;
+                        if (_enableSmartInkGestures &&
+                            _interactionMode == ActiveInteractionMode.Ink &&
+                            !_activePenOverrideHighlighter &&
+                            _activeTool != StrokeTool.Highlighter &&
+                            InkGestureRecognizer.IsClosedLoopGesture(CollectionsMarshal.AsSpan(_wetPoints)))
                         {
-                            dirty = true;
+                            var loop = new List<(double X, double Y)>(_wetPoints.Count);
+                            for (int i = 0; i < _wetPoints.Count; i++) loop.Add((_wetPoints[i].X, _wetPoints[i].Y));
+                            var sel = LassoEngine.Select(CollectionsMarshal.AsSpan(loop), _strokes, _canvasObjects, _lassoFilter);
+                            if (!sel.IsEmpty)
+                            {
+                                _wetPoints.Clear();
+                                _wetStrokePreview = null;
+                                _holdStartTicks = 0;
+                                _lassoSelection = sel;
+                                _interactionMode = ActiveInteractionMode.Lasso;
+                                NotifyLassoSelectionChanged();
+                                convertedToLasso = true;
+                                dirty = true;
+                            }
                         }
-                        else
+
+                        if (!convertedToLasso)
                         {
-                            // Prevent re-running every 2ms until pointer moves again
-                            _holdStartTicks = 0;
+                            if (TrySnapWetPointsToShape(minConfidence: 0.65))
+                            {
+                                dirty = true;
+                            }
+                            else
+                            {
+                                // Prevent re-running every 2ms until pointer moves again
+                                _holdStartTicks = 0;
+                            }
                         }
                     }
                 }
@@ -289,7 +334,8 @@ public sealed class RenderThread : IDisposable
                     _renderer.RenderMainFrame(
                         _mainCamera, _spatialIndex, _wetStrokePreview, _paperTemplate, zoomBox,
                         _paperColor, _pageLayout.Layouts, _pages, renderObjects,
-                        lassoOverlay, _pdfTextSelectionRects, laserOverlay);
+                        lassoOverlay, _pdfTextSelectionRects, laserOverlay,
+                        _ruler.IsVisible ? _ruler : null);
 
                     if (_zoomWindowEnabled)
                     {
@@ -824,6 +870,41 @@ public sealed class RenderThread : IDisposable
                 break;
             }
 
+            case SetSmartInkGesturesCmd sig:
+                _enableSmartInkGestures = sig.Enabled;
+                break;
+
+            case SetRulerVisibleCmd rv:
+                _ruler.IsVisible = rv.Visible;
+                _rulerDragMode = RulerDragMode.None;
+                _rulerDragPointerId = null;
+                if (rv.Visible)
+                {
+                    var vis = _mainCamera.GetVisibleWorldRect();
+                    if (!_ruler.HasBeenPositioned || !vis.Contains(_ruler.CenterX, _ruler.CenterY))
+                    {
+                        _ruler.CenterX = vis.MinX + vis.Width * 0.5;
+                        _ruler.CenterY = vis.MinY + vis.Height * 0.5;
+                        _ruler.HasBeenPositioned = true;
+                    }
+                }
+                break;
+
+            case QueryLassoSelectionCmd qls:
+            {
+                if (_lassoSelection != null && !_lassoSelection.IsEmpty)
+                {
+                    qls.Completion.TrySetResult((
+                        _lassoSelection.Strokes.Select(s => s.Clone()).ToList(),
+                        _lassoSelection.Objects.Select(o => o.Clone()).ToList()));
+                }
+                else
+                {
+                    qls.Completion.TrySetResult((Array.Empty<Stroke>(), Array.Empty<CanvasObject>()));
+                }
+                break;
+            }
+
             case SetCameraZoomCmd cz:
             {
                 double targetZoom = cz.Zoom;
@@ -885,6 +966,12 @@ public sealed class RenderThread : IDisposable
 
     private void HandleInputSample(in RawInputSample sample)
     {
+        // Intercept On-Screen Ruler & Protractor manipulation (drag body, rotate handles, wheel over ruler)
+        if (_ruler.IsVisible && !_arbiter.IsReadOnly && HandleRulerPointer(in sample))
+        {
+            return;
+        }
+
         // Intercept Read-Only mouse/pen press/move/release for Tape toggle, PDF hyperlink clicks & PDF text selection
         if (_arbiter.IsReadOnly &&
             sample.DeviceKind is InputDeviceKind.Mouse or InputDeviceKind.Pen &&
@@ -897,6 +984,75 @@ public sealed class RenderThread : IDisposable
 
         var action = _arbiter.Process(in sample);
         ApplyArbitratedAction(in action);
+    }
+
+    private bool HandleRulerPointer(in RawInputSample s)
+    {
+        var (wx, wy) = _mainCamera.ScreenToWorld(s.ScreenX, s.ScreenY);
+
+        if (s.Action == PointerAction.WheelChanged && !s.IsCtrlPressed && _ruler.HitTestBody(wx, wy, margin: 4.0))
+        {
+            double step = s.WheelDelta > 0 ? 2.5 : -2.5;
+            _ruler.AngleDegrees = RulerState.SnapAngle(_ruler.AngleDegrees + step, toleranceDegrees: 1.5);
+            return true;
+        }
+
+        if (_rulerDragMode != RulerDragMode.None)
+        {
+            if (_rulerDragPointerId != s.PointerId) return false;
+            switch (s.Action)
+            {
+                case PointerAction.Moved:
+                    if (_rulerDragMode == RulerDragMode.Moving)
+                    {
+                        _ruler.CenterX = _rulerStartCenterX + (wx - _rulerDragStartWorldX);
+                        _ruler.CenterY = _rulerStartCenterY + (wy - _rulerDragStartWorldY);
+                    }
+                    else if (_rulerDragMode == RulerDragMode.Rotating)
+                    {
+                        double curAngle = Math.Atan2(wy - _ruler.CenterY, wx - _ruler.CenterX);
+                        double deltaDeg = (curAngle - _rulerStartPointerAngleRad) * 180.0 / Math.PI;
+                        _ruler.AngleDegrees = RulerState.SnapAngle(_rulerStartAngleDeg + deltaDeg);
+                    }
+                    return true;
+
+                case PointerAction.Released:
+                case PointerAction.Canceled:
+                case PointerAction.CaptureLost:
+                    _rulerDragMode = RulerDragMode.None;
+                    _rulerDragPointerId = null;
+                    return true;
+            }
+            return true;
+        }
+
+        if (s.Action == PointerAction.Pressed && !s.IsMiddleButtonPressed && !s.IsSpacePressed && !_arbiter.IsSpaceHeld)
+        {
+            double handleRad = 18.0 / Math.Max(0.5, _mainCamera.Zoom);
+            if (_ruler.HitTestRotateHandle(wx, wy, handleRad))
+            {
+                _rulerDragMode = RulerDragMode.Rotating;
+                _rulerDragPointerId = s.PointerId;
+                _rulerStartAngleDeg = _ruler.AngleDegrees;
+                _rulerStartPointerAngleRad = Math.Atan2(wy - _ruler.CenterY, wx - _ruler.CenterX);
+                return true;
+            }
+
+            // Drag interior of ruler body (leaving outer edge zone free for pen edge-snapping!)
+            double edgeClearance = _interactionMode == ActiveInteractionMode.Ink ? -8.0 : 0.0;
+            if (_ruler.HitTestBody(wx, wy, margin: edgeClearance))
+            {
+                _rulerDragMode = RulerDragMode.Moving;
+                _rulerDragPointerId = s.PointerId;
+                _rulerDragStartWorldX = wx;
+                _rulerDragStartWorldY = wy;
+                _rulerStartCenterX = _ruler.CenterX;
+                _rulerStartCenterY = _ruler.CenterY;
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private bool HandleReadOnlyPointer(in RawInputSample s)
@@ -1028,6 +1184,11 @@ public sealed class RenderThread : IDisposable
                 _holdStartTicks = Stopwatch.GetTimestamp();
 
                 var (wx, wy) = _mainCamera.ScreenToWorld(action.ScreenX, action.ScreenY);
+                if (_ruler.IsVisible && _ruler.TrySnapPointToEdge(wx, wy, RulerState.DefaultEdgeSnapRadius / Math.Max(0.5, _mainCamera.Zoom), out double sx0, out double sy0))
+                {
+                    wx = sx0;
+                    wy = sy0;
+                }
                 var (fx, fy, fp) = _stabilizer.Filter(wx, wy, action.Pressure, action.TimestampUs);
                 _wetPoints.Add((fx, fy, fp, action.TiltX, action.TiltY, action.TimestampUs));
                 RebuildWetPreview();
@@ -1052,6 +1213,11 @@ public sealed class RenderThread : IDisposable
                 }
 
                 var (wx, wy) = _mainCamera.ScreenToWorld(action.ScreenX, action.ScreenY);
+                if (_ruler.IsVisible && _ruler.TrySnapPointToEdge(wx, wy, RulerState.DefaultEdgeSnapRadius / Math.Max(0.5, _mainCamera.Zoom), out double sx1, out double sy1))
+                {
+                    wx = sx1;
+                    wy = sy1;
+                }
                 var (fx, fy, fp) = _stabilizer.Filter(wx, wy, action.Pressure, action.TimestampUs);
                 _wetPoints.Add((fx, fy, fp, action.TiltX, action.TiltY, action.TimestampUs));
                 RebuildWetPreview();
@@ -1064,6 +1230,11 @@ public sealed class RenderThread : IDisposable
                     if (!_wetSnapped)
                     {
                         var (wx, wy) = _mainCamera.ScreenToWorld(action.ScreenX, action.ScreenY);
+                        if (_ruler.IsVisible && _ruler.TrySnapPointToEdge(wx, wy, RulerState.DefaultEdgeSnapRadius / Math.Max(0.5, _mainCamera.Zoom), out double sx2, out double sy2))
+                        {
+                            wx = sx2;
+                            wy = sy2;
+                        }
                         var last = _wetPoints[_wetPoints.Count - 1];
                         double dx = wx - last.X;
                         double dy = wy - last.Y;
@@ -1071,6 +1242,20 @@ public sealed class RenderThread : IDisposable
                         {
                             float endPressure = action.Pressure > 0.05f ? action.Pressure : Math.Max(0.15f, last.Pressure * 0.65f);
                             _wetPoints.Add((wx, wy, endPressure, action.TiltX, action.TiltY, action.TimestampUs));
+                        }
+
+                        // Smart Ink Gesture: Scribble-to-Erase (if enabled and strokes exist beneath scribble)
+                        if (_enableSmartInkGestures &&
+                            _interactionMode == ActiveInteractionMode.Ink &&
+                            InkGestureRecognizer.IsScribbleGesture(CollectionsMarshal.AsSpan(_wetPoints)) &&
+                            TryScribbleEraseWetPoints())
+                        {
+                            _wetPoints.Clear();
+                            _wetStrokePreview = null;
+                            _wetSnapped = false;
+                            _wetSnappedIsClosed = false;
+                            _holdStartTicks = 0;
+                            break;
                         }
 
                         // Dedicated Shapes tool snaps automatically on pen-up!
@@ -1188,6 +1373,65 @@ public sealed class RenderThread : IDisposable
                 if (_lassoSelection != null && !_lassoSelection.IsEmpty) NotifyLassoSelectionChanged();
                 break;
         }
+    }
+
+    private bool TryScribbleEraseWetPoints()
+    {
+        if (_wetPoints.Count < 6) return false;
+        double minX = double.MaxValue, minY = double.MaxValue;
+        double maxX = double.MinValue, maxY = double.MinValue;
+        for (int i = 0; i < _wetPoints.Count; i++)
+        {
+            var p = _wetPoints[i];
+            if (p.X < minX) minX = p.X;
+            if (p.Y < minY) minY = p.Y;
+            if (p.X > maxX) maxX = p.X;
+            if (p.Y > maxY) maxY = p.Y;
+        }
+        var scribbleBox = RectD.FromMinMax(minX, minY, maxX, maxY).Inflate(6.0);
+        var candidates = new List<RTreeIndex.IndexedStroke>(32);
+        _spatialIndex.Query(in scribbleBox, candidates);
+        if (candidates.Count == 0) return false;
+
+        var removed = new List<Stroke>();
+        RectD dirtyRect = RectD.Empty;
+
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            var s = candidates[i].Stroke;
+            if (s.IsDeleted) continue;
+
+            bool hits = false;
+            var pts = s.Points;
+            for (int p = 0; p < pts.Length; p++)
+            {
+                double sx = s.OriginX + pts[p].X;
+                double sy = s.OriginY + pts[p].Y;
+                if (scribbleBox.Contains(sx, sy))
+                {
+                    hits = true;
+                    break;
+                }
+            }
+            if (!hits) continue;
+
+            s.IsDeleted = true;
+            _spatialIndex.Remove(s.Id);
+            if (!_renderer.RemoveFromHotRing(s.Id))
+            {
+                dirtyRect = dirtyRect.Union(s.Bounds);
+            }
+            removed.Add(s.Clone(isDeleted: true));
+        }
+
+        if (removed.Count == 0) return false;
+
+        if (!dirtyRect.IsEmpty)
+        {
+            _renderer.InvalidateWorldRect(0, dirtyRect);
+        }
+        OnEraseCommitted?.Invoke(removed, Array.Empty<Stroke>());
+        return true;
     }
 
     private bool TrySnapWetPointsToShape(double minConfidence)

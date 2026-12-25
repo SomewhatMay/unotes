@@ -54,6 +54,11 @@
                     StepFrequency="5"
                     Value="35"
                     ValueChanged="OnStabilizationSliderChanged" />
+                <ToggleSwitch
+                    x:Name="TglSmartInkGestures"
+                    Header="Enable Smart Ink Gestures (Scribble-to-Erase &amp; Circle-to-Lasso)"
+                    OnContent="Enabled"
+                    OffContent="Disabled" />
             </StackPanel>
 
             <!-- New Notebook & QuickNote Defaults -->

@@ -6,9 +6,16 @@
     xmlns:views="using:UNotes.App.Views"
     Title="uNotes">
 
-    <Grid Background="#F4F6FA" RequestedTheme="Light">
+    <Grid x:Name="RootSplitGrid" Background="#F4F6FA" RequestedTheme="Light">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition x:Name="PrimaryPaneColumn" Width="*" MinWidth="360" />
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition x:Name="SplitPaneColumn" Width="0" />
+        </Grid.ColumnDefinitions>
+
         <TabView
             x:Name="MainTabView"
+            Grid.Column="0"
             AutomationProperties.AutomationId="MainTabView"
             HorizontalAlignment="Stretch"
             VerticalAlignment="Stretch"
@@ -30,5 +37,79 @@
                 </TabViewItem>
             </TabView.TabItems>
         </TabView>
+
+        <!-- Draggable 8 DIP Split View Divider -->
+        <Border
+            x:Name="SplitViewSplitter"
+            Grid.Column="1"
+            Width="8"
+            Visibility="Collapsed"
+            Background="#CBD5E1"
+            BorderBrush="#94A3B8"
+            BorderThickness="1,0"
+            PointerPressed="OnSplitterPointerPressed"
+            PointerMoved="OnSplitterPointerMoved"
+            PointerReleased="OnSplitterPointerReleased"
+            PointerCaptureLost="OnSplitterPointerCaptureLost">
+            <Border
+                Width="2"
+                Height="36"
+                CornerRadius="1"
+                Background="#64748B"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center" />
+        </Border>
+
+        <!-- Secondary Split View Workspace Pane -->
+        <Border
+            x:Name="SplitViewPane"
+            Grid.Column="2"
+            Visibility="Collapsed"
+            Background="#E8ECF2">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="36" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <Border
+                    Grid.Row="0"
+                    Background="#F1F5F9"
+                    BorderBrush="#CBD5E1"
+                    BorderThickness="0,0,0,1"
+                    Padding="10,0">
+                    <Grid>
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <FontIcon Glyph="&#xE89F;" FontSize="12" Foreground="#475569" />
+                            <TextBlock
+                                x:Name="TxtSplitViewTitle"
+                                Text="Split View"
+                                FontSize="12.5"
+                                FontWeight="SemiBold"
+                                Foreground="#0F172A"
+                                VerticalAlignment="Center" />
+                        </StackPanel>
+                        <Button
+                            x:Name="BtnCloseSplitView"
+                            AutomationProperties.AutomationId="BtnCloseSplitView"
+                            HorizontalAlignment="Right"
+                            VerticalAlignment="Center"
+                            Padding="6,2"
+                            CornerRadius="6"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            Content="✕"
+                            FontSize="12"
+                            Foreground="#475569"
+                            ToolTipService.ToolTip="Close Split View"
+                            Click="OnCloseSplitViewClick" />
+                    </Grid>
+                </Border>
+                <ContentPresenter
+                    x:Name="SplitViewHost"
+                    Grid.Row="1"
+                    HorizontalAlignment="Stretch"
+                    VerticalAlignment="Stretch" />
+            </Grid>
+        </Border>
     </Grid>
 </Window>

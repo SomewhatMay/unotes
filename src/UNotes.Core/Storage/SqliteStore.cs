@@ -615,6 +615,27 @@ public sealed class SqliteStore : IDisposable
                 body,
                 tokenize = 'unicode61'
             );
+
+            CREATE TABLE IF NOT EXISTS elements (
+                id TEXT PRIMARY KEY,
+                collection_name TEXT NOT NULL,
+                title TEXT NOT NULL,
+                strokes_json TEXT NOT NULL,
+                objects_json TEXT NOT NULL,
+                width REAL NOT NULL,
+                height REAL NOT NULL,
+                created_at_ms INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_elements_collection
+                ON elements(collection_name, created_at_ms DESC);
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS fts_handwriting USING fts5(
+                notebook_id UNINDEXED,
+                page_id UNINDEXED,
+                recognized_text,
+                tokenize = 'unicode61'
+            );
             """);
 
         // Automatic migration from Phase 1 / 2A schema if strokes lacks page_id or fill_color_argb
@@ -2223,8 +2244,300 @@ public sealed class SqliteStore : IDisposable
     }
 
     // -------------------------------------------------------------------------
-    // FTS5 Search
+    // Elements (Reusable Stickers & Diagrams) CRUD + Normalization / Instantiation
     // -------------------------------------------------------------------------
+
+    private sealed class ElementStrokeDto
+    {
+        public int Tool { get; set; }
+        public uint ColorArgb { get; set; }
+        public uint FillColorArgb { get; set; }
+        public float BaseWidth { get; set; }
+        public float TipSharpness { get; set; }
+        public double OriginX { get; set; }
+        public double OriginY { get; set; }
+        public string PointsBase64 { get; set; } = string.Empty;
+    }
+
+    private sealed class ElementObjectDto
+    {
+        public int Kind { get; set; }
+        public double WorldX { get; set; }
+        public double WorldY { get; set; }
+        public double WorldW { get; set; }
+        public double WorldH { get; set; }
+        public double RotationDegrees { get; set; }
+        public CanvasObjectPayloadDto Payload { get; set; } = new();
+    }
+
+    public static ElementModel NormalizeAndCreateElement(
+        string collectionName,
+        string title,
+        IReadOnlyList<Stroke> strokes,
+        IReadOnlyList<CanvasObject> objects)
+    {
+        RectD bounds = RectD.Empty;
+        for (int i = 0; i < strokes.Count; i++)
+        {
+            if (!strokes[i].IsDeleted) bounds = bounds.Union(strokes[i].Bounds);
+        }
+        for (int i = 0; i < objects.Count; i++)
+        {
+            if (!objects[i].IsDeleted) bounds = bounds.Union(objects[i].GetBounds());
+        }
+
+        double cx = bounds.IsEmpty ? 0.0 : (bounds.MinX + bounds.MaxX) * 0.5;
+        double cy = bounds.IsEmpty ? 0.0 : (bounds.MinY + bounds.MaxY) * 0.5;
+
+        var strokeDtos = new List<ElementStrokeDto>(strokes.Count);
+        for (int i = 0; i < strokes.Count; i++)
+        {
+            var s = strokes[i];
+            if (s.IsDeleted) continue;
+            strokeDtos.Add(new ElementStrokeDto
+            {
+                Tool = (int)s.Tool,
+                ColorArgb = s.ColorArgb,
+                FillColorArgb = s.FillColorArgb,
+                BaseWidth = s.BaseWidth,
+                TipSharpness = s.TipSharpness,
+                OriginX = s.OriginX - cx,
+                OriginY = s.OriginY - cy,
+                PointsBase64 = Convert.ToBase64String(Stroke.SerializePoints(s.Points))
+            });
+        }
+
+        var objectDtos = new List<ElementObjectDto>(objects.Count);
+        for (int i = 0; i < objects.Count; i++)
+        {
+            var o = objects[i];
+            if (o.IsDeleted) continue;
+            objectDtos.Add(new ElementObjectDto
+            {
+                Kind = (int)o.Kind,
+                WorldX = o.WorldRect.MinX - cx,
+                WorldY = o.WorldRect.MinY - cy,
+                WorldW = o.WorldRect.Width,
+                WorldH = o.WorldRect.Height,
+                RotationDegrees = o.RotationDegrees,
+                Payload = new CanvasObjectPayloadDto
+                {
+                    AssetPath = o.AssetPath,
+                    CropLeft = o.CropLeft,
+                    CropTop = o.CropTop,
+                    CropRight = o.CropRight,
+                    CropBottom = o.CropBottom,
+                    Text = o.Text,
+                    FontFamily = o.FontFamily,
+                    FontSize = o.FontSize,
+                    TextColorArgb = o.TextColorArgb,
+                    BackgroundColorArgb = o.BackgroundColorArgb,
+                    BorderColorArgb = o.BorderColorArgb,
+                    FillColorArgb = o.FillColorArgb,
+                    IsRevealed = o.IsRevealed,
+                    HighlightRects = o.HighlightRects.Count > 0
+                        ? o.HighlightRects.Select(r => new[] { r.MinX - cx, r.MinY - cy, r.MaxX - cx, r.MaxY - cy }).ToList()
+                        : null
+                }
+            });
+        }
+
+        return new ElementModel
+        {
+            Id = Guid.NewGuid(),
+            CollectionName = string.IsNullOrWhiteSpace(collectionName) ? "General" : collectionName.Trim(),
+            Title = string.IsNullOrWhiteSpace(title) ? "Saved Element" : title.Trim(),
+            StrokesJson = JsonSerializer.Serialize(strokeDtos),
+            ObjectsJson = JsonSerializer.Serialize(objectDtos),
+            Width = bounds.IsEmpty ? 0.0 : bounds.Width,
+            Height = bounds.IsEmpty ? 0.0 : bounds.Height,
+            CreatedAtMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+        };
+    }
+
+    public static (List<Stroke> Strokes, List<CanvasObject> Objects) InstantiateElement(
+        ElementModel element,
+        double centerX,
+        double centerY,
+        int targetPageIndex,
+        Guid? targetPageId,
+        long startingZOrder = 1)
+    {
+        var strokes = new List<Stroke>();
+        var objects = new List<CanvasObject>();
+        long z = Math.Max(1, startingZOrder);
+
+        var strokeDtos = JsonSerializer.Deserialize<List<ElementStrokeDto>>(element.StrokesJson);
+        if (strokeDtos != null)
+        {
+            foreach (var dto in strokeDtos)
+            {
+                byte[] blob = string.IsNullOrEmpty(dto.PointsBase64)
+                    ? Array.Empty<byte>()
+                    : Convert.FromBase64String(dto.PointsBase64);
+                var pts = Stroke.DeserializePoints(blob);
+                strokes.Add(new Stroke(
+                    Guid.NewGuid(),
+                    targetPageIndex,
+                    (StrokeTool)dto.Tool,
+                    dto.ColorArgb,
+                    dto.BaseWidth,
+                    dto.TipSharpness,
+                    dto.OriginX + centerX,
+                    dto.OriginY + centerY,
+                    pts,
+                    z++,
+                    isDeleted: false,
+                    fillColorArgb: dto.FillColorArgb));
+            }
+        }
+
+        var objectDtos = JsonSerializer.Deserialize<List<ElementObjectDto>>(element.ObjectsJson);
+        if (objectDtos != null)
+        {
+            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            foreach (var dto in objectDtos)
+            {
+                var p = dto.Payload ?? new CanvasObjectPayloadDto();
+                objects.Add(new CanvasObject
+                {
+                    Id = Guid.NewGuid(),
+                    PageId = targetPageId,
+                    PageIndex = targetPageIndex,
+                    Kind = (CanvasObjectKind)dto.Kind,
+                    WorldRect = new RectD(dto.WorldX + centerX, dto.WorldY + centerY, dto.WorldW, dto.WorldH),
+                    RotationDegrees = dto.RotationDegrees,
+                    ZOrder = z++,
+                    IsDeleted = false,
+                    UpdatedAtUtcMs = now,
+                    AssetPath = p.AssetPath,
+                    CropLeft = p.CropLeft,
+                    CropTop = p.CropTop,
+                    CropRight = p.CropRight,
+                    CropBottom = p.CropBottom,
+                    Text = p.Text ?? string.Empty,
+                    FontFamily = string.IsNullOrWhiteSpace(p.FontFamily) ? "Segoe UI" : p.FontFamily,
+                    FontSize = p.FontSize > 0 ? p.FontSize : 16.0f,
+                    TextColorArgb = p.TextColorArgb,
+                    BackgroundColorArgb = p.BackgroundColorArgb,
+                    BorderColorArgb = p.BorderColorArgb,
+                    FillColorArgb = p.FillColorArgb,
+                    IsRevealed = p.IsRevealed,
+                    HighlightRects = p.HighlightRects != null
+                        ? p.HighlightRects.Where(a => a.Length == 4)
+                            .Select(a => RectD.FromMinMax(a[0] + centerX, a[1] + centerY, a[2] + centerX, a[3] + centerY))
+                            .ToList()
+                        : new List<RectD>()
+                });
+            }
+        }
+
+        return (strokes, objects);
+    }
+
+    public void SaveElement(ElementModel element)
+    {
+        lock (_sync)
+        {
+            using var cmd = CreateCommand("""
+                INSERT INTO elements (
+                    id, collection_name, title, strokes_json, objects_json, width, height, created_at_ms
+                ) VALUES (
+                    $id, $col, $title, $sJson, $oJson, $w, $h, $ts
+                )
+                ON CONFLICT(id) DO UPDATE SET
+                    collection_name = excluded.collection_name,
+                    title = excluded.title,
+                    strokes_json = excluded.strokes_json,
+                    objects_json = excluded.objects_json,
+                    width = excluded.width,
+                    height = excluded.height,
+                    created_at_ms = excluded.created_at_ms;
+                """);
+            cmd.Parameters.AddWithValue("$id", element.Id.ToString("D"));
+            cmd.Parameters.AddWithValue("$col", string.IsNullOrWhiteSpace(element.CollectionName) ? "General" : element.CollectionName.Trim());
+            cmd.Parameters.AddWithValue("$title", string.IsNullOrWhiteSpace(element.Title) ? "Saved Element" : element.Title.Trim());
+            cmd.Parameters.AddWithValue("$sJson", element.StrokesJson);
+            cmd.Parameters.AddWithValue("$oJson", element.ObjectsJson);
+            cmd.Parameters.AddWithValue("$w", element.Width);
+            cmd.Parameters.AddWithValue("$h", element.Height);
+            cmd.Parameters.AddWithValue("$ts", element.CreatedAtMs);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public List<ElementModel> ListElements(string? collectionName = null)
+    {
+        lock (_sync)
+        {
+            string sql = string.IsNullOrWhiteSpace(collectionName)
+                ? "SELECT id, collection_name, title, strokes_json, objects_json, width, height, created_at_ms FROM elements ORDER BY collection_name COLLATE NOCASE ASC, created_at_ms DESC;"
+                : "SELECT id, collection_name, title, strokes_json, objects_json, width, height, created_at_ms FROM elements WHERE collection_name = $col ORDER BY created_at_ms DESC;";
+            using var cmd = CreateCommand(sql);
+            if (!string.IsNullOrWhiteSpace(collectionName))
+            {
+                cmd.Parameters.AddWithValue("$col", collectionName.Trim());
+            }
+
+            var list = new List<ElementModel>();
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                list.Add(new ElementModel
+                {
+                    Id = Guid.Parse(r.GetString(0)),
+                    CollectionName = r.GetString(1),
+                    Title = r.GetString(2),
+                    StrokesJson = r.GetString(3),
+                    ObjectsJson = r.GetString(4),
+                    Width = r.GetDouble(5),
+                    Height = r.GetDouble(6),
+                    CreatedAtMs = r.GetInt64(7)
+                });
+            }
+            return list;
+        }
+    }
+
+    public void DeleteElement(Guid elementId)
+    {
+        lock (_sync)
+        {
+            using var cmd = CreateCommand("DELETE FROM elements WHERE id = $id;");
+            cmd.Parameters.AddWithValue("$id", elementId.ToString("D"));
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // FTS5 Search (Documents + Offline Handwriting OCR)
+    // -------------------------------------------------------------------------
+
+    public void UpsertHandwritingIndex(Guid notebookId, Guid pageId, string recognizedText)
+    {
+        lock (_sync)
+        {
+            using var del = CreateCommand("""
+                DELETE FROM fts_handwriting
+                WHERE notebook_id = $nbId AND page_id = $pageId;
+                """);
+            del.Parameters.AddWithValue("$nbId", notebookId.ToString("D"));
+            del.Parameters.AddWithValue("$pageId", pageId.ToString("D"));
+            del.ExecuteNonQuery();
+
+            if (!string.IsNullOrWhiteSpace(recognizedText))
+            {
+                using var ins = CreateCommand("""
+                    INSERT INTO fts_handwriting (notebook_id, page_id, recognized_text)
+                    VALUES ($nbId, $pageId, $text);
+                    """);
+                ins.Parameters.AddWithValue("$nbId", notebookId.ToString("D"));
+                ins.Parameters.AddWithValue("$pageId", pageId.ToString("D"));
+                ins.Parameters.AddWithValue("$text", recognizedText.Trim());
+                ins.ExecuteNonQuery();
+            }
+        }
+    }
 
     public void IndexSearchText(Guid documentId, int? pageIndex, string title, string body)
     {
@@ -2256,27 +2569,63 @@ public sealed class SqliteStore : IDisposable
 
         lock (_sync)
         {
-            using var cmd = CreateCommand("""
+            var hits = new List<SearchHit>();
+            var seen = new HashSet<(Guid DocId, int? PageIdx)>();
+
+            using (var cmd = CreateCommand("""
                 SELECT f.document_id, f.title, f.page_index, snippet(fts_documents, 3, '[', ']', '...', 12)
                 FROM fts_documents f
                 INNER JOIN notebooks n ON n.id = f.document_id AND n.deleted_at_ms IS NULL
                 WHERE fts_documents MATCH $q
                 ORDER BY rank
                 LIMIT $lim;
-                """);
-            cmd.Parameters.AddWithValue("$q", ftsQuery);
-            cmd.Parameters.AddWithValue("$lim", limit);
-
-            var hits = new List<SearchHit>();
-            using var reader = cmd.ExecuteReader();
-            while (reader.Read())
+                """))
             {
-                var docId = Guid.Parse(reader.GetString(0));
-                var title = reader.GetString(1);
-                int? pageIdx = reader.IsDBNull(2) ? null : Convert.ToInt32(reader.GetValue(2));
-                var snippet = reader.IsDBNull(3) ? string.Empty : reader.GetString(3);
-                hits.Add(new SearchHit(docId, title, pageIdx, snippet));
+                cmd.Parameters.AddWithValue("$q", ftsQuery);
+                cmd.Parameters.AddWithValue("$lim", limit);
+
+                using var reader = cmd.ExecuteReader();
+                while (reader.Read())
+                {
+                    var docId = Guid.Parse(reader.GetString(0));
+                    var title = reader.GetString(1);
+                    int? pageIdx = reader.IsDBNull(2) ? null : Convert.ToInt32(reader.GetValue(2));
+                    var snippet = reader.IsDBNull(3) ? string.Empty : reader.GetString(3);
+                    if (seen.Add((docId, pageIdx)))
+                    {
+                        hits.Add(new SearchHit(docId, title, pageIdx, snippet));
+                    }
+                }
             }
+
+            if (hits.Count < limit)
+            {
+                using var hwCmd = CreateCommand("""
+                    SELECT h.notebook_id, n.title, p.page_index, snippet(fts_handwriting, 2, '[', ']', '...', 12)
+                    FROM fts_handwriting h
+                    INNER JOIN notebooks n ON n.id = h.notebook_id AND n.deleted_at_ms IS NULL
+                    LEFT JOIN pages p ON p.id = h.page_id AND p.deleted_at_ms IS NULL
+                    WHERE fts_handwriting MATCH $q
+                    ORDER BY rank
+                    LIMIT $lim;
+                    """);
+                hwCmd.Parameters.AddWithValue("$q", ftsQuery);
+                hwCmd.Parameters.AddWithValue("$lim", limit - hits.Count);
+
+                using var hwReader = hwCmd.ExecuteReader();
+                while (hwReader.Read())
+                {
+                    var docId = Guid.Parse(hwReader.GetString(0));
+                    var title = hwReader.GetString(1);
+                    int? pageIdx = hwReader.IsDBNull(2) ? null : Convert.ToInt32(hwReader.GetValue(2));
+                    var snippet = hwReader.IsDBNull(3) ? string.Empty : hwReader.GetString(3);
+                    if (seen.Add((docId, pageIdx)))
+                    {
+                        hits.Add(new SearchHit(docId, title, pageIdx, snippet));
+                    }
+                }
+            }
+
             return hits;
         }
     }
