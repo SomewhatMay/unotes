@@ -14,12 +14,18 @@ public interface IUndoableOperation
 public sealed class AddStrokeOperation : IUndoableOperation
 {
     public Stroke Stroke { get; }
-    public AddStrokeOperation(Stroke stroke) => Stroke = stroke;
+    public Guid? PageId { get; }
+
+    public AddStrokeOperation(Stroke stroke, Guid? pageId = null)
+    {
+        Stroke = stroke;
+        PageId = pageId;
+    }
 
     public void Apply(SqliteStore store, Guid documentId, Action<Stroke>? onStrokeAdded = null, Action<Guid>? onStrokeDeleted = null)
     {
         Stroke.IsDeleted = false;
-        store.UpsertStroke(documentId, Stroke);
+        store.UpsertStroke(documentId, Stroke, PageId);
         onStrokeAdded?.Invoke(Stroke);
     }
 
@@ -35,11 +41,13 @@ public sealed class EraseBatchOperation : IUndoableOperation
 {
     public IReadOnlyList<Stroke> RemovedStrokes { get; }
     public IReadOnlyList<Stroke> AddedFragments { get; }
+    public Guid? PageId { get; }
 
-    public EraseBatchOperation(IReadOnlyList<Stroke> removedStrokes, IReadOnlyList<Stroke> addedFragments)
+    public EraseBatchOperation(IReadOnlyList<Stroke> removedStrokes, IReadOnlyList<Stroke> addedFragments, Guid? pageId = null)
     {
         RemovedStrokes = removedStrokes;
         AddedFragments = addedFragments;
+        PageId = pageId;
     }
 
     public void Apply(SqliteStore store, Guid documentId, Action<Stroke>? onStrokeAdded = null, Action<Guid>? onStrokeDeleted = null)
@@ -55,7 +63,7 @@ public sealed class EraseBatchOperation : IUndoableOperation
             foreach (var f in AddedFragments)
             {
                 f.IsDeleted = false;
-                store.UpsertStroke(documentId, f);
+                store.UpsertStroke(documentId, f, PageId);
                 onStrokeAdded?.Invoke(f);
             }
         });
@@ -78,6 +86,117 @@ public sealed class EraseBatchOperation : IUndoableOperation
                 onStrokeAdded?.Invoke(s);
             }
         });
+    }
+}
+
+public sealed class AddPageOperation : IUndoableOperation
+{
+    public PageModel Page { get; }
+    private readonly Action? _onPagesChanged;
+
+    public AddPageOperation(PageModel page, Action? onPagesChanged = null)
+    {
+        Page = page;
+        _onPagesChanged = onPagesChanged;
+    }
+
+    public void Apply(SqliteStore store, Guid documentId, Action<Stroke>? onStrokeAdded = null, Action<Guid>? onStrokeDeleted = null)
+    {
+        if (store.PageExists(Page.PageId))
+        {
+            store.RestorePage(documentId, Page.PageId, Page.PageIndex);
+        }
+        else
+        {
+            store.InsertPageExact(documentId, Page);
+        }
+        _onPagesChanged?.Invoke();
+    }
+
+    public void Revert(SqliteStore store, Guid documentId, Action<Stroke>? onStrokeAdded = null, Action<Guid>? onStrokeDeleted = null)
+    {
+        store.SoftDeletePage(documentId, Page.PageId);
+        _onPagesChanged?.Invoke();
+    }
+}
+
+public sealed class DeletePageOperation : IUndoableOperation
+{
+    public Guid PageId { get; }
+    public int OriginalIndex { get; }
+    private readonly Action? _onPagesChanged;
+
+    public DeletePageOperation(Guid pageId, int originalIndex, Action? onPagesChanged = null)
+    {
+        PageId = pageId;
+        OriginalIndex = originalIndex;
+        _onPagesChanged = onPagesChanged;
+    }
+
+    public void Apply(SqliteStore store, Guid documentId, Action<Stroke>? onStrokeAdded = null, Action<Guid>? onStrokeDeleted = null)
+    {
+        store.SoftDeletePage(documentId, PageId);
+        _onPagesChanged?.Invoke();
+    }
+
+    public void Revert(SqliteStore store, Guid documentId, Action<Stroke>? onStrokeAdded = null, Action<Guid>? onStrokeDeleted = null)
+    {
+        store.RestorePage(documentId, PageId, OriginalIndex);
+        _onPagesChanged?.Invoke();
+    }
+}
+
+public sealed class RotatePageOperation : IUndoableOperation
+{
+    public Guid PageId { get; }
+    public int DeltaDegrees { get; }
+    private readonly Action? _onPagesChanged;
+
+    public RotatePageOperation(Guid pageId, int deltaDegrees = 90, Action? onPagesChanged = null)
+    {
+        PageId = pageId;
+        DeltaDegrees = deltaDegrees;
+        _onPagesChanged = onPagesChanged;
+    }
+
+    public void Apply(SqliteStore store, Guid documentId, Action<Stroke>? onStrokeAdded = null, Action<Guid>? onStrokeDeleted = null)
+    {
+        store.RotatePage(documentId, PageId, DeltaDegrees);
+        _onPagesChanged?.Invoke();
+    }
+
+    public void Revert(SqliteStore store, Guid documentId, Action<Stroke>? onStrokeAdded = null, Action<Guid>? onStrokeDeleted = null)
+    {
+        store.RotatePage(documentId, PageId, -DeltaDegrees);
+        _onPagesChanged?.Invoke();
+    }
+}
+
+public sealed class ReorderPageOperation : IUndoableOperation
+{
+    public Guid PageId { get; }
+    public int OldIndex { get; }
+    public int NewIndex { get; }
+    private readonly Action? _onPagesChanged;
+
+    public ReorderPageOperation(Guid pageId, int oldIndex, int newIndex, Action? onPagesChanged = null)
+    {
+        PageId = pageId;
+        OldIndex = oldIndex;
+        NewIndex = newIndex;
+        _onPagesChanged = onPagesChanged;
+    }
+
+    public void Apply(SqliteStore store, Guid documentId, Action<Stroke>? onStrokeAdded = null, Action<Guid>? onStrokeDeleted = null)
+    {
+        store.ReorderPage(documentId, PageId, NewIndex);
+        _onPagesChanged?.Invoke();
+    }
+
+    public void Revert(SqliteStore store, Guid documentId, Action<Stroke>? onStrokeAdded = null, Action<Guid>? onStrokeDeleted = null)
+    {
+        store.ReorderPage(documentId, PageId, OldIndex);
+        _onPagesChanged?.Invoke();
     }
 }
 
@@ -123,12 +242,14 @@ public sealed class UndoRedoManager
 }
 
 /// <summary>
-/// Crash-safe SQLite WAL persistence with compact binary stroke blobs,
-/// incremental per-operation writes, and FTS5 search over document titles and extracted PDF text.
+/// Crash-safe SQLite WAL persistence with full Library schema (folders, notebooks, pages,
+/// strokes with page_id, FTS5 fts_documents), soft-delete Trash, Favorites, Bookmarks,
+/// multi-page operations, and automatic startup migration from Phase 1 schema.
 /// </summary>
 public sealed class SqliteStore : IDisposable
 {
     private readonly SqliteConnection _conn;
+    private readonly object _sync = new();
     private SqliteTransaction? _activeTx;
 
     public string DatabasePath { get; }
@@ -159,25 +280,70 @@ public sealed class SqliteStore : IDisposable
 
     public string GetJournalMode()
     {
-        using var cmd = _conn.CreateCommand();
-        cmd.CommandText = "PRAGMA journal_mode;";
-        return Convert.ToString(cmd.ExecuteScalar()) ?? string.Empty;
+        lock (_sync)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = "PRAGMA journal_mode;";
+            return Convert.ToString(cmd.ExecuteScalar()) ?? string.Empty;
+        }
     }
 
     private void EnsureSchema()
     {
         ExecuteNonQuery("""
-            CREATE TABLE IF NOT EXISTS documents (
+            CREATE TABLE IF NOT EXISTS folders (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                parent_folder_id TEXT NULL,
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                deleted_at_ms INTEGER NULL,
+                FOREIGN KEY (parent_folder_id) REFERENCES folders(id) ON DELETE SET NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS notebooks (
                 id TEXT PRIMARY KEY,
                 title TEXT NOT NULL,
-                canvas_mode INTEGER NOT NULL,
+                folder_id TEXT NULL,
+                cover_color_argb INTEGER NOT NULL DEFAULT 4280640491,
+                cover_style INTEGER NOT NULL DEFAULT 1,
+                paper_template INTEGER NOT NULL DEFAULT 1,
+                paper_color INTEGER NOT NULL DEFAULT 0,
+                page_size INTEGER NOT NULL DEFAULT 0,
+                is_landscape INTEGER NOT NULL DEFAULT 0,
+                canvas_mode INTEGER NOT NULL DEFAULT 0,
+                scroll_direction INTEGER NOT NULL DEFAULT 0,
+                is_favorite INTEGER NOT NULL DEFAULT 0,
                 pdf_path TEXT NULL,
-                updated_at_ms INTEGER NOT NULL
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                deleted_at_ms INTEGER NULL,
+                FOREIGN KEY (folder_id) REFERENCES folders(id) ON DELETE SET NULL
             );
+
+            CREATE TABLE IF NOT EXISTS pages (
+                id TEXT PRIMARY KEY,
+                notebook_id TEXT NOT NULL,
+                page_index INTEGER NOT NULL,
+                width REAL NOT NULL DEFAULT 794.0,
+                height REAL NOT NULL DEFAULT 1123.0,
+                paper_template INTEGER NOT NULL DEFAULT 1,
+                paper_color INTEGER NOT NULL DEFAULT 0,
+                rotation_degrees INTEGER NOT NULL DEFAULT 0,
+                is_bookmarked INTEGER NOT NULL DEFAULT 0,
+                pdf_source_path TEXT NULL,
+                pdf_page_index INTEGER NULL,
+                deleted_at_ms INTEGER NULL,
+                FOREIGN KEY (notebook_id) REFERENCES notebooks(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_pages_notebook_idx
+                ON pages(notebook_id, deleted_at_ms, page_index);
 
             CREATE TABLE IF NOT EXISTS strokes (
                 id TEXT PRIMARY KEY,
                 document_id TEXT NOT NULL,
+                page_id TEXT NULL,
                 page_index INTEGER NOT NULL,
                 tool INTEGER NOT NULL,
                 color_argb INTEGER NOT NULL,
@@ -188,14 +354,10 @@ public sealed class SqliteStore : IDisposable
                 points_blob BLOB NOT NULL,
                 z_order INTEGER NOT NULL,
                 is_deleted INTEGER NOT NULL DEFAULT 0,
-                updated_at_ms INTEGER NOT NULL,
-                FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+                updated_at_ms INTEGER NOT NULL
             );
 
-            CREATE INDEX IF NOT EXISTS idx_strokes_doc_page
-                ON strokes(document_id, page_index, is_deleted);
-
-            CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(
+            CREATE VIRTUAL TABLE IF NOT EXISTS fts_documents USING fts5(
                 document_id UNINDEXED,
                 page_index UNINDEXED,
                 title,
@@ -203,229 +365,1031 @@ public sealed class SqliteStore : IDisposable
                 tokenize = 'unicode61'
             );
             """);
+
+        // Automatic migration from Phase 1 schema if strokes lacks page_id or legacy tables exist
+        if (!ColumnExists("strokes", "page_id"))
+        {
+            ExecuteNonQuery("ALTER TABLE strokes ADD COLUMN page_id TEXT NULL;");
+        }
+
+        ExecuteNonQuery("""
+            CREATE INDEX IF NOT EXISTS idx_strokes_doc_page
+                ON strokes(document_id, page_index, is_deleted);
+            CREATE INDEX IF NOT EXISTS idx_strokes_page_id
+                ON strokes(page_id, is_deleted);
+            """);
+
+        if (TableExists("documents"))
+        {
+            ExecuteNonQuery("""
+                INSERT OR IGNORE INTO notebooks (id, title, canvas_mode, pdf_path, created_at_ms, updated_at_ms)
+                SELECT id, title, canvas_mode, pdf_path, updated_at_ms, updated_at_ms FROM documents;
+                """);
+        }
+
+        if (TableExists("search_fts"))
+        {
+            ExecuteNonQuery("""
+                INSERT INTO fts_documents (document_id, page_index, title, body)
+                SELECT document_id, page_index, title, body FROM search_fts
+                WHERE document_id NOT IN (SELECT DISTINCT document_id FROM fts_documents);
+                """);
+        }
+    }
+
+    private bool TableExists(string tableName)
+    {
+        using var cmd = CreateCommand("SELECT 1 FROM sqlite_master WHERE type='table' AND name=$name LIMIT 1;");
+        cmd.Parameters.AddWithValue("$name", tableName);
+        return cmd.ExecuteScalar() != null;
+    }
+
+    private bool ColumnExists(string tableName, string columnName)
+    {
+        using var cmd = CreateCommand($"PRAGMA table_info({tableName});");
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            if (string.Equals(reader.GetString(1), columnName, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
     }
 
     public void ExecuteInTransaction(Action action)
     {
-        if (_activeTx != null)
+        lock (_sync)
         {
-            action();
-            return;
-        }
+            if (_activeTx != null)
+            {
+                action();
+                return;
+            }
 
-        using var tx = _conn.BeginTransaction();
-        _activeTx = tx;
-        try
-        {
-            action();
-            tx.Commit();
+            using var tx = _conn.BeginTransaction();
+            _activeTx = tx;
+            try
+            {
+                action();
+                tx.Commit();
+            }
+            catch
+            {
+                tx.Rollback();
+                throw;
+            }
+            finally
+            {
+                _activeTx = null;
+            }
         }
-        catch
+    }
+
+    // -------------------------------------------------------------------------
+    // Folder CRUD
+    // -------------------------------------------------------------------------
+
+    public FolderModel CreateFolder(string name, Guid? parentFolderId = null)
+    {
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var folder = new FolderModel
         {
-            tx.Rollback();
-            throw;
-        }
-        finally
+            Id = Guid.NewGuid(),
+            Name = string.IsNullOrWhiteSpace(name) ? "New Folder" : name.Trim(),
+            ParentFolderId = parentFolderId,
+            CreatedAtUtcMs = now,
+            UpdatedAtUtcMs = now
+        };
+
+        lock (_sync)
         {
-            _activeTx = null;
+            using var cmd = CreateCommand("""
+                INSERT INTO folders (id, name, parent_folder_id, created_at_ms, updated_at_ms, deleted_at_ms)
+                VALUES ($id, $name, $parent, $created, $updated, NULL);
+                """);
+            cmd.Parameters.AddWithValue("$id", folder.Id.ToString("D"));
+            cmd.Parameters.AddWithValue("$name", folder.Name);
+            cmd.Parameters.AddWithValue("$parent", (object?)folder.ParentFolderId?.ToString("D") ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$created", folder.CreatedAtUtcMs);
+            cmd.Parameters.AddWithValue("$updated", folder.UpdatedAtUtcMs);
+            cmd.ExecuteNonQuery();
         }
+        return folder;
+    }
+
+    public void RenameFolder(Guid folderId, string newName)
+    {
+        lock (_sync)
+        {
+            using var cmd = CreateCommand("UPDATE folders SET name = $name, updated_at_ms = $ts WHERE id = $id;");
+            cmd.Parameters.AddWithValue("$name", newName.Trim());
+            cmd.Parameters.AddWithValue("$ts", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            cmd.Parameters.AddWithValue("$id", folderId.ToString("D"));
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public void SoftDeleteFolder(Guid folderId)
+    {
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        ExecuteInTransaction(() =>
+        {
+            using var cmd = CreateCommand("UPDATE folders SET deleted_at_ms = $ts, updated_at_ms = $ts WHERE id = $id;");
+            cmd.Parameters.AddWithValue("$ts", now);
+            cmd.Parameters.AddWithValue("$id", folderId.ToString("D"));
+            cmd.ExecuteNonQuery();
+
+            using var nbCmd = CreateCommand("UPDATE notebooks SET deleted_at_ms = $ts, updated_at_ms = $ts WHERE folder_id = $id AND deleted_at_ms IS NULL;");
+            nbCmd.Parameters.AddWithValue("$ts", now);
+            nbCmd.Parameters.AddWithValue("$id", folderId.ToString("D"));
+            nbCmd.ExecuteNonQuery();
+        });
+    }
+
+    public void RestoreFolder(Guid folderId)
+    {
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        ExecuteInTransaction(() =>
+        {
+            using var cmd = CreateCommand("UPDATE folders SET deleted_at_ms = NULL, updated_at_ms = $ts WHERE id = $id;");
+            cmd.Parameters.AddWithValue("$ts", now);
+            cmd.Parameters.AddWithValue("$id", folderId.ToString("D"));
+            cmd.ExecuteNonQuery();
+
+            using var nbCmd = CreateCommand("UPDATE notebooks SET deleted_at_ms = NULL, updated_at_ms = $ts WHERE folder_id = $id;");
+            nbCmd.Parameters.AddWithValue("$ts", now);
+            nbCmd.Parameters.AddWithValue("$id", folderId.ToString("D"));
+            nbCmd.ExecuteNonQuery();
+        });
+    }
+
+    public List<FolderModel> ListFolders(Guid? parentFolderId, bool trashOnly = false)
+    {
+        lock (_sync)
+        {
+            string sql = trashOnly
+                ? "SELECT id, name, parent_folder_id, created_at_ms, updated_at_ms, deleted_at_ms FROM folders WHERE deleted_at_ms IS NOT NULL ORDER BY updated_at_ms DESC;"
+                : (parentFolderId.HasValue
+                    ? "SELECT id, name, parent_folder_id, created_at_ms, updated_at_ms, deleted_at_ms FROM folders WHERE parent_folder_id = $parent AND deleted_at_ms IS NULL ORDER BY name COLLATE NOCASE ASC;"
+                    : "SELECT id, name, parent_folder_id, created_at_ms, updated_at_ms, deleted_at_ms FROM folders WHERE parent_folder_id IS NULL AND deleted_at_ms IS NULL ORDER BY name COLLATE NOCASE ASC;");
+
+            using var cmd = CreateCommand(sql);
+            if (!trashOnly && parentFolderId.HasValue)
+            {
+                cmd.Parameters.AddWithValue("$parent", parentFolderId.Value.ToString("D"));
+            }
+
+            var list = new List<FolderModel>();
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                list.Add(ReadFolder(reader));
+            }
+            return list;
+        }
+    }
+
+    public List<FolderModel> GetFolderBreadcrumb(Guid? folderId)
+    {
+        var chain = new List<FolderModel>();
+        if (!folderId.HasValue) return chain;
+
+        lock (_sync)
+        {
+            Guid? current = folderId;
+            int guard = 0;
+            while (current.HasValue && guard++ < 32)
+            {
+                using var cmd = CreateCommand("SELECT id, name, parent_folder_id, created_at_ms, updated_at_ms, deleted_at_ms FROM folders WHERE id = $id;");
+                cmd.Parameters.AddWithValue("$id", current.Value.ToString("D"));
+                using var reader = cmd.ExecuteReader();
+                if (!reader.Read()) break;
+                var f = ReadFolder(reader);
+                chain.Add(f);
+                current = f.ParentFolderId;
+            }
+        }
+        chain.Reverse();
+        return chain;
+    }
+
+    private static FolderModel ReadFolder(SqliteDataReader r) => new()
+    {
+        Id = Guid.Parse(r.GetString(0)),
+        Name = r.GetString(1),
+        ParentFolderId = r.IsDBNull(2) ? null : Guid.Parse(r.GetString(2)),
+        CreatedAtUtcMs = r.GetInt64(3),
+        UpdatedAtUtcMs = r.GetInt64(4),
+        DeletedAtUtcMs = r.IsDBNull(5) ? null : r.GetInt64(5)
+    };
+
+    // -------------------------------------------------------------------------
+    // Notebook & Document CRUD
+    // -------------------------------------------------------------------------
+
+    public DocumentModel CreateNotebook(NotebookModel nb, int initialPageCount = 1)
+    {
+        var doc = DocumentModel.FromNotebookModel(nb);
+        var (w, h) = nb.GetDefaultPageDimensions();
+        int count = Math.Max(1, initialPageCount);
+        for (int i = 0; i < count; i++)
+        {
+            doc.Pages.Add(new PageModel
+            {
+                PageId = Guid.NewGuid(),
+                NotebookId = doc.Id,
+                PageIndex = i,
+                Width = w,
+                Height = h,
+                Template = nb.PaperTemplate,
+                PaperColor = nb.PaperColor,
+                PdfSourcePath = nb.PdfPath,
+                PdfPageIndex = nb.PdfPath != null ? i : null
+            });
+        }
+        UpsertDocument(doc);
+        return doc;
+    }
+
+    public DocumentModel CreateQuickNote(Guid? folderId = null)
+    {
+        var nb = new NotebookModel
+        {
+            Id = Guid.NewGuid(),
+            Title = $"QuickNote {DateTime.Now:MMM d, HH:mm}",
+            FolderId = folderId,
+            CoverColorArgb = 0xFF0EA5E9,
+            CoverStyle = NotebookCoverStyle.Minimal,
+            PaperTemplate = PaperTemplate.Ruled,
+            PaperColor = PaperColor.White,
+            PageSize = PageSize.A4,
+            CanvasMode = CanvasMode.FixedPages,
+            ScrollDirection = ScrollDirection.Vertical
+        };
+        return CreateNotebook(nb, initialPageCount: 1);
     }
 
     public void UpsertDocument(DocumentModel doc)
     {
-        using var cmd = CreateCommand("""
-            INSERT INTO documents (id, title, canvas_mode, pdf_path, updated_at_ms)
-            VALUES ($id, $title, $mode, $pdf, $ts)
-            ON CONFLICT(id) DO UPDATE SET
-                title = excluded.title,
-                canvas_mode = excluded.canvas_mode,
-                pdf_path = excluded.pdf_path,
-                updated_at_ms = excluded.updated_at_ms;
-            """);
-        cmd.Parameters.AddWithValue("$id", doc.Id.ToString("D"));
-        cmd.Parameters.AddWithValue("$title", doc.Title);
-        cmd.Parameters.AddWithValue("$mode", (int)doc.CanvasMode);
-        cmd.Parameters.AddWithValue("$pdf", (object?)doc.PdfPath ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("$ts", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-        cmd.ExecuteNonQuery();
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        doc.UpdatedAtUtcMs = now;
 
-        IndexSearchText(doc.Id, null, doc.Title, string.Empty);
+        ExecuteInTransaction(() =>
+        {
+            using var cmd = CreateCommand("""
+                INSERT INTO notebooks (
+                    id, title, folder_id, cover_color_argb, cover_style,
+                    paper_template, paper_color, page_size, is_landscape,
+                    canvas_mode, scroll_direction, is_favorite, pdf_path,
+                    created_at_ms, updated_at_ms, deleted_at_ms
+                ) VALUES (
+                    $id, $title, $folder, $coverColor, $coverStyle,
+                    $template, $paperColor, $pageSize, $landscape,
+                    $canvasMode, $scrollDir, $fav, $pdf,
+                    $created, $updated, $deleted
+                )
+                ON CONFLICT(id) DO UPDATE SET
+                    title = excluded.title,
+                    folder_id = excluded.folder_id,
+                    cover_color_argb = excluded.cover_color_argb,
+                    cover_style = excluded.cover_style,
+                    paper_template = excluded.paper_template,
+                    paper_color = excluded.paper_color,
+                    page_size = excluded.page_size,
+                    is_landscape = excluded.is_landscape,
+                    canvas_mode = excluded.canvas_mode,
+                    scroll_direction = excluded.scroll_direction,
+                    is_favorite = excluded.is_favorite,
+                    pdf_path = excluded.pdf_path,
+                    updated_at_ms = excluded.updated_at_ms,
+                    deleted_at_ms = excluded.deleted_at_ms;
+                """);
+            cmd.Parameters.AddWithValue("$id", doc.Id.ToString("D"));
+            cmd.Parameters.AddWithValue("$title", doc.Title);
+            cmd.Parameters.AddWithValue("$folder", (object?)doc.FolderId?.ToString("D") ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$coverColor", unchecked((long)doc.CoverColorArgb));
+            cmd.Parameters.AddWithValue("$coverStyle", (int)doc.CoverStyle);
+            cmd.Parameters.AddWithValue("$template", (int)doc.PaperTemplate);
+            cmd.Parameters.AddWithValue("$paperColor", (int)doc.PaperColor);
+            cmd.Parameters.AddWithValue("$pageSize", (int)doc.PageSize);
+            cmd.Parameters.AddWithValue("$landscape", doc.IsLandscape ? 1 : 0);
+            cmd.Parameters.AddWithValue("$canvasMode", (int)doc.CanvasMode);
+            cmd.Parameters.AddWithValue("$scrollDir", (int)doc.ScrollDirection);
+            cmd.Parameters.AddWithValue("$fav", doc.IsFavorite ? 1 : 0);
+            cmd.Parameters.AddWithValue("$pdf", (object?)doc.PdfPath ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$created", doc.CreatedAtUtcMs);
+            cmd.Parameters.AddWithValue("$updated", now);
+            cmd.Parameters.AddWithValue("$deleted", (object?)doc.DeletedAtUtcMs ?? DBNull.Value);
+            cmd.ExecuteNonQuery();
+
+            foreach (var page in doc.Pages)
+            {
+                page.NotebookId = doc.Id;
+                UpsertPageInternal(page);
+            }
+
+            IndexSearchText(doc.Id, null, doc.Title, string.Empty);
+        });
     }
+
+    public void RenameNotebook(Guid notebookId, string newTitle)
+    {
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        ExecuteInTransaction(() =>
+        {
+            using var cmd = CreateCommand("UPDATE notebooks SET title = $title, updated_at_ms = $ts WHERE id = $id;");
+            cmd.Parameters.AddWithValue("$title", newTitle.Trim());
+            cmd.Parameters.AddWithValue("$ts", now);
+            cmd.Parameters.AddWithValue("$id", notebookId.ToString("D"));
+            cmd.ExecuteNonQuery();
+
+            IndexSearchText(notebookId, null, newTitle.Trim(), string.Empty);
+        });
+    }
+
+    public void SetNotebookFavorite(Guid notebookId, bool isFavorite)
+    {
+        lock (_sync)
+        {
+            using var cmd = CreateCommand("UPDATE notebooks SET is_favorite = $fav, updated_at_ms = $ts WHERE id = $id;");
+            cmd.Parameters.AddWithValue("$fav", isFavorite ? 1 : 0);
+            cmd.Parameters.AddWithValue("$ts", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            cmd.Parameters.AddWithValue("$id", notebookId.ToString("D"));
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public void SetNotebookScrollDirection(Guid notebookId, ScrollDirection scrollDirection)
+    {
+        lock (_sync)
+        {
+            using var cmd = CreateCommand("UPDATE notebooks SET scroll_direction = $sd, updated_at_ms = $ts WHERE id = $id;");
+            cmd.Parameters.AddWithValue("$sd", (int)scrollDirection);
+            cmd.Parameters.AddWithValue("$ts", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            cmd.Parameters.AddWithValue("$id", notebookId.ToString("D"));
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public void MoveNotebook(Guid notebookId, Guid? targetFolderId)
+    {
+        lock (_sync)
+        {
+            using var cmd = CreateCommand("UPDATE notebooks SET folder_id = $folder, updated_at_ms = $ts WHERE id = $id;");
+            cmd.Parameters.AddWithValue("$folder", (object?)targetFolderId?.ToString("D") ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$ts", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            cmd.Parameters.AddWithValue("$id", notebookId.ToString("D"));
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public void SoftDeleteNotebook(Guid notebookId)
+    {
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        lock (_sync)
+        {
+            using var cmd = CreateCommand("UPDATE notebooks SET deleted_at_ms = $ts, updated_at_ms = $ts WHERE id = $id;");
+            cmd.Parameters.AddWithValue("$ts", now);
+            cmd.Parameters.AddWithValue("$id", notebookId.ToString("D"));
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public void RestoreNotebook(Guid notebookId)
+    {
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        lock (_sync)
+        {
+            using var cmd = CreateCommand("UPDATE notebooks SET deleted_at_ms = NULL, updated_at_ms = $ts WHERE id = $id;");
+            cmd.Parameters.AddWithValue("$ts", now);
+            cmd.Parameters.AddWithValue("$id", notebookId.ToString("D"));
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public void EmptyTrash()
+    {
+        ExecuteInTransaction(() =>
+        {
+            using var ftsDel = CreateCommand("""
+                DELETE FROM fts_documents
+                WHERE document_id IN (SELECT id FROM notebooks WHERE deleted_at_ms IS NOT NULL);
+                """);
+            ftsDel.ExecuteNonQuery();
+
+            using var strokeDel = CreateCommand("""
+                DELETE FROM strokes
+                WHERE document_id IN (SELECT id FROM notebooks WHERE deleted_at_ms IS NOT NULL);
+                """);
+            strokeDel.ExecuteNonQuery();
+
+            using var pageDel = CreateCommand("DELETE FROM pages WHERE deleted_at_ms IS NOT NULL;");
+            pageDel.ExecuteNonQuery();
+
+            using var nbDel = CreateCommand("DELETE FROM notebooks WHERE deleted_at_ms IS NOT NULL;");
+            nbDel.ExecuteNonQuery();
+
+            using var folderDel = CreateCommand("DELETE FROM folders WHERE deleted_at_ms IS NOT NULL;");
+            folderDel.ExecuteNonQuery();
+        });
+    }
+
+    public List<NotebookModel> ListNotebooks(
+        Guid? folderId = null,
+        bool favoritesOnly = false,
+        bool trashOnly = false,
+        bool allActive = false)
+    {
+        lock (_sync)
+        {
+            string where;
+            if (trashOnly)
+            {
+                where = "WHERE deleted_at_ms IS NOT NULL";
+            }
+            else if (favoritesOnly)
+            {
+                where = "WHERE deleted_at_ms IS NULL AND is_favorite = 1";
+            }
+            else if (allActive)
+            {
+                where = "WHERE deleted_at_ms IS NULL";
+            }
+            else if (folderId.HasValue)
+            {
+                where = "WHERE deleted_at_ms IS NULL AND folder_id = $folder";
+            }
+            else
+            {
+                where = "WHERE deleted_at_ms IS NULL AND folder_id IS NULL";
+            }
+
+            using var cmd = CreateCommand($"""
+                SELECT id, title, folder_id, cover_color_argb, cover_style,
+                       paper_template, paper_color, page_size, is_landscape,
+                       canvas_mode, scroll_direction, is_favorite, pdf_path,
+                       created_at_ms, updated_at_ms, deleted_at_ms
+                FROM notebooks
+                {where}
+                ORDER BY updated_at_ms DESC;
+                """);
+            if (!trashOnly && !favoritesOnly && !allActive && folderId.HasValue)
+            {
+                cmd.Parameters.AddWithValue("$folder", folderId.Value.ToString("D"));
+            }
+
+            var list = new List<NotebookModel>();
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                list.Add(ReadNotebook(reader));
+            }
+            return list;
+        }
+    }
+
+    private static NotebookModel ReadNotebook(SqliteDataReader r) => new()
+    {
+        Id = Guid.Parse(r.GetString(0)),
+        Title = r.GetString(1),
+        FolderId = r.IsDBNull(2) ? null : Guid.Parse(r.GetString(2)),
+        CoverColorArgb = unchecked((uint)r.GetInt64(3)),
+        CoverStyle = (NotebookCoverStyle)r.GetInt32(4),
+        PaperTemplate = (PaperTemplate)r.GetInt32(5),
+        PaperColor = (PaperColor)r.GetInt32(6),
+        PageSize = (PageSize)r.GetInt32(7),
+        IsLandscape = r.GetInt32(8) != 0,
+        CanvasMode = (CanvasMode)r.GetInt32(9),
+        ScrollDirection = (ScrollDirection)r.GetInt32(10),
+        IsFavorite = r.GetInt32(11) != 0,
+        PdfPath = r.IsDBNull(12) ? null : r.GetString(12),
+        CreatedAtUtcMs = r.GetInt64(13),
+        UpdatedAtUtcMs = r.GetInt64(14),
+        DeletedAtUtcMs = r.IsDBNull(15) ? null : r.GetInt64(15)
+    };
 
     public DocumentModel? LoadDocument(Guid documentId)
     {
-        using var cmd = CreateCommand("SELECT title, canvas_mode, pdf_path FROM documents WHERE id = $id;");
-        cmd.Parameters.AddWithValue("$id", documentId.ToString("D"));
-        using var reader = cmd.ExecuteReader();
-        if (!reader.Read()) return null;
-
-        var doc = new DocumentModel
+        lock (_sync)
         {
-            Id = documentId,
-            Title = reader.GetString(0),
-            CanvasMode = (CanvasMode)reader.GetInt32(1),
-            PdfPath = reader.IsDBNull(2) ? null : reader.GetString(2)
-        };
-
-        var strokes = LoadStrokes(documentId, includeDeleted: false);
-        var byPage = new Dictionary<int, PageModel>();
-        foreach (var s in strokes)
-        {
-            if (!byPage.TryGetValue(s.PageIndex, out var page))
+            NotebookModel? nb = null;
+            using (var cmd = CreateCommand("""
+                SELECT id, title, folder_id, cover_color_argb, cover_style,
+                       paper_template, paper_color, page_size, is_landscape,
+                       canvas_mode, scroll_direction, is_favorite, pdf_path,
+                       created_at_ms, updated_at_ms, deleted_at_ms
+                FROM notebooks WHERE id = $id;
+                """))
             {
-                page = new PageModel { PageIndex = s.PageIndex };
-                byPage[s.PageIndex] = page;
+                cmd.Parameters.AddWithValue("$id", documentId.ToString("D"));
+                using var reader = cmd.ExecuteReader();
+                if (!reader.Read()) return null;
+                nb = ReadNotebook(reader);
             }
-            page.Strokes.Add(s);
-        }
 
-        if (byPage.Count == 0)
-        {
-            doc.Pages.Add(new PageModel { PageIndex = 0 });
-        }
-        else
-        {
-            foreach (var kv in byPage.OrderBy(k => k.Key))
+            var doc = DocumentModel.FromNotebookModel(nb);
+            var pages = LoadPages(documentId, includeDeleted: false);
+            var strokes = LoadStrokes(documentId, includeDeleted: false);
+
+            if (pages.Count > 0)
             {
-                doc.Pages.Add(kv.Value);
+                var byIndex = new Dictionary<int, PageModel>();
+                foreach (var p in pages)
+                {
+                    doc.Pages.Add(p);
+                    byIndex[p.PageIndex] = p;
+                }
+                foreach (var s in strokes)
+                {
+                    if (byIndex.TryGetValue(s.PageIndex, out var page))
+                    {
+                        page.Strokes.Add(s);
+                    }
+                    else
+                    {
+                        doc.Pages[0].Strokes.Add(s);
+                    }
+                }
             }
-        }
+            else
+            {
+                var byPage = new Dictionary<int, PageModel>();
+                foreach (var s in strokes)
+                {
+                    if (!byPage.TryGetValue(s.PageIndex, out var page))
+                    {
+                        page = new PageModel { NotebookId = documentId, PageIndex = s.PageIndex, Template = doc.PaperTemplate, PaperColor = doc.PaperColor };
+                        byPage[s.PageIndex] = page;
+                    }
+                    page.Strokes.Add(s);
+                }
 
-        return doc;
+                if (byPage.Count == 0)
+                {
+                    var (w, h) = nb.GetDefaultPageDimensions();
+                    doc.Pages.Add(new PageModel { NotebookId = documentId, PageIndex = 0, Width = w, Height = h, Template = doc.PaperTemplate, PaperColor = doc.PaperColor });
+                }
+                else
+                {
+                    foreach (var kv in byPage.OrderBy(k => k.Key))
+                    {
+                        doc.Pages.Add(kv.Value);
+                    }
+                }
+            }
+
+            return doc;
+        }
     }
 
-    public void UpsertStroke(Guid documentId, Stroke stroke)
+    // -------------------------------------------------------------------------
+    // Multi-Page CRUD
+    // -------------------------------------------------------------------------
+
+    public List<PageModel> LoadPages(Guid notebookId, bool includeDeleted = false)
     {
-        var blob = Stroke.SerializePoints(stroke.Points);
+        lock (_sync)
+        {
+            string sql = """
+                SELECT id, notebook_id, page_index, width, height, paper_template, paper_color,
+                       rotation_degrees, is_bookmarked, pdf_source_path, pdf_page_index, deleted_at_ms
+                FROM pages
+                WHERE notebook_id = $nb
+                """ + (includeDeleted ? "" : " AND deleted_at_ms IS NULL") + " ORDER BY page_index ASC;";
+
+            using var cmd = CreateCommand(sql);
+            cmd.Parameters.AddWithValue("$nb", notebookId.ToString("D"));
+            var list = new List<PageModel>();
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                list.Add(new PageModel
+                {
+                    PageId = Guid.Parse(r.GetString(0)),
+                    NotebookId = Guid.Parse(r.GetString(1)),
+                    PageIndex = r.GetInt32(2),
+                    Width = r.GetDouble(3),
+                    Height = r.GetDouble(4),
+                    Template = (PaperTemplate)r.GetInt32(5),
+                    PaperColor = (PaperColor)r.GetInt32(6),
+                    RotationDegrees = r.GetInt32(7),
+                    IsBookmarked = r.GetInt32(8) != 0,
+                    PdfSourcePath = r.IsDBNull(9) ? null : r.GetString(9),
+                    PdfPageIndex = r.IsDBNull(10) ? null : r.GetInt32(10),
+                    DeletedAtUtcMs = r.IsDBNull(11) ? null : r.GetInt64(11)
+                });
+            }
+            return list;
+        }
+    }
+
+    public bool PageExists(Guid pageId)
+    {
+        lock (_sync)
+        {
+            using var cmd = CreateCommand("SELECT 1 FROM pages WHERE id = $id LIMIT 1;");
+            cmd.Parameters.AddWithValue("$id", pageId.ToString("D"));
+            return cmd.ExecuteScalar() != null;
+        }
+    }
+
+    public PageModel AddPage(Guid notebookId, int insertAtIndex, PageModel? templatePage = null)
+    {
+        PageModel created = null!;
+        ExecuteInTransaction(() =>
+        {
+            var pages = LoadPages(notebookId, includeDeleted: false);
+            int clampedIndex = Math.Clamp(insertAtIndex, 0, pages.Count);
+
+            created = templatePage != null
+                ? templatePage.CloneMetadata(clampedIndex)
+                : new PageModel
+                {
+                    PageId = Guid.NewGuid(),
+                    NotebookId = notebookId,
+                    PageIndex = clampedIndex
+                };
+            created.NotebookId = notebookId;
+            created.PageIndex = clampedIndex;
+
+            pages.Insert(clampedIndex, created);
+            ReindexPagesInternal(notebookId, pages);
+            UpsertPageInternal(created);
+            TouchNotebookInternal(notebookId);
+        });
+        return created;
+    }
+
+    internal void InsertPageExact(Guid notebookId, PageModel page)
+    {
+        ExecuteInTransaction(() =>
+        {
+            var pages = LoadPages(notebookId, includeDeleted: false);
+            int clampedIndex = Math.Clamp(page.PageIndex, 0, pages.Count);
+            page.NotebookId = notebookId;
+            page.PageIndex = clampedIndex;
+            page.DeletedAtUtcMs = null;
+            pages.Insert(clampedIndex, page);
+            UpsertPageInternal(page);
+            ReindexPagesInternal(notebookId, pages);
+            TouchNotebookInternal(notebookId);
+        });
+    }
+
+    public PageModel DuplicatePage(Guid notebookId, Guid sourcePageId)
+    {
+        PageModel copy = null!;
+        ExecuteInTransaction(() =>
+        {
+            var pages = LoadPages(notebookId, includeDeleted: false);
+            int srcIdx = pages.FindIndex(p => p.PageId == sourcePageId);
+            if (srcIdx < 0) throw new InvalidOperationException($"Page {sourcePageId} not found.");
+
+            var src = pages[srcIdx];
+            copy = src.CloneMetadata(srcIdx + 1);
+            pages.Insert(srcIdx + 1, copy);
+            UpsertPageInternal(copy);
+            ReindexPagesInternal(notebookId, pages);
+
+            // Duplicate active strokes on that page onto the new page
+            var srcStrokes = LoadStrokes(notebookId, src.PageIndex, includeDeleted: false);
+            foreach (var s in srcStrokes)
+            {
+                var clonedStroke = new Stroke(
+                    Guid.NewGuid(),
+                    copy.PageIndex,
+                    s.Tool,
+                    s.ColorArgb,
+                    s.BaseWidth,
+                    s.TipSharpness,
+                    s.OriginX,
+                    s.OriginY,
+                    (StrokePoint[])s.Points.Clone(),
+                    s.ZOrder,
+                    isDeleted: false);
+                UpsertStroke(notebookId, clonedStroke, copy.PageId);
+            }
+
+            TouchNotebookInternal(notebookId);
+        });
+        return copy;
+    }
+
+    public int RotatePage(Guid notebookId, Guid pageId, int deltaDegrees = 90)
+    {
+        int newRot = 0;
+        ExecuteInTransaction(() =>
+        {
+            using var getCmd = CreateCommand("SELECT rotation_degrees FROM pages WHERE id = $id;");
+            getCmd.Parameters.AddWithValue("$id", pageId.ToString("D"));
+            var raw = getCmd.ExecuteScalar();
+            int current = raw == null ? 0 : Convert.ToInt32(raw);
+            newRot = ((current + deltaDegrees) % 360 + 360) % 360;
+
+            using var upd = CreateCommand("UPDATE pages SET rotation_degrees = $rot WHERE id = $id;");
+            upd.Parameters.AddWithValue("$rot", newRot);
+            upd.Parameters.AddWithValue("$id", pageId.ToString("D"));
+            upd.ExecuteNonQuery();
+
+            TouchNotebookInternal(notebookId);
+        });
+        return newRot;
+    }
+
+    public void ReorderPage(Guid notebookId, Guid pageId, int newIndex)
+    {
+        ExecuteInTransaction(() =>
+        {
+            var pages = LoadPages(notebookId, includeDeleted: false);
+            int oldIdx = pages.FindIndex(p => p.PageId == pageId);
+            if (oldIdx < 0) return;
+
+            var page = pages[oldIdx];
+            pages.RemoveAt(oldIdx);
+            int targetIdx = Math.Clamp(newIndex, 0, pages.Count);
+            pages.Insert(targetIdx, page);
+            ReindexPagesInternal(notebookId, pages);
+            TouchNotebookInternal(notebookId);
+        });
+    }
+
+    public void SetPageBookmarked(Guid pageId, bool isBookmarked)
+    {
+        lock (_sync)
+        {
+            using var cmd = CreateCommand("UPDATE pages SET is_bookmarked = $bm WHERE id = $id;");
+            cmd.Parameters.AddWithValue("$bm", isBookmarked ? 1 : 0);
+            cmd.Parameters.AddWithValue("$id", pageId.ToString("D"));
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public void SoftDeletePage(Guid notebookId, Guid pageId)
+    {
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        ExecuteInTransaction(() =>
+        {
+            using var cmd = CreateCommand("UPDATE pages SET deleted_at_ms = $ts WHERE id = $id;");
+            cmd.Parameters.AddWithValue("$ts", now);
+            cmd.Parameters.AddWithValue("$id", pageId.ToString("D"));
+            cmd.ExecuteNonQuery();
+
+            var remaining = LoadPages(notebookId, includeDeleted: false);
+            ReindexPagesInternal(notebookId, remaining);
+            TouchNotebookInternal(notebookId);
+        });
+    }
+
+    public void RestorePage(Guid notebookId, Guid pageId, int? restoreAtIndex = null)
+    {
+        ExecuteInTransaction(() =>
+        {
+            using var cmd = CreateCommand("UPDATE pages SET deleted_at_ms = NULL WHERE id = $id;");
+            cmd.Parameters.AddWithValue("$id", pageId.ToString("D"));
+            cmd.ExecuteNonQuery();
+
+            var pages = LoadPages(notebookId, includeDeleted: false);
+            if (restoreAtIndex.HasValue)
+            {
+                int idx = pages.FindIndex(p => p.PageId == pageId);
+                if (idx >= 0)
+                {
+                    var p = pages[idx];
+                    pages.RemoveAt(idx);
+                    pages.Insert(Math.Clamp(restoreAtIndex.Value, 0, pages.Count), p);
+                }
+            }
+            ReindexPagesInternal(notebookId, pages);
+            TouchNotebookInternal(notebookId);
+        });
+    }
+
+    private void UpsertPageInternal(PageModel page)
+    {
         using var cmd = CreateCommand("""
-            INSERT INTO strokes (
-                id, document_id, page_index, tool, color_argb, base_width, tip_sharpness,
-                origin_x, origin_y, points_blob, z_order, is_deleted, updated_at_ms
+            INSERT INTO pages (
+                id, notebook_id, page_index, width, height, paper_template, paper_color,
+                rotation_degrees, is_bookmarked, pdf_source_path, pdf_page_index, deleted_at_ms
             ) VALUES (
-                $id, $docId, $page, $tool, $color, $width, $sharp,
-                $ox, $oy, $blob, $z, $del, $ts
+                $id, $nb, $idx, $w, $h, $tpl, $pc, $rot, $bm, $pdfPath, $pdfIdx, $del
             )
             ON CONFLICT(id) DO UPDATE SET
-                points_blob = excluded.points_blob,
-                is_deleted = excluded.is_deleted,
-                z_order = excluded.z_order,
-                updated_at_ms = excluded.updated_at_ms;
+                page_index = excluded.page_index,
+                width = excluded.width,
+                height = excluded.height,
+                paper_template = excluded.paper_template,
+                paper_color = excluded.paper_color,
+                rotation_degrees = excluded.rotation_degrees,
+                is_bookmarked = excluded.is_bookmarked,
+                pdf_source_path = excluded.pdf_source_path,
+                pdf_page_index = excluded.pdf_page_index,
+                deleted_at_ms = excluded.deleted_at_ms;
             """);
-        cmd.Parameters.AddWithValue("$id", stroke.Id.ToString("D"));
-        cmd.Parameters.AddWithValue("$docId", documentId.ToString("D"));
-        cmd.Parameters.AddWithValue("$page", stroke.PageIndex);
-        cmd.Parameters.AddWithValue("$tool", (int)stroke.Tool);
-        cmd.Parameters.AddWithValue("$color", unchecked((long)stroke.ColorArgb));
-        cmd.Parameters.AddWithValue("$width", stroke.BaseWidth);
-        cmd.Parameters.AddWithValue("$sharp", stroke.TipSharpness);
-        cmd.Parameters.AddWithValue("$ox", stroke.OriginX);
-        cmd.Parameters.AddWithValue("$oy", stroke.OriginY);
-        cmd.Parameters.Add("$blob", SqliteType.Blob).Value = blob;
-        cmd.Parameters.AddWithValue("$z", stroke.ZOrder);
-        cmd.Parameters.AddWithValue("$del", stroke.IsDeleted ? 1 : 0);
-        cmd.Parameters.AddWithValue("$ts", stroke.UpdatedAtUtcMs);
+        cmd.Parameters.AddWithValue("$id", page.PageId.ToString("D"));
+        cmd.Parameters.AddWithValue("$nb", page.NotebookId.ToString("D"));
+        cmd.Parameters.AddWithValue("$idx", page.PageIndex);
+        cmd.Parameters.AddWithValue("$w", page.Width);
+        cmd.Parameters.AddWithValue("$h", page.Height);
+        cmd.Parameters.AddWithValue("$tpl", (int)page.Template);
+        cmd.Parameters.AddWithValue("$pc", (int)page.PaperColor);
+        cmd.Parameters.AddWithValue("$rot", page.RotationDegrees);
+        cmd.Parameters.AddWithValue("$bm", page.IsBookmarked ? 1 : 0);
+        cmd.Parameters.AddWithValue("$pdfPath", (object?)page.PdfSourcePath ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$pdfIdx", (object?)page.PdfPageIndex ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$del", (object?)page.DeletedAtUtcMs ?? DBNull.Value);
         cmd.ExecuteNonQuery();
+    }
+
+    private void ReindexPagesInternal(Guid notebookId, List<PageModel> pages)
+    {
+        for (int i = 0; i < pages.Count; i++)
+        {
+            pages[i].PageIndex = i;
+            using var cmd = CreateCommand("UPDATE pages SET page_index = $idx WHERE id = $id;");
+            cmd.Parameters.AddWithValue("$idx", i);
+            cmd.Parameters.AddWithValue("$id", pages[i].PageId.ToString("D"));
+            cmd.ExecuteNonQuery();
+
+            using var sCmd = CreateCommand("UPDATE strokes SET page_index = $idx WHERE document_id = $nb AND page_id = $pid;");
+            sCmd.Parameters.AddWithValue("$idx", i);
+            sCmd.Parameters.AddWithValue("$nb", notebookId.ToString("D"));
+            sCmd.Parameters.AddWithValue("$pid", pages[i].PageId.ToString("D"));
+            sCmd.ExecuteNonQuery();
+        }
+    }
+
+    private void TouchNotebookInternal(Guid notebookId)
+    {
+        using var cmd = CreateCommand("UPDATE notebooks SET updated_at_ms = $ts WHERE id = $id;");
+        cmd.Parameters.AddWithValue("$ts", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        cmd.Parameters.AddWithValue("$id", notebookId.ToString("D"));
+        cmd.ExecuteNonQuery();
+    }
+
+    // -------------------------------------------------------------------------
+    // Strokes CRUD
+    // -------------------------------------------------------------------------
+
+    public void UpsertStroke(Guid documentId, Stroke stroke, Guid? pageId = null)
+    {
+        var blob = Stroke.SerializePoints(stroke.Points);
+        lock (_sync)
+        {
+            using var cmd = CreateCommand("""
+                INSERT INTO strokes (
+                    id, document_id, page_id, page_index, tool, color_argb, base_width, tip_sharpness,
+                    origin_x, origin_y, points_blob, z_order, is_deleted, updated_at_ms
+                ) VALUES (
+                    $id, $docId, $pageId, $page, $tool, $color, $width, $sharp,
+                    $ox, $oy, $blob, $z, $del, $ts
+                )
+                ON CONFLICT(id) DO UPDATE SET
+                    page_id = COALESCE(excluded.page_id, strokes.page_id),
+                    page_index = excluded.page_index,
+                    points_blob = excluded.points_blob,
+                    is_deleted = excluded.is_deleted,
+                    z_order = excluded.z_order,
+                    updated_at_ms = excluded.updated_at_ms;
+                """);
+            cmd.Parameters.AddWithValue("$id", stroke.Id.ToString("D"));
+            cmd.Parameters.AddWithValue("$docId", documentId.ToString("D"));
+            cmd.Parameters.AddWithValue("$pageId", (object?)pageId?.ToString("D") ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$page", stroke.PageIndex);
+            cmd.Parameters.AddWithValue("$tool", (int)stroke.Tool);
+            cmd.Parameters.AddWithValue("$color", unchecked((long)stroke.ColorArgb));
+            cmd.Parameters.AddWithValue("$width", stroke.BaseWidth);
+            cmd.Parameters.AddWithValue("$sharp", stroke.TipSharpness);
+            cmd.Parameters.AddWithValue("$ox", stroke.OriginX);
+            cmd.Parameters.AddWithValue("$oy", stroke.OriginY);
+            cmd.Parameters.Add("$blob", SqliteType.Blob).Value = blob;
+            cmd.Parameters.AddWithValue("$z", stroke.ZOrder);
+            cmd.Parameters.AddWithValue("$del", stroke.IsDeleted ? 1 : 0);
+            cmd.Parameters.AddWithValue("$ts", stroke.UpdatedAtUtcMs);
+            cmd.ExecuteNonQuery();
+        }
     }
 
     public void SetStrokeDeleted(Guid strokeId, bool isDeleted)
     {
-        using var cmd = CreateCommand("""
-            UPDATE strokes SET is_deleted = $del, updated_at_ms = $ts WHERE id = $id;
-            """);
-        cmd.Parameters.AddWithValue("$del", isDeleted ? 1 : 0);
-        cmd.Parameters.AddWithValue("$ts", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-        cmd.Parameters.AddWithValue("$id", strokeId.ToString("D"));
-        cmd.ExecuteNonQuery();
+        lock (_sync)
+        {
+            using var cmd = CreateCommand("""
+                UPDATE strokes SET is_deleted = $del, updated_at_ms = $ts WHERE id = $id;
+                """);
+            cmd.Parameters.AddWithValue("$del", isDeleted ? 1 : 0);
+            cmd.Parameters.AddWithValue("$ts", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            cmd.Parameters.AddWithValue("$id", strokeId.ToString("D"));
+            cmd.ExecuteNonQuery();
+        }
     }
 
     public List<Stroke> LoadStrokes(Guid documentId, int? pageIndex = null, bool includeDeleted = false)
     {
-        var sql = """
-            SELECT id, page_index, tool, color_argb, base_width, tip_sharpness,
-                   origin_x, origin_y, points_blob, z_order, is_deleted
-            FROM strokes
-            WHERE document_id = $docId
-            """;
-        if (pageIndex.HasValue) sql += " AND page_index = $page";
-        if (!includeDeleted) sql += " AND is_deleted = 0";
-        sql += " ORDER BY z_order ASC;";
-
-        using var cmd = CreateCommand(sql);
-        cmd.Parameters.AddWithValue("$docId", documentId.ToString("D"));
-        if (pageIndex.HasValue) cmd.Parameters.AddWithValue("$page", pageIndex.Value);
-
-        var list = new List<Stroke>();
-        using var reader = cmd.ExecuteReader();
-        while (reader.Read())
+        lock (_sync)
         {
-            var id = Guid.Parse(reader.GetString(0));
-            int pIdx = reader.GetInt32(1);
-            var tool = (StrokeTool)reader.GetInt32(2);
-            uint color = unchecked((uint)reader.GetInt64(3));
-            float width = (float)reader.GetDouble(4);
-            float sharp = (float)reader.GetDouble(5);
-            double ox = reader.GetDouble(6);
-            double oy = reader.GetDouble(7);
-            byte[] blob = (byte[])reader[8];
-            long z = reader.GetInt64(9);
-            bool deleted = reader.GetInt32(10) != 0;
+            var sql = """
+                SELECT id, page_index, tool, color_argb, base_width, tip_sharpness,
+                       origin_x, origin_y, points_blob, z_order, is_deleted
+                FROM strokes
+                WHERE document_id = $docId
+                """;
+            if (pageIndex.HasValue) sql += " AND page_index = $page";
+            if (!includeDeleted) sql += " AND is_deleted = 0";
+            sql += " ORDER BY z_order ASC;";
 
-            var pts = Stroke.DeserializePoints(blob);
-            list.Add(new Stroke(id, pIdx, tool, color, width, sharp, ox, oy, pts, z, deleted));
+            using var cmd = CreateCommand(sql);
+            cmd.Parameters.AddWithValue("$docId", documentId.ToString("D"));
+            if (pageIndex.HasValue) cmd.Parameters.AddWithValue("$page", pageIndex.Value);
+
+            var list = new List<Stroke>();
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                var id = Guid.Parse(reader.GetString(0));
+                int pIdx = reader.GetInt32(1);
+                var tool = (StrokeTool)reader.GetInt32(2);
+                uint color = unchecked((uint)reader.GetInt64(3));
+                float width = (float)reader.GetDouble(4);
+                float sharp = (float)reader.GetDouble(5);
+                double ox = reader.GetDouble(6);
+                double oy = reader.GetDouble(7);
+                byte[] blob = (byte[])reader[8];
+                long z = reader.GetInt64(9);
+                bool deleted = reader.GetInt32(10) != 0;
+
+                var pts = Stroke.DeserializePoints(blob);
+                list.Add(new Stroke(id, pIdx, tool, color, width, sharp, ox, oy, pts, z, deleted));
+            }
+
+            return list;
         }
-
-        return list;
     }
+
+    // -------------------------------------------------------------------------
+    // FTS5 Search
+    // -------------------------------------------------------------------------
 
     public void IndexSearchText(Guid documentId, int? pageIndex, string title, string body)
     {
-        using var del = CreateCommand("""
-            DELETE FROM search_fts
-            WHERE document_id = $docId AND (page_index IS $page OR (page_index = $page));
-            """);
-        del.Parameters.AddWithValue("$docId", documentId.ToString("D"));
-        del.Parameters.AddWithValue("$page", (object?)pageIndex ?? DBNull.Value);
-        del.ExecuteNonQuery();
+        lock (_sync)
+        {
+            using var del = CreateCommand("""
+                DELETE FROM fts_documents
+                WHERE document_id = $docId AND (page_index IS $page OR (page_index = $page));
+                """);
+            del.Parameters.AddWithValue("$docId", documentId.ToString("D"));
+            del.Parameters.AddWithValue("$page", (object?)pageIndex ?? DBNull.Value);
+            del.ExecuteNonQuery();
 
-        using var ins = CreateCommand("""
-            INSERT INTO search_fts (document_id, page_index, title, body)
-            VALUES ($docId, $page, $title, $body);
-            """);
-        ins.Parameters.AddWithValue("$docId", documentId.ToString("D"));
-        ins.Parameters.AddWithValue("$page", (object?)pageIndex ?? DBNull.Value);
-        ins.Parameters.AddWithValue("$title", title);
-        ins.Parameters.AddWithValue("$body", body);
-        ins.ExecuteNonQuery();
+            using var ins = CreateCommand("""
+                INSERT INTO fts_documents (document_id, page_index, title, body)
+                VALUES ($docId, $page, $title, $body);
+                """);
+            ins.Parameters.AddWithValue("$docId", documentId.ToString("D"));
+            ins.Parameters.AddWithValue("$page", (object?)pageIndex ?? DBNull.Value);
+            ins.Parameters.AddWithValue("$title", title);
+            ins.Parameters.AddWithValue("$body", body);
+            ins.ExecuteNonQuery();
+        }
     }
 
     public List<SearchHit> Search(string ftsQuery, int limit = 50)
     {
-        using var cmd = CreateCommand("""
-            SELECT document_id, title, page_index, snippet(search_fts, 3, '[', ']', '...', 12)
-            FROM search_fts
-            WHERE search_fts MATCH $q
-            ORDER BY rank
-            LIMIT $lim;
-            """);
-        cmd.Parameters.AddWithValue("$q", ftsQuery);
-        cmd.Parameters.AddWithValue("$lim", limit);
+        if (string.IsNullOrWhiteSpace(ftsQuery)) return new List<SearchHit>();
 
-        var hits = new List<SearchHit>();
-        using var reader = cmd.ExecuteReader();
-        while (reader.Read())
+        lock (_sync)
         {
-            var docId = Guid.Parse(reader.GetString(0));
-            var title = reader.GetString(1);
-            int? pageIdx = reader.IsDBNull(2) ? null : Convert.ToInt32(reader.GetValue(2));
-            var snippet = reader.IsDBNull(3) ? string.Empty : reader.GetString(3);
-            hits.Add(new SearchHit(docId, title, pageIdx, snippet));
+            using var cmd = CreateCommand("""
+                SELECT f.document_id, f.title, f.page_index, snippet(fts_documents, 3, '[', ']', '...', 12)
+                FROM fts_documents f
+                INNER JOIN notebooks n ON n.id = f.document_id AND n.deleted_at_ms IS NULL
+                WHERE fts_documents MATCH $q
+                ORDER BY rank
+                LIMIT $lim;
+                """);
+            cmd.Parameters.AddWithValue("$q", ftsQuery);
+            cmd.Parameters.AddWithValue("$lim", limit);
+
+            var hits = new List<SearchHit>();
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                var docId = Guid.Parse(reader.GetString(0));
+                var title = reader.GetString(1);
+                int? pageIdx = reader.IsDBNull(2) ? null : Convert.ToInt32(reader.GetValue(2));
+                var snippet = reader.IsDBNull(3) ? string.Empty : reader.GetString(3);
+                hits.Add(new SearchHit(docId, title, pageIdx, snippet));
+            }
+            return hits;
         }
-        return hits;
     }
 
     public void CheckpointWal()
     {
-        ExecuteNonQuery("PRAGMA wal_checkpoint(TRUNCATE);");
+        lock (_sync)
+        {
+            ExecuteNonQuery("PRAGMA wal_checkpoint(TRUNCATE);");
+        }
     }
 
     private SqliteCommand CreateCommand(string sql)
@@ -444,7 +1408,10 @@ public sealed class SqliteStore : IDisposable
 
     public void Dispose()
     {
-        _activeTx?.Dispose();
-        _conn.Dispose();
+        lock (_sync)
+        {
+            _activeTx?.Dispose();
+            _conn.Dispose();
+        }
     }
 }

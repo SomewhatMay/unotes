@@ -4,7 +4,9 @@ public enum StrokeTool : byte
 {
     FountainPen = 0,
     BallPen = 1,
-    Highlighter = 2
+    Highlighter = 2,
+    BrushPen = 3,
+    Pencil = 4
 }
 
 public enum EraserMode : byte
@@ -24,5 +26,47 @@ public enum PaperTemplate : byte
 {
     Blank = 0,
     Ruled = 1,
-    Grid = 2
+    Grid = 2,
+    Dotted = 3,
+    Cornell = 4
+}
+
+public enum PaperColor : byte
+{
+    White = 0,
+    Cream = 1,
+    Dark = 2
+}
+
+public enum PageSize : byte
+{
+    A4 = 0,
+    Letter = 1
+}
+
+public enum ScrollDirection : byte
+{
+    Vertical = 0,
+    Horizontal = 1
+}
+
+public enum NotebookCoverStyle : byte
+{
+    Solid = 0,
+    Minimal = 1,
+    Striped = 2,
+    Academic = 3
+}
+
+public static class PageSizeDimensions
+{
+    public static (double Width, double Height) GetDipSize(PageSize size, bool isLandscape)
+    {
+        (double w, double h) = size switch
+        {
+            PageSize.Letter => (816.0, 1056.0), // 8.5 x 11 in @ 96 DPI
+            _ => (794.0, 1123.0)                // A4 @ 96 DPI
+        };
+        return isLandscape ? (h, w) : (w, h);
+    }
 }
