@@ -45,6 +45,8 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private bool _started;
     private long _mainResizeGen;
     private long _zoomResizeGen;
+    private XamlRoot? _trackedXamlRoot;
+    private double _lastRasterizationScale = 1.0;
 
     public Guid DocumentId => _document.Id;
     public string DocumentTitle => _document.Title;
@@ -70,6 +72,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _renderThread.OnEraserAutoDeselected = HandleEraserAutoDeselected;
 
         MainCanvasPanel.Loaded += OnMainCanvasLoaded;
+        MainCanvasPanel.Unloaded += OnMainCanvasUnloaded;
         MainCanvasPanel.SizeChanged += OnMainCanvasSizeChanged;
         ZoomCanvasPanel.SizeChanged += OnZoomCanvasSizeChanged;
 
@@ -108,7 +111,16 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
     private async void OnMainCanvasLoaded(object sender, RoutedEventArgs e)
     {
-        if (_started || _disposed) return;
+        if (_disposed) return;
+        if (MainCanvasPanel.XamlRoot != null && _trackedXamlRoot != MainCanvasPanel.XamlRoot)
+        {
+            if (_trackedXamlRoot != null) _trackedXamlRoot.Changed -= OnXamlRootChanged;
+            _trackedXamlRoot = MainCanvasPanel.XamlRoot;
+            _trackedXamlRoot.Changed += OnXamlRootChanged;
+            _lastRasterizationScale = _trackedXamlRoot.RasterizationScale;
+        }
+
+        if (_started) return;
         _started = true;
 
         _renderThread.Start();
@@ -117,7 +129,8 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
         float w = (float)Math.Max(64, MainCanvasPanel.ActualWidth);
         float h = (float)Math.Max(64, MainCanvasPanel.ActualHeight);
-        float dpi = (float)(96.0 * (MainCanvasPanel.XamlRoot?.RasterizationScale ?? 1.0));
+        _lastRasterizationScale = MainCanvasPanel.XamlRoot?.RasterizationScale ?? 1.0;
+        float dpi = (float)(96.0 * _lastRasterizationScale);
         _renderThread.Commands.TryWrite(new ResizeCmd(w, h, dpi, Interlocked.Increment(ref _mainResizeGen), IsZoomWindow: false));
 
         // Push initial document state into RenderThread
@@ -369,6 +382,44 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _activePageIndex = Math.Clamp(_activePageIndex, 0, _document.Pages.Count - 1);
         _renderThread.Commands.TryWrite(new SetPagesCmd(_document.Pages.ToList(), _document.ScrollDirection));
         RebuildSidebar();
+    }
+
+    private void OnMainCanvasUnloaded(object sender, RoutedEventArgs e)
+    {
+        if (_trackedXamlRoot != null)
+        {
+            _trackedXamlRoot.Changed -= OnXamlRootChanged;
+            _trackedXamlRoot = null;
+        }
+    }
+
+    private void OnXamlRootChanged(XamlRoot sender, XamlRootChangedEventArgs args)
+    {
+        if (_disposed) return;
+        double scale = sender.RasterizationScale;
+        if (Math.Abs(scale - _lastRasterizationScale) < 1e-4) return;
+        _lastRasterizationScale = scale;
+        float dpi = (float)(96.0 * scale);
+
+        if (MainCanvasPanel.ActualWidth > 0 && MainCanvasPanel.ActualHeight > 0)
+        {
+            _renderThread.Commands.TryWrite(new ResizeCmd(
+                (float)MainCanvasPanel.ActualWidth,
+                (float)MainCanvasPanel.ActualHeight,
+                dpi,
+                Interlocked.Increment(ref _mainResizeGen),
+                IsZoomWindow: false));
+        }
+
+        if (ZoomCanvasPanel.ActualWidth > 0 && ZoomCanvasPanel.ActualHeight > 0)
+        {
+            _renderThread.Commands.TryWrite(new ResizeCmd(
+                (float)ZoomCanvasPanel.ActualWidth,
+                (float)ZoomCanvasPanel.ActualHeight,
+                dpi,
+                Interlocked.Increment(ref _zoomResizeGen),
+                IsZoomWindow: true));
+        }
     }
 
     private void OnMainCanvasSizeChanged(object sender, SizeChangedEventArgs e)
@@ -981,6 +1032,11 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         if (_disposed) return;
         _disposed = true;
         _hudTimer.Stop();
+        if (_trackedXamlRoot != null)
+        {
+            _trackedXamlRoot.Changed -= OnXamlRootChanged;
+            _trackedXamlRoot = null;
+        }
         _inputAdapter?.Dispose();
         try
         {

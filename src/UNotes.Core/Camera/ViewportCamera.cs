@@ -62,12 +62,13 @@ public sealed class ViewportCamera
     }
 
     /// <summary>
-    /// Discrete zoom LOD bucket (1x, 2x, 4x) to prevent tile thrashing during continuous pinch-zoom.
+    /// Discrete zoom LOD bucket (1x, 2x, 4x) to prevent tile thrashing during continuous pinch-zoom,
+    /// preferring crisp downsampling over upscaling.
     /// </summary>
     public int GetDiscreteLodBucket()
     {
-        if (Zoom >= 3.0) return 4;
-        if (Zoom >= 1.5) return 2;
+        if (Zoom > 2.25) return 4;
+        if (Zoom > 1.15) return 2;
         return 1;
     }
 

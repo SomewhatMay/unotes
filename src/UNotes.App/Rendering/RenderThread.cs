@@ -306,6 +306,7 @@ public sealed class RenderThread : IDisposable
                 {
                     _paperTemplate = PaperTemplate.Grid;
                 }
+                _renderer.ClearHotRing();
                 _renderer.InvalidateAllTiles();
                 break;
 
@@ -323,6 +324,7 @@ public sealed class RenderThread : IDisposable
                     if (s.ZOrder >= _nextZOrder) _nextZOrder = s.ZOrder + 1;
                 }
                 _spatialIndex.BulkLoad(_strokes.Where(s => !s.IsDeleted));
+                _renderer.ClearHotRing();
                 _renderer.InvalidateAllTiles();
                 break;
 
@@ -335,7 +337,10 @@ public sealed class RenderThread : IDisposable
                         {
                             existing.IsDeleted = true;
                             _spatialIndex.Remove(id);
-                            _renderer.InvalidateWorldRect(0, existing.Bounds);
+                            if (!_renderer.RemoveFromHotRing(id))
+                            {
+                                _renderer.InvalidateWorldRect(0, existing.Bounds);
+                            }
                         }
                     }
                 }
@@ -350,7 +355,14 @@ public sealed class RenderThread : IDisposable
                             _strokesById[s.Id] = s;
                         }
                         _spatialIndex.Insert(s);
-                        _renderer.InvalidateWorldRect(0, s.Bounds);
+                        if (s.Tool != StrokeTool.Highlighter)
+                        {
+                            _renderer.PromoteToHotRing(s);
+                        }
+                        else
+                        {
+                            _renderer.InvalidateWorldRect(0, s.Bounds);
+                        }
                     }
                 }
                 break;
@@ -387,6 +399,7 @@ public sealed class RenderThread : IDisposable
                 }
                 _wetPoints.Clear();
                 _wetStrokePreview = null;
+                _renderer.ClearHotRing();
                 _renderer.InvalidateAllTiles();
                 break;
 
@@ -482,7 +495,14 @@ public sealed class RenderThread : IDisposable
                     _strokes.Add(committed);
                     _strokesById[committed.Id] = committed;
                     _spatialIndex.Insert(committed);
-                    _renderer.InvalidateWorldRect(0, committed.Bounds);
+                    if (committed.Tool != StrokeTool.Highlighter)
+                    {
+                        _renderer.PromoteToHotRing(committed);
+                    }
+                    else
+                    {
+                        _renderer.InvalidateWorldRect(0, committed.Bounds);
+                    }
                     OnStrokeCommitted?.Invoke(committed);
 
                     // GoodNotes Zoom Window Auto-Advance: lifting pen past 70% right edge advances zoom camera
@@ -577,18 +597,39 @@ public sealed class RenderThread : IDisposable
         _lastEraseMs = (t1 - t0) * (1000.0 / Stopwatch.Frequency);
         if (res.AnyChanged)
         {
+            RectD bakedDirtyRect = RectD.Empty;
+            bool anyRemovedWasHot = false;
             foreach (var rem in res.RemovedStrokes)
             {
                 _eraseGestureRemoved.Add(rem);
+                if (_renderer.RemoveFromHotRing(rem.Id))
+                {
+                    anyRemovedWasHot = true;
+                }
+                else
+                {
+                    bakedDirtyRect = bakedDirtyRect.Union(rem.Bounds);
+                }
             }
             foreach (var frag in res.AddedFragments)
             {
                 _strokes.Add(frag);
                 _strokesById[frag.Id] = frag;
                 _eraseGestureAdded.Add(frag);
+                if (anyRemovedWasHot && frag.Tool != StrokeTool.Highlighter)
+                {
+                    _renderer.PromoteToHotRing(frag);
+                }
+                else
+                {
+                    bakedDirtyRect = bakedDirtyRect.Union(frag.Bounds);
+                }
             }
             _lastDirtyTiles = res.DirtyTiles.Count;
-            _renderer.InvalidateWorldRect(0, res.DirtyWorldRect);
+            if (!bakedDirtyRect.IsEmpty)
+            {
+                _renderer.InvalidateWorldRect(0, bakedDirtyRect);
+            }
         }
     }
 
