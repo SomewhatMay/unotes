@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using UNotes.Core.Geometry;
 using UNotes.Core.Model;
@@ -212,6 +214,222 @@ public sealed class ReorderPageOperation : IUndoableOperation
     }
 }
 
+public sealed class AddCanvasObjectOperation : IUndoableOperation
+{
+    public CanvasObject CanvasObject { get; }
+    private readonly Action<CanvasObject>? _onAdded;
+    private readonly Action<Guid>? _onDeleted;
+
+    public AddCanvasObjectOperation(
+        CanvasObject canvasObject,
+        Action<CanvasObject>? onAdded = null,
+        Action<Guid>? onDeleted = null)
+    {
+        CanvasObject = canvasObject.Clone(isDeleted: false);
+        _onAdded = onAdded;
+        _onDeleted = onDeleted;
+    }
+
+    public void Apply(SqliteStore store, Guid documentId, Action<Stroke>? onStrokeAdded = null, Action<Guid>? onStrokeDeleted = null)
+    {
+        CanvasObject.IsDeleted = false;
+        store.UpsertCanvasObject(documentId, CanvasObject);
+        _onAdded?.Invoke(CanvasObject.Clone(isDeleted: false));
+    }
+
+    public void Revert(SqliteStore store, Guid documentId, Action<Stroke>? onStrokeAdded = null, Action<Guid>? onStrokeDeleted = null)
+    {
+        CanvasObject.IsDeleted = true;
+        store.SetCanvasObjectDeleted(CanvasObject.Id, true);
+        _onDeleted?.Invoke(CanvasObject.Id);
+    }
+}
+
+public sealed class UpdateCanvasObjectOperation : IUndoableOperation
+{
+    public CanvasObject Before { get; }
+    public CanvasObject After { get; }
+    private readonly Action<CanvasObject>? _onUpdated;
+
+    public UpdateCanvasObjectOperation(
+        CanvasObject before,
+        CanvasObject after,
+        Action<CanvasObject>? onUpdated = null)
+    {
+        Before = before.Clone();
+        After = after.Clone();
+        _onUpdated = onUpdated;
+    }
+
+    public void Apply(SqliteStore store, Guid documentId, Action<Stroke>? onStrokeAdded = null, Action<Guid>? onStrokeDeleted = null)
+    {
+        store.UpsertCanvasObject(documentId, After);
+        _onUpdated?.Invoke(After.Clone());
+    }
+
+    public void Revert(SqliteStore store, Guid documentId, Action<Stroke>? onStrokeAdded = null, Action<Guid>? onStrokeDeleted = null)
+    {
+        store.UpsertCanvasObject(documentId, Before);
+        _onUpdated?.Invoke(Before.Clone());
+    }
+}
+
+public sealed class DeleteCanvasObjectOperation : IUndoableOperation
+{
+    public CanvasObject CanvasObject { get; }
+    private readonly Action<CanvasObject>? _onAdded;
+    private readonly Action<Guid>? _onDeleted;
+
+    public DeleteCanvasObjectOperation(
+        CanvasObject canvasObject,
+        Action<CanvasObject>? onAdded = null,
+        Action<Guid>? onDeleted = null)
+    {
+        CanvasObject = canvasObject.Clone();
+        _onAdded = onAdded;
+        _onDeleted = onDeleted;
+    }
+
+    public void Apply(SqliteStore store, Guid documentId, Action<Stroke>? onStrokeAdded = null, Action<Guid>? onStrokeDeleted = null)
+    {
+        CanvasObject.IsDeleted = true;
+        store.SetCanvasObjectDeleted(CanvasObject.Id, true);
+        _onDeleted?.Invoke(CanvasObject.Id);
+    }
+
+    public void Revert(SqliteStore store, Guid documentId, Action<Stroke>? onStrokeAdded = null, Action<Guid>? onStrokeDeleted = null)
+    {
+        CanvasObject.IsDeleted = false;
+        store.UpsertCanvasObject(documentId, CanvasObject);
+        _onAdded?.Invoke(CanvasObject.Clone(isDeleted: false));
+    }
+}
+
+public sealed class TransformSelectionOperation : IUndoableOperation
+{
+    public IReadOnlyList<Stroke> BeforeStrokes { get; }
+    public IReadOnlyList<Stroke> AfterStrokes { get; }
+    public IReadOnlyList<CanvasObject> BeforeObjects { get; }
+    public IReadOnlyList<CanvasObject> AfterObjects { get; }
+    private readonly Action<IReadOnlyList<CanvasObject>>? _onObjectsUpdated;
+
+    public TransformSelectionOperation(
+        IReadOnlyList<Stroke> beforeStrokes,
+        IReadOnlyList<Stroke> afterStrokes,
+        IReadOnlyList<CanvasObject> beforeObjects,
+        IReadOnlyList<CanvasObject> afterObjects,
+        Action<IReadOnlyList<CanvasObject>>? onObjectsUpdated = null)
+    {
+        BeforeStrokes = beforeStrokes.Select(s => s.Clone(isDeleted: false)).ToArray();
+        AfterStrokes = afterStrokes.Select(s => s.Clone(isDeleted: false)).ToArray();
+        BeforeObjects = beforeObjects.Select(o => o.Clone(isDeleted: false)).ToArray();
+        AfterObjects = afterObjects.Select(o => o.Clone(isDeleted: false)).ToArray();
+        _onObjectsUpdated = onObjectsUpdated;
+    }
+
+    public void Apply(SqliteStore store, Guid documentId, Action<Stroke>? onStrokeAdded = null, Action<Guid>? onStrokeDeleted = null)
+    {
+        store.ExecuteInTransaction(() =>
+        {
+            foreach (var s in AfterStrokes)
+            {
+                store.UpsertStroke(documentId, s);
+                onStrokeAdded?.Invoke(s.Clone(isDeleted: false));
+            }
+            foreach (var o in AfterObjects)
+            {
+                store.UpsertCanvasObject(documentId, o);
+            }
+        });
+        if (AfterObjects.Count > 0) _onObjectsUpdated?.Invoke(AfterObjects.Select(o => o.Clone()).ToArray());
+    }
+
+    public void Revert(SqliteStore store, Guid documentId, Action<Stroke>? onStrokeAdded = null, Action<Guid>? onStrokeDeleted = null)
+    {
+        store.ExecuteInTransaction(() =>
+        {
+            foreach (var s in BeforeStrokes)
+            {
+                store.UpsertStroke(documentId, s);
+                onStrokeAdded?.Invoke(s.Clone(isDeleted: false));
+            }
+            foreach (var o in BeforeObjects)
+            {
+                store.UpsertCanvasObject(documentId, o);
+            }
+        });
+        if (BeforeObjects.Count > 0) _onObjectsUpdated?.Invoke(BeforeObjects.Select(o => o.Clone()).ToArray());
+    }
+}
+
+public sealed class SelectionBatchOperation : IUndoableOperation
+{
+    public IReadOnlyList<Stroke> Strokes { get; }
+    public IReadOnlyList<CanvasObject> Objects { get; }
+    public bool IsDelete { get; }
+    private readonly Action<IReadOnlyList<CanvasObject>, IReadOnlyList<Guid>>? _onObjectsMutated;
+
+    public SelectionBatchOperation(
+        IReadOnlyList<Stroke> strokes,
+        IReadOnlyList<CanvasObject> objects,
+        bool isDelete,
+        Action<IReadOnlyList<CanvasObject>, IReadOnlyList<Guid>>? onObjectsMutated = null)
+    {
+        Strokes = strokes.Select(s => s.Clone()).ToArray();
+        Objects = objects.Select(o => o.Clone()).ToArray();
+        IsDelete = isDelete;
+        _onObjectsMutated = onObjectsMutated;
+    }
+
+    public void Apply(SqliteStore store, Guid documentId, Action<Stroke>? onStrokeAdded = null, Action<Guid>? onStrokeDeleted = null)
+    {
+        if (IsDelete) DeleteAll(store, onStrokeDeleted);
+        else RestoreAll(store, documentId, onStrokeAdded);
+    }
+
+    public void Revert(SqliteStore store, Guid documentId, Action<Stroke>? onStrokeAdded = null, Action<Guid>? onStrokeDeleted = null)
+    {
+        if (IsDelete) RestoreAll(store, documentId, onStrokeAdded);
+        else DeleteAll(store, onStrokeDeleted);
+    }
+
+    private void DeleteAll(SqliteStore store, Action<Guid>? onStrokeDeleted)
+    {
+        store.ExecuteInTransaction(() =>
+        {
+            foreach (var s in Strokes)
+            {
+                store.SetStrokeDeleted(s.Id, true);
+                onStrokeDeleted?.Invoke(s.Id);
+            }
+            foreach (var o in Objects)
+            {
+                store.SetCanvasObjectDeleted(o.Id, true);
+            }
+        });
+        if (Objects.Count > 0) _onObjectsMutated?.Invoke(Array.Empty<CanvasObject>(), Objects.Select(o => o.Id).ToArray());
+    }
+
+    private void RestoreAll(SqliteStore store, Guid documentId, Action<Stroke>? onStrokeAdded)
+    {
+        store.ExecuteInTransaction(() =>
+        {
+            foreach (var s in Strokes)
+            {
+                var copy = s.Clone(isDeleted: false);
+                store.UpsertStroke(documentId, copy);
+                onStrokeAdded?.Invoke(copy);
+            }
+            foreach (var o in Objects)
+            {
+                var copy = o.Clone(isDeleted: false);
+                store.UpsertCanvasObject(documentId, copy);
+            }
+        });
+        if (Objects.Count > 0) _onObjectsMutated?.Invoke(Objects.Select(o => o.Clone(isDeleted: false)).ToArray(), Array.Empty<Guid>());
+    }
+}
+
 public sealed class UndoRedoManager
 {
     private readonly Stack<IUndoableOperation> _undo = new();
@@ -359,6 +577,7 @@ public sealed class SqliteStore : IDisposable
                 page_index INTEGER NOT NULL,
                 tool INTEGER NOT NULL,
                 color_argb INTEGER NOT NULL,
+                fill_color_argb INTEGER NOT NULL DEFAULT 0,
                 base_width REAL NOT NULL,
                 tip_sharpness REAL NOT NULL,
                 origin_x REAL NOT NULL,
@@ -369,6 +588,26 @@ public sealed class SqliteStore : IDisposable
                 updated_at_ms INTEGER NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS canvas_objects (
+                id TEXT PRIMARY KEY,
+                document_id TEXT NOT NULL,
+                page_id TEXT NULL,
+                page_index INTEGER NOT NULL,
+                kind INTEGER NOT NULL,
+                world_x REAL NOT NULL,
+                world_y REAL NOT NULL,
+                world_w REAL NOT NULL,
+                world_h REAL NOT NULL,
+                rotation_degrees REAL NOT NULL DEFAULT 0.0,
+                z_order INTEGER NOT NULL DEFAULT 0,
+                payload_json TEXT NOT NULL,
+                is_deleted INTEGER NOT NULL DEFAULT 0,
+                updated_at_ms INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_canvas_objects_doc_page
+                ON canvas_objects(document_id, page_index, is_deleted);
+
             CREATE VIRTUAL TABLE IF NOT EXISTS fts_documents USING fts5(
                 document_id UNINDEXED,
                 page_index UNINDEXED,
@@ -378,10 +617,14 @@ public sealed class SqliteStore : IDisposable
             );
             """);
 
-        // Automatic migration from Phase 1 schema if strokes lacks page_id or legacy tables exist
+        // Automatic migration from Phase 1 / 2A schema if strokes lacks page_id or fill_color_argb
         if (!ColumnExists("strokes", "page_id"))
         {
             ExecuteNonQuery("ALTER TABLE strokes ADD COLUMN page_id TEXT NULL;");
+        }
+        if (!ColumnExists("strokes", "fill_color_argb"))
+        {
+            ExecuteNonQuery("ALTER TABLE strokes ADD COLUMN fill_color_argb INTEGER NOT NULL DEFAULT 0;");
         }
 
         ExecuteNonQuery("""
@@ -962,6 +1205,13 @@ public sealed class SqliteStore : IDisposable
                 """);
             strokeDel.ExecuteNonQuery();
 
+            using var objDel = CreateCommand("""
+                DELETE FROM canvas_objects
+                WHERE document_id IN (SELECT id FROM notebooks WHERE deleted_at_ms IS NOT NULL)
+                   OR page_id IN (SELECT id FROM pages WHERE deleted_at_ms IS NOT NULL);
+                """);
+            objDel.ExecuteNonQuery();
+
             using var pageDel = CreateCommand("DELETE FROM pages WHERE deleted_at_ms IS NOT NULL;");
             pageDel.ExecuteNonQuery();
 
@@ -1276,7 +1526,8 @@ public sealed class SqliteStore : IDisposable
                     s.OriginY + dy,
                     (StrokePoint[])s.Points.Clone(),
                     s.ZOrder,
-                    isDeleted: false);
+                    isDeleted: false,
+                    fillColorArgb: s.FillColorArgb);
                 UpsertStroke(notebookId, clonedStroke, copy.PageId);
             }
 
@@ -1456,13 +1707,25 @@ public sealed class SqliteStore : IDisposable
             upd.Parameters.AddWithValue("$nb", nbStr);
             upd.Parameters.AddWithValue("$pid", pageId.ToString("D"));
             upd.ExecuteNonQuery();
+
+            using var objUpd = CreateCommand("""
+                UPDATE canvas_objects
+                SET world_x = world_x + $dx,
+                    world_y = world_y + $dy
+                WHERE document_id = $nb AND page_id = $pid;
+                """);
+            objUpd.Parameters.AddWithValue("$dx", dx);
+            objUpd.Parameters.AddWithValue("$dy", dy);
+            objUpd.Parameters.AddWithValue("$nb", nbStr);
+            objUpd.Parameters.AddWithValue("$pid", pageId.ToString("D"));
+            objUpd.ExecuteNonQuery();
         }
     }
 
     private List<Stroke> LoadStrokesByPageIdInternal(Guid documentId, Guid pageId, bool includeDeleted)
     {
         var sql = """
-            SELECT id, page_index, tool, color_argb, base_width, tip_sharpness,
+            SELECT id, page_index, tool, color_argb, fill_color_argb, base_width, tip_sharpness,
                    origin_x, origin_y, points_blob, z_order, is_deleted
             FROM strokes
             WHERE document_id = $docId AND page_id = $pid
@@ -1556,15 +1819,20 @@ public sealed class SqliteStore : IDisposable
         {
             using var cmd = CreateCommand("""
                 INSERT INTO strokes (
-                    id, document_id, page_id, page_index, tool, color_argb, base_width, tip_sharpness,
+                    id, document_id, page_id, page_index, tool, color_argb, fill_color_argb, base_width, tip_sharpness,
                     origin_x, origin_y, points_blob, z_order, is_deleted, updated_at_ms
                 ) VALUES (
-                    $id, $docId, $pageId, $page, $tool, $color, $width, $sharp,
+                    $id, $docId, $pageId, $page, $tool, $color, $fillColor, $width, $sharp,
                     $ox, $oy, $blob, $z, $del, $ts
                 )
                 ON CONFLICT(id) DO UPDATE SET
                     page_id = COALESCE(excluded.page_id, strokes.page_id),
                     page_index = excluded.page_index,
+                    color_argb = excluded.color_argb,
+                    fill_color_argb = excluded.fill_color_argb,
+                    base_width = excluded.base_width,
+                    origin_x = excluded.origin_x,
+                    origin_y = excluded.origin_y,
                     points_blob = excluded.points_blob,
                     is_deleted = excluded.is_deleted,
                     z_order = excluded.z_order,
@@ -1576,6 +1844,7 @@ public sealed class SqliteStore : IDisposable
             cmd.Parameters.AddWithValue("$page", stroke.PageIndex);
             cmd.Parameters.AddWithValue("$tool", (int)stroke.Tool);
             cmd.Parameters.AddWithValue("$color", unchecked((long)stroke.ColorArgb));
+            cmd.Parameters.AddWithValue("$fillColor", unchecked((long)stroke.FillColorArgb));
             cmd.Parameters.AddWithValue("$width", stroke.BaseWidth);
             cmd.Parameters.AddWithValue("$sharp", stroke.TipSharpness);
             cmd.Parameters.AddWithValue("$ox", stroke.OriginX);
@@ -1607,7 +1876,7 @@ public sealed class SqliteStore : IDisposable
         lock (_sync)
         {
             var sql = """
-                SELECT s.id, s.page_index, s.tool, s.color_argb, s.base_width, s.tip_sharpness,
+                SELECT s.id, s.page_index, s.tool, s.color_argb, s.fill_color_argb, s.base_width, s.tip_sharpness,
                        s.origin_x, s.origin_y, s.points_blob, s.z_order, s.is_deleted
                 FROM strokes s
                 LEFT JOIN pages p ON s.page_id = p.id
@@ -1638,16 +1907,199 @@ public sealed class SqliteStore : IDisposable
         int pIdx = reader.GetInt32(1);
         var tool = (StrokeTool)reader.GetInt32(2);
         uint color = unchecked((uint)reader.GetInt64(3));
-        float width = (float)reader.GetDouble(4);
-        float sharp = (float)reader.GetDouble(5);
-        double ox = reader.GetDouble(6);
-        double oy = reader.GetDouble(7);
-        byte[] blob = (byte[])reader[8];
-        long z = reader.GetInt64(9);
-        bool deleted = reader.GetInt32(10) != 0;
+        uint fillColor = unchecked((uint)reader.GetInt64(4));
+        float width = (float)reader.GetDouble(5);
+        float sharp = (float)reader.GetDouble(6);
+        double ox = reader.GetDouble(7);
+        double oy = reader.GetDouble(8);
+        byte[] blob = (byte[])reader[9];
+        long z = reader.GetInt64(10);
+        bool deleted = reader.GetInt32(11) != 0;
 
         var pts = Stroke.DeserializePoints(blob);
-        return new Stroke(id, pIdx, tool, color, width, sharp, ox, oy, pts, z, deleted);
+        return new Stroke(id, pIdx, tool, color, width, sharp, ox, oy, pts, z, deleted, fillColor);
+    }
+
+    // -------------------------------------------------------------------------
+    // CanvasObjects CRUD (Images, TextBoxes, Tape, PdfHighlights) + Asset Store
+    // -------------------------------------------------------------------------
+
+    private sealed class CanvasObjectPayloadDto
+    {
+        public string? AssetPath { get; set; }
+        public float CropLeft { get; set; }
+        public float CropTop { get; set; }
+        public float CropRight { get; set; } = 1.0f;
+        public float CropBottom { get; set; } = 1.0f;
+        public string? Text { get; set; }
+        public string? FontFamily { get; set; }
+        public float FontSize { get; set; } = 16.0f;
+        public uint TextColorArgb { get; set; } = 0xFF0F172A;
+        public uint BackgroundColorArgb { get; set; } = 0xF2FFFFFF;
+        public uint BorderColorArgb { get; set; } = 0xFFCBD5E1;
+        public uint FillColorArgb { get; set; } = 0xFF2563EB;
+        public bool IsRevealed { get; set; }
+        public List<double[]>? HighlightRects { get; set; }
+    }
+
+    public static string StoreImageAsset(string sourceFilePath, string assetsDirectory)
+    {
+        Directory.CreateDirectory(assetsDirectory);
+        byte[] bytes = File.ReadAllBytes(sourceFilePath);
+        string hash = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        string ext = Path.GetExtension(sourceFilePath);
+        if (string.IsNullOrWhiteSpace(ext)) ext = ".png";
+        string destPath = Path.Combine(assetsDirectory, hash + ext.ToLowerInvariant());
+        if (!File.Exists(destPath))
+        {
+            File.WriteAllBytes(destPath, bytes);
+        }
+        return destPath;
+    }
+
+    public void UpsertCanvasObject(Guid documentId, CanvasObject obj)
+    {
+        var dto = new CanvasObjectPayloadDto
+        {
+            AssetPath = obj.AssetPath,
+            CropLeft = obj.CropLeft,
+            CropTop = obj.CropTop,
+            CropRight = obj.CropRight,
+            CropBottom = obj.CropBottom,
+            Text = obj.Text,
+            FontFamily = obj.FontFamily,
+            FontSize = obj.FontSize,
+            TextColorArgb = obj.TextColorArgb,
+            BackgroundColorArgb = obj.BackgroundColorArgb,
+            BorderColorArgb = obj.BorderColorArgb,
+            FillColorArgb = obj.FillColorArgb,
+            IsRevealed = obj.IsRevealed,
+            HighlightRects = obj.HighlightRects.Count > 0
+                ? obj.HighlightRects.Select(r => new[] { r.MinX, r.MinY, r.MaxX, r.MaxY }).ToList()
+                : null
+        };
+        string json = JsonSerializer.Serialize(dto);
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        obj.UpdatedAtUtcMs = now;
+
+        lock (_sync)
+        {
+            using var cmd = CreateCommand("""
+                INSERT INTO canvas_objects (
+                    id, document_id, page_id, page_index, kind,
+                    world_x, world_y, world_w, world_h, rotation_degrees,
+                    z_order, payload_json, is_deleted, updated_at_ms
+                ) VALUES (
+                    $id, $docId, $pageId, $page, $kind,
+                    $wx, $wy, $ww, $wh, $rot,
+                    $z, $json, $del, $ts
+                )
+                ON CONFLICT(id) DO UPDATE SET
+                    page_id = COALESCE(excluded.page_id, canvas_objects.page_id),
+                    page_index = excluded.page_index,
+                    world_x = excluded.world_x,
+                    world_y = excluded.world_y,
+                    world_w = excluded.world_w,
+                    world_h = excluded.world_h,
+                    rotation_degrees = excluded.rotation_degrees,
+                    z_order = excluded.z_order,
+                    payload_json = excluded.payload_json,
+                    is_deleted = excluded.is_deleted,
+                    updated_at_ms = excluded.updated_at_ms;
+                """);
+            cmd.Parameters.AddWithValue("$id", obj.Id.ToString("D"));
+            cmd.Parameters.AddWithValue("$docId", documentId.ToString("D"));
+            cmd.Parameters.AddWithValue("$pageId", (object?)obj.PageId?.ToString("D") ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$page", obj.PageIndex);
+            cmd.Parameters.AddWithValue("$kind", (int)obj.Kind);
+            cmd.Parameters.AddWithValue("$wx", obj.WorldRect.MinX);
+            cmd.Parameters.AddWithValue("$wy", obj.WorldRect.MinY);
+            cmd.Parameters.AddWithValue("$ww", obj.WorldRect.Width);
+            cmd.Parameters.AddWithValue("$wh", obj.WorldRect.Height);
+            cmd.Parameters.AddWithValue("$rot", obj.RotationDegrees);
+            cmd.Parameters.AddWithValue("$z", obj.ZOrder);
+            cmd.Parameters.AddWithValue("$json", json);
+            cmd.Parameters.AddWithValue("$del", obj.IsDeleted ? 1 : 0);
+            cmd.Parameters.AddWithValue("$ts", now);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public void SetCanvasObjectDeleted(Guid objectId, bool isDeleted)
+    {
+        lock (_sync)
+        {
+            using var cmd = CreateCommand("UPDATE canvas_objects SET is_deleted = $del, updated_at_ms = $ts WHERE id = $id;");
+            cmd.Parameters.AddWithValue("$del", isDeleted ? 1 : 0);
+            cmd.Parameters.AddWithValue("$ts", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            cmd.Parameters.AddWithValue("$id", objectId.ToString("D"));
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public List<CanvasObject> LoadCanvasObjects(Guid documentId, int? pageIndex = null, bool includeDeleted = false)
+    {
+        lock (_sync)
+        {
+            var sql = """
+                SELECT c.id, c.page_id, c.page_index, c.kind,
+                       c.world_x, c.world_y, c.world_w, c.world_h,
+                       c.rotation_degrees, c.z_order, c.payload_json, c.is_deleted, c.updated_at_ms
+                FROM canvas_objects c
+                LEFT JOIN pages p ON c.page_id = p.id
+                WHERE c.document_id = $docId
+                """;
+            if (pageIndex.HasValue) sql += " AND c.page_index = $page";
+            if (!includeDeleted) sql += " AND c.is_deleted = 0 AND (c.page_id IS NULL OR p.deleted_at_ms IS NULL)";
+            sql += " ORDER BY c.z_order ASC, c.updated_at_ms ASC;";
+
+            using var cmd = CreateCommand(sql);
+            cmd.Parameters.AddWithValue("$docId", documentId.ToString("D"));
+            if (pageIndex.HasValue) cmd.Parameters.AddWithValue("$page", pageIndex.Value);
+
+            var list = new List<CanvasObject>();
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                string json = r.GetString(10);
+                var dto = JsonSerializer.Deserialize<CanvasObjectPayloadDto>(json) ?? new CanvasObjectPayloadDto();
+                double wx = r.GetDouble(4);
+                double wy = r.GetDouble(5);
+                double ww = r.GetDouble(6);
+                double wh = r.GetDouble(7);
+
+                var obj = new CanvasObject
+                {
+                    Id = Guid.Parse(r.GetString(0)),
+                    PageId = r.IsDBNull(1) ? null : Guid.Parse(r.GetString(1)),
+                    PageIndex = r.GetInt32(2),
+                    Kind = (CanvasObjectKind)r.GetInt32(3),
+                    WorldRect = new RectD(wx, wy, ww, wh),
+                    RotationDegrees = r.GetDouble(8),
+                    ZOrder = r.GetInt64(9),
+                    IsDeleted = r.GetInt32(11) != 0,
+                    UpdatedAtUtcMs = r.GetInt64(12),
+                    AssetPath = dto.AssetPath,
+                    CropLeft = dto.CropLeft,
+                    CropTop = dto.CropTop,
+                    CropRight = dto.CropRight,
+                    CropBottom = dto.CropBottom,
+                    Text = dto.Text ?? string.Empty,
+                    FontFamily = string.IsNullOrWhiteSpace(dto.FontFamily) ? "Segoe UI" : dto.FontFamily,
+                    FontSize = dto.FontSize > 0 ? dto.FontSize : 16.0f,
+                    TextColorArgb = dto.TextColorArgb,
+                    BackgroundColorArgb = dto.BackgroundColorArgb,
+                    BorderColorArgb = dto.BorderColorArgb,
+                    FillColorArgb = dto.FillColorArgb,
+                    IsRevealed = dto.IsRevealed,
+                    HighlightRects = dto.HighlightRects != null
+                        ? dto.HighlightRects.Where(a => a.Length == 4).Select(a => RectD.FromMinMax(a[0], a[1], a[2], a[3])).ToList()
+                        : new List<RectD>()
+                };
+                list.Add(obj);
+            }
+            return list;
+        }
     }
 
     // -------------------------------------------------------------------------

@@ -6,6 +6,7 @@ public sealed class Stroke
     public int PageIndex { get; init; }
     public StrokeTool Tool { get; init; } = StrokeTool.FountainPen;
     public uint ColorArgb { get; init; } = 0xFF1A1A2E;
+    public uint FillColorArgb { get; init; }
     public float BaseWidth { get; init; } = 2.5f;
     public float TipSharpness { get; init; } = 0.55f;
 
@@ -33,12 +34,14 @@ public sealed class Stroke
         double originY,
         StrokePoint[] points,
         long zOrder = 0,
-        bool isDeleted = false)
+        bool isDeleted = false,
+        uint fillColorArgb = 0)
     {
         Id = id;
         PageIndex = pageIndex;
         Tool = tool;
         ColorArgb = colorArgb;
+        FillColorArgb = fillColorArgb;
         BaseWidth = baseWidth;
         TipSharpness = tipSharpness;
         OriginX = originX;
@@ -57,11 +60,12 @@ public sealed class Stroke
         float tipSharpness,
         ReadOnlySpan<(double X, double Y, float Pressure, float TiltX, float TiltY, long TimestampUs)> worldPoints,
         long zOrder = 0,
-        Guid? id = null)
+        Guid? id = null,
+        uint fillColorArgb = 0)
     {
         if (worldPoints.Length == 0)
         {
-            return new Stroke(id ?? Guid.NewGuid(), pageIndex, tool, colorArgb, baseWidth, tipSharpness, 0, 0, Array.Empty<StrokePoint>(), zOrder);
+            return new Stroke(id ?? Guid.NewGuid(), pageIndex, tool, colorArgb, baseWidth, tipSharpness, 0, 0, Array.Empty<StrokePoint>(), zOrder, false, fillColorArgb);
         }
 
         double ox = worldPoints[0].X;
@@ -79,7 +83,7 @@ public sealed class Stroke
                 wp.TimestampUs);
         }
 
-        return new Stroke(id ?? Guid.NewGuid(), pageIndex, tool, colorArgb, baseWidth, tipSharpness, ox, oy, pts, zOrder);
+        return new Stroke(id ?? Guid.NewGuid(), pageIndex, tool, colorArgb, baseWidth, tipSharpness, ox, oy, pts, zOrder, false, fillColorArgb);
     }
 
     public (double X, double Y) GetWorldXY(int index)
@@ -88,18 +92,19 @@ public sealed class Stroke
         return (OriginX + p.X, OriginY + p.Y);
     }
 
-    public Stroke Clone(bool? isDeleted = null) => new(
+    public Stroke Clone(bool? isDeleted = null, uint? colorArgb = null, uint? fillColorArgb = null) => new(
         Id,
         PageIndex,
         Tool,
-        ColorArgb,
+        colorArgb ?? ColorArgb,
         BaseWidth,
         TipSharpness,
         OriginX,
         OriginY,
         (StrokePoint[])Points.Clone(),
         ZOrder,
-        isDeleted ?? IsDeleted)
+        isDeleted ?? IsDeleted,
+        fillColorArgb ?? FillColorArgb)
     {
         UpdatedAtUtcMs = UpdatedAtUtcMs
     };
