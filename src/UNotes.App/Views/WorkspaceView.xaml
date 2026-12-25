@@ -93,15 +93,15 @@
                 VerticalAlignment="Stretch">
                 <canvas:CanvasSwapChainPanel.ContextFlyout>
                     <MenuFlyout MenuFlyoutPresenterStyle="{StaticResource DarkMenuFlyoutPresenterStyle}">
-                        <MenuFlyoutItem Text="Paste" Click="OnLassoPasteClick" />
-                        <MenuFlyoutItem Text="Insert Image..." Click="OnInsertImageClick" />
-                        <MenuFlyoutItem Text="Add Text Box" Click="OnToolTextBoxClick" />
-                        <MenuFlyoutItem Text="Add Page at End" Click="OnAddPageEndClick" />
+                        <MenuFlyoutItem x:Name="CtxPaste" Text="Paste" Click="OnLassoPasteClick" />
+                        <MenuFlyoutItem x:Name="CtxInsertImage" Text="Insert Image..." Click="OnInsertImageClick" />
+                        <MenuFlyoutItem x:Name="CtxAddTextBox" Text="Add Text Box" Click="OnToolTextBoxClick" />
+                        <MenuFlyoutItem x:Name="CtxAddPageEnd" Text="Add Page at End" Click="OnAddPageEndClick" />
                         <MenuFlyoutSeparator />
                         <MenuFlyoutItem Text="Fit to Width" Click="OnFitWidthClick" />
                         <MenuFlyoutItem Text="Reset Zoom (100%)" Click="OnResetZoom100Click" />
                         <MenuFlyoutSeparator />
-                        <MenuFlyoutItem Text="Clear Page" Foreground="#F87171" Click="OnClearPageClick" />
+                        <MenuFlyoutItem x:Name="CtxClearPage" Text="Clear Page" Foreground="#F87171" Click="OnClearPageClick" />
                     </MenuFlyout>
                 </canvas:CanvasSwapChainPanel.ContextFlyout>
             </canvas:CanvasSwapChainPanel>
@@ -739,7 +739,7 @@
                 Visibility="Collapsed"
                 HorizontalAlignment="Right"
                 VerticalAlignment="Bottom"
-                Margin="0,0,16,16"
+                Margin="0,0,16,68"
                 Width="448"
                 Height="252"
                 CornerRadius="12"
@@ -780,7 +780,7 @@
                 AutomationProperties.AutomationId="TelemetryHud"
                 HorizontalAlignment="Left"
                 VerticalAlignment="Bottom"
-                Margin="16,0,0,16"
+                Margin="16,0,0,68"
                 Padding="12,8"
                 CornerRadius="10"
                 Background="#D91F2430"

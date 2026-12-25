@@ -101,6 +101,7 @@ public sealed class RenderThread : IDisposable
     private double _lassoPivotY;
     private double _lassoStartAngleRad;
     private double _lassoStartDist;
+    private bool _lassoTransformMoved;
 
     // Tape drawing state
     private bool _isDrawingTape;
@@ -1303,6 +1304,13 @@ public sealed class RenderThread : IDisposable
                         rotDeg = (curAngle - _lassoStartAngleRad) * 180.0 / Math.PI;
                     }
 
+                    bool moved = Math.Abs(tx) > 1e-3 || Math.Abs(ty) > 1e-3 ||
+                                 Math.Abs(sx - 1.0) > 1e-3 || Math.Abs(sy - 1.0) > 1e-3 ||
+                                 Math.Abs(rotDeg) > 1e-3;
+                    if (!moved && !_lassoTransformMoved)
+                        break;
+
+                    _lassoTransformMoved = true;
                     var (newStrokes, newObjects) = LassoEngine.TransformSelection(
                         _lassoDragStartSnapshot, tx, ty, sx, sy, rotDeg, _lassoPivotX, _lassoPivotY);
                     ApplyInMemorySelectionUpdate(newStrokes, newObjects);
@@ -1323,16 +1331,20 @@ public sealed class RenderThread : IDisposable
                 else if (_lassoDragStartSnapshot != null && _lassoSelection != null &&
                          _lassoDragMode is LassoDragMode.Moving or LassoDragMode.Scaling or LassoDragMode.Rotating)
                 {
-                    OnSelectionTransformed?.Invoke(
-                        _lassoDragStartSnapshot.Strokes.Select(s => s.Clone()).ToList(),
-                        _lassoSelection.Strokes.Select(s => s.Clone()).ToList(),
-                        _lassoDragStartSnapshot.Objects.Select(o => o.Clone()).ToList(),
-                        _lassoSelection.Objects.Select(o => o.Clone()).ToList());
+                    if (_lassoTransformMoved)
+                    {
+                        OnSelectionTransformed?.Invoke(
+                            _lassoDragStartSnapshot.Strokes.Select(s => s.Clone()).ToList(),
+                            _lassoSelection.Strokes.Select(s => s.Clone()).ToList(),
+                            _lassoDragStartSnapshot.Objects.Select(o => o.Clone()).ToList(),
+                            _lassoSelection.Objects.Select(o => o.Clone()).ToList());
+                    }
                     NotifyLassoSelectionChanged();
                 }
 
                 _lassoDragMode = LassoDragMode.None;
                 _lassoDragStartSnapshot = null;
+                _lassoTransformMoved = false;
                 break;
             }
 
@@ -1356,6 +1368,7 @@ public sealed class RenderThread : IDisposable
                 _lassoLoop.Clear();
                 _lassoDragMode = LassoDragMode.None;
                 _lassoDragStartSnapshot = null;
+                _lassoTransformMoved = false;
                 break;
         }
     }
@@ -1363,6 +1376,7 @@ public sealed class RenderThread : IDisposable
     private void BeginLassoTransform(LassoDragMode mode, double wx, double wy)
     {
         _lassoDragMode = mode;
+        _lassoTransformMoved = false;
         _lassoDragStartSnapshot = new LassoSelection();
         foreach (var s in _lassoSelection!.Strokes) _lassoDragStartSnapshot.Strokes.Add(s.Clone());
         foreach (var o in _lassoSelection.Objects) _lassoDragStartSnapshot.Objects.Add(o.Clone());
@@ -1442,6 +1456,7 @@ public sealed class RenderThread : IDisposable
         _lassoLoop.Clear();
         _lassoDragMode = LassoDragMode.None;
         _lassoDragStartSnapshot = null;
+        _lassoTransformMoved = false;
         if (had) NotifyLassoSelectionChanged();
     }
 

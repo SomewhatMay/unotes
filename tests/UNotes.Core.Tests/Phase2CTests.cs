@@ -209,4 +209,41 @@ public sealed class Phase2CTests
         Assert.InRange(sx1, 10.0, 99.0);
         Assert.InRange(sy1, 20.0, 199.0);
     }
+
+    [Fact]
+    public void SqliteStore_SetNotebookPaperTemplate_PersistsAcrossReopen()
+    {
+        string dbPath = Path.Combine(Path.GetTempPath(), $"unotes-set-tpl-test-{Guid.NewGuid():N}.db");
+        try
+        {
+            Guid docId;
+            using (var store = new SqliteStore(dbPath, synchronousFull: false))
+            {
+                var doc = store.CreateNotebook(new NotebookModel
+                {
+                    Title = "Template Switcher",
+                    PaperTemplate = PaperTemplate.Ruled,
+                    PaperColor = PaperColor.White
+                }, initialPageCount: 2);
+                docId = doc.Id;
+
+                store.SetNotebookPaperTemplate(docId, PaperTemplate.IsometricGrid);
+            }
+
+            using (var reopened = new SqliteStore(dbPath, synchronousFull: false))
+            {
+                var loaded = reopened.LoadDocument(docId);
+                Assert.NotNull(loaded);
+                Assert.Equal(PaperTemplate.IsometricGrid, loaded!.PaperTemplate);
+                Assert.Equal(2, loaded.Pages.Count);
+                Assert.All(loaded.Pages, p => Assert.Equal(PaperTemplate.IsometricGrid, p.Template));
+            }
+        }
+        finally
+        {
+            if (File.Exists(dbPath)) File.Delete(dbPath);
+            if (File.Exists(dbPath + "-wal")) File.Delete(dbPath + "-wal");
+            if (File.Exists(dbPath + "-shm")) File.Delete(dbPath + "-shm");
+        }
+    }
 }

@@ -1126,6 +1126,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
     private async void OnInsertImageClick(object sender, RoutedEventArgs e)
     {
+        if (TglReadOnly.IsChecked == true) return;
         try
         {
             var picker = new FileOpenPicker();
@@ -1362,8 +1363,11 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void OnAutoDeselectEraserToggled(object sender, RoutedEventArgs e) =>
         _renderThread.Commands.TryWrite(new SetAutoDeselectEraserCmd(TglAutoDeselectEraser.IsOn));
 
-    private void OnClearPageClick(object sender, RoutedEventArgs e) =>
+    private void OnClearPageClick(object sender, RoutedEventArgs e)
+    {
+        if (TglReadOnly.IsChecked == true) return;
         _renderThread.Commands.TryWrite(new ClearPageCmd(_activePageIndex));
+    }
 
     private void OnToolShapesClick(SplitButton sender, SplitButtonClickEventArgs args) =>
         _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.Shapes));
@@ -1403,15 +1407,24 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
     private void OnPageTemplateSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (TglReadOnly.IsChecked == true) return;
         if (_suppressTemplateEvent || CmbPageTemplate.SelectedIndex < 0) return;
         var allTemplates = Enum.GetValues<PaperTemplate>();
-        var tpl = allTemplates[Math.Clamp(CmbPageTemplate.SelectedIndex, 0, allTemplates.Length - 1)];
-        _document.PaperTemplate = tpl;
+        var newTemplate = allTemplates[Math.Clamp(CmbPageTemplate.SelectedIndex, 0, allTemplates.Length - 1)];
+        if (newTemplate == _document.PaperTemplate) return;
+
+        FlushPersistence();
+        _document.PaperTemplate = newTemplate;
+        _store.SetNotebookPaperTemplate(_document.Id, newTemplate);
+
+        var clonedPages = new List<PageModel>(_document.Pages.Count);
         foreach (var p in _document.Pages)
         {
-            p.Template = tpl;
+            p.Template = newTemplate;
+            clonedPages.Add(p.CloneMetadata(p.PageIndex, p.PageId));
         }
-        _renderThread.Commands.TryWrite(new SetPaperStyleCmd(tpl, _document.PaperColor));
+        _renderThread.Commands.TryWrite(new SetPagesCmd(clonedPages, _document.ScrollDirection));
+        _renderThread.Commands.TryWrite(new SetPaperStyleCmd(newTemplate, _document.PaperColor));
         RebuildSidebar();
     }
 
@@ -1441,6 +1454,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
     private void PasteLassoClipboard()
     {
+        if (TglReadOnly.IsChecked == true) return;
         if (s_clipboardStrokes.Count == 0 && s_clipboardObjects.Count == 0) return;
         var tempSel = new LassoSelection();
         tempSel.Strokes.AddRange(s_clipboardStrokes);
@@ -1489,8 +1503,11 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         });
     }
 
-    private void OnToolTextBoxClick(object sender, RoutedEventArgs e) =>
+    private void OnToolTextBoxClick(object sender, RoutedEventArgs e)
+    {
+        if (TglReadOnly.IsChecked == true) return;
         _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.TextBox));
+    }
 
     private void OnToolTapeClick(object sender, RoutedEventArgs e) =>
         _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.Tape));
@@ -1674,7 +1691,15 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void OnToggleReadOnlyClick(object sender, RoutedEventArgs e)
     {
         bool readOnly = TglReadOnly.IsChecked == true;
+        bool editable = !readOnly;
         EditingToolsPanel.Visibility = readOnly ? Visibility.Collapsed : Visibility.Visible;
+        BtnAddPageSplit.IsEnabled = editable;
+        CmbPageTemplate.IsEnabled = editable;
+        CtxPaste.IsEnabled = editable;
+        CtxInsertImage.IsEnabled = editable;
+        CtxAddTextBox.IsEnabled = editable;
+        CtxAddPageEnd.IsEnabled = editable;
+        CtxClearPage.IsEnabled = editable;
         if (readOnly)
         {
             CommitLiveTextBoxEdit();
@@ -1775,6 +1800,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
     private void AddPageAt(int index)
     {
+        if (TglReadOnly.IsChecked == true) return;
         FlushPersistence();
         var templateSrc = _document.Pages.ElementAtOrDefault(_activePageIndex);
         var page = templateSrc != null
