@@ -4,6 +4,13 @@ using UNotes.Core.Model;
 
 namespace UNotes.Core.Settings;
 
+public enum AppThemeMode : byte
+{
+    System = 0,
+    Light = 1,
+    Dark = 2
+}
+
 public enum PenButtonAction : byte
 {
     None = 0,
@@ -45,8 +52,10 @@ public sealed class AppSettings
         Converters = { new JsonStringEnumConverter() }
     };
 
-    public PenButtonAction PenButton1Action { get; set; } = PenButtonAction.Eraser;
-    public PenButtonAction PenButton2Action { get; set; } = PenButtonAction.Lasso;
+    public AppThemeMode ThemeMode { get; set; } = AppThemeMode.System;
+    public bool AllowWritingOutsidePageBounds { get; set; } = false;
+    public PenButtonAction PenButton1Action { get; set; } = PenButtonAction.Lasso;
+    public PenButtonAction PenButton2Action { get; set; } = PenButtonAction.Eraser;
     public double StabilizationStrength { get; set; } = 0.35;
     public bool EnableSmartInkGestures { get; set; } = true;
     public List<FavoritePenSlot> FavoritePenSlots { get; set; } = CreateDefaultFavoritePenSlots();
@@ -162,6 +171,8 @@ public sealed class AppSettings
 
     public AppSettings Clone() => new()
     {
+        ThemeMode = ThemeMode,
+        AllowWritingOutsidePageBounds = AllowWritingOutsidePageBounds,
         PenButton1Action = PenButton1Action,
         PenButton2Action = PenButton2Action,
         StabilizationStrength = StabilizationStrength,

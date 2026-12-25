@@ -83,6 +83,8 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private volatile bool _disposed;
     private bool _started;
     private bool _suppressTemplateEvent;
+    private bool _suppressScrollBarEvent;
+    private bool _renderingHooked;
     private long _mainResizeGen;
     private long _zoomResizeGen;
     private XamlRoot? _trackedXamlRoot;
@@ -144,6 +146,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         MainCanvasPanel.Unloaded += OnMainCanvasUnloaded;
         MainCanvasPanel.SizeChanged += OnMainCanvasSizeChanged;
         ZoomCanvasPanel.SizeChanged += OnZoomCanvasSizeChanged;
+        ActualThemeChanged += OnWorkspaceActualThemeChanged;
 
         _hudTimer = DispatcherQueue.CreateTimer();
         _hudTimer.Interval = TimeSpan.FromMilliseconds(200);
@@ -172,9 +175,28 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _renderThread.Commands.TryWrite(new SetPenButtonMappingsCmd(settings.PenButton1Action, settings.PenButton2Action));
         _renderThread.Commands.TryWrite(new SetStabilizationCmd(settings.StabilizationStrength));
         _renderThread.Commands.TryWrite(new SetSmartInkGesturesCmd(settings.EnableSmartInkGestures));
+        _renderThread.Commands.TryWrite(new SetAllowWritingOutsidePageBoundsCmd(settings.AllowWritingOutsidePageBounds));
+        _renderThread.Commands.TryWrite(new SetCanvasBackdropColorCmd(ThemeHelper.GetCanvasBackdropArgb(this, settings.ThemeMode)));
         TglZoomAutoAdvance.IsChecked = settings.DefaultZoomAutoAdvance;
         _renderThread.Commands.TryWrite(new SetZoomAutoAdvanceCmd(settings.DefaultZoomAutoAdvance));
         RebuildFavoritePenChips();
+        SyncPresetVisuals();
+        RebuildSidebar();
+    }
+
+    public void ApplyCanvasBackdropColor(uint argb)
+    {
+        _renderThread.Commands.TryWrite(new SetCanvasBackdropColorCmd(argb));
+    }
+
+    private void OnWorkspaceActualThemeChanged(FrameworkElement sender, object args)
+    {
+        if (_disposed) return;
+        _renderThread.Commands.TryWrite(new SetCanvasBackdropColorCmd(ThemeHelper.GetCanvasBackdropArgb(this, _settings.ThemeMode)));
+        SyncPresetVisuals();
+        RebuildFavoritePenChips();
+        RebuildSidebar();
+        UpdateHeaderAndFooterIndicators();
     }
 
     public void TriggerExportPdf() => OnExportPdfClick(this, new RoutedEventArgs());
@@ -269,6 +291,12 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             _lastRasterizationScale = _trackedXamlRoot.RasterizationScale;
         }
 
+        if (!_renderingHooked)
+        {
+            CompositionTarget.Rendering += OnCompositionTargetRendering;
+            _renderingHooked = true;
+        }
+
         if (_started) return;
         _started = true;
 
@@ -286,6 +314,8 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _renderThread.Commands.TryWrite(new SetPenButtonMappingsCmd(_settings.PenButton1Action, _settings.PenButton2Action));
         _renderThread.Commands.TryWrite(new SetStabilizationCmd(_settings.StabilizationStrength));
         _renderThread.Commands.TryWrite(new SetSmartInkGesturesCmd(_settings.EnableSmartInkGestures));
+        _renderThread.Commands.TryWrite(new SetAllowWritingOutsidePageBoundsCmd(_settings.AllowWritingOutsidePageBounds));
+        _renderThread.Commands.TryWrite(new SetCanvasBackdropColorCmd(ThemeHelper.GetCanvasBackdropArgb(this, _settings.ThemeMode)));
         _renderThread.Commands.TryWrite(new SetZoomAutoAdvanceCmd(_settings.DefaultZoomAutoAdvance));
         _renderThread.Commands.TryWrite(new SetCanvasModeCmd(_document.CanvasMode));
         _renderThread.Commands.TryWrite(new SetPaperStyleCmd(_document.PaperTemplate, _document.PaperColor));
@@ -332,7 +362,9 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             // Phase 2C UX Polish, Select/Move, Split Add Page, Page Footer & Zoom Pill AutomationIds
             BtnSelectMove, BtnAddPageSplit, PageFooterBar, BtnZoomPercent, BtnWorkspaceSettings,
             // Phase 3 Pro Features AutomationIds
-            TglRuler, BtnElements, BtnSaveElement, BtnSplitView, BtnFavoritePenSlot0
+            TglRuler, BtnElements, BtnSaveElement, BtnSplitView, BtnFavoritePenSlot0,
+            // Phase 4 UI Overhaul AutomationIds
+            TglExpandTools
         };
         return expectedIds
             .Select(AutomationProperties.GetAutomationId)
@@ -1211,9 +1243,9 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             Content = panel,
             PrimaryButtonText = "Apply Crop",
             CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = XamlRoot
+            DefaultButton = ContentDialogButton.Primary
         };
+        ThemeHelper.StyleDialog(dlg, this);
 
         if (await dlg.ShowAsync() == ContentDialogResult.Primary)
         {
@@ -1234,11 +1266,133 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
     private void OnMainCanvasUnloaded(object sender, RoutedEventArgs e)
     {
+        if (_renderingHooked)
+        {
+            CompositionTarget.Rendering -= OnCompositionTargetRendering;
+            _renderingHooked = false;
+        }
         if (_trackedXamlRoot != null)
         {
             _trackedXamlRoot.Changed -= OnXamlRootChanged;
             _trackedXamlRoot = null;
         }
+    }
+
+    private void OnCompositionTargetRendering(object? sender, object e)
+    {
+        if (_disposed || !_started) return;
+        var vp = _renderThread.LatestViewport;
+        SyncCanvasScrollBars(vp);
+        PositionPhysicalPageFooter(vp);
+    }
+
+    private void SyncCanvasScrollBars(CameraViewportSnapshot vp)
+    {
+        if (vp.CanvasMode != CanvasMode.FixedPages || vp.TotalWorldBounds.IsEmpty || vp.Zoom <= 0.01)
+        {
+            VerticalCanvasScrollBar.Visibility = Visibility.Collapsed;
+            HorizontalCanvasScrollBar.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        double viewW = vp.ViewportWidthDip / vp.Zoom;
+        double viewH = vp.ViewportHeightDip / vp.Zoom;
+        double minX = vp.TotalWorldBounds.MinX - 80.0;
+        double maxX = vp.TotalWorldBounds.MaxX + 80.0 - viewW;
+        double minY = vp.TotalWorldBounds.MinY - 64.0;
+        double maxY = vp.TotalWorldBounds.MaxY + 110.0 - viewH;
+
+        _suppressScrollBarEvent = true;
+        try
+        {
+            if (maxY > minY + 1.0)
+            {
+                VerticalCanvasScrollBar.Visibility = Visibility.Visible;
+                VerticalCanvasScrollBar.Minimum = minY;
+                VerticalCanvasScrollBar.Maximum = maxY;
+                VerticalCanvasScrollBar.ViewportSize = viewH;
+                double clampedY = Math.Clamp(vp.WorldY, minY, maxY);
+                if (Math.Abs(VerticalCanvasScrollBar.Value - clampedY) > 0.5)
+                    VerticalCanvasScrollBar.Value = clampedY;
+            }
+            else
+            {
+                VerticalCanvasScrollBar.Visibility = Visibility.Collapsed;
+            }
+
+            if (maxX > minX + 1.0)
+            {
+                HorizontalCanvasScrollBar.Visibility = Visibility.Visible;
+                HorizontalCanvasScrollBar.Minimum = minX;
+                HorizontalCanvasScrollBar.Maximum = maxX;
+                HorizontalCanvasScrollBar.ViewportSize = viewW;
+                double clampedX = Math.Clamp(vp.WorldX, minX, maxX);
+                if (Math.Abs(HorizontalCanvasScrollBar.Value - clampedX) > 0.5)
+                    HorizontalCanvasScrollBar.Value = clampedX;
+            }
+            else
+            {
+                HorizontalCanvasScrollBar.Visibility = Visibility.Collapsed;
+            }
+        }
+        finally
+        {
+            _suppressScrollBarEvent = false;
+        }
+    }
+
+    private void PositionPhysicalPageFooter(CameraViewportSnapshot vp)
+    {
+        bool readOnly = TglReadOnly.IsChecked == true;
+        if (readOnly || vp.CanvasMode != CanvasMode.FixedPages || vp.AnchorPageWorldRect.IsEmpty)
+        {
+            PageFooterBar.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        double pageCenterX = (vp.AnchorPageWorldRect.MinX + vp.AnchorPageWorldRect.MaxX) * 0.5;
+        double screenCenterX = (pageCenterX - vp.WorldX) * vp.Zoom;
+        double screenBottomY = (vp.AnchorPageWorldRect.MaxY - vp.WorldY) * vp.Zoom + 14.0;
+
+        double footerW = PageFooterBar.ActualWidth > 10 ? PageFooterBar.ActualWidth : 340.0;
+        double footerH = PageFooterBar.ActualHeight > 10 ? PageFooterBar.ActualHeight : 36.0;
+        double canvasW = MainCanvasPanel.ActualWidth;
+        double canvasH = MainCanvasPanel.ActualHeight;
+
+        double left = screenCenterX - footerW * 0.5;
+        bool inView = screenBottomY >= 46.0 && screenBottomY <= canvasH - 10.0 &&
+                      left + footerW >= 16.0 && left <= canvasW - 16.0;
+        if (!inView)
+        {
+            PageFooterBar.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        double clampedLeft = Math.Clamp(left, 12.0, Math.Max(12.0, canvasW - footerW - 20.0));
+        Canvas.SetLeft(PageFooterBar, clampedLeft);
+        Canvas.SetTop(PageFooterBar, Math.Min(screenBottomY, Math.Max(48.0, canvasH - footerH - 18.0)));
+        PageFooterBar.Visibility = Visibility.Visible;
+    }
+
+    private void OnVerticalScrollBarValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (_suppressScrollBarEvent || _disposed) return;
+        var vp = _renderThread.LatestViewport;
+        _renderThread.Commands.TryWrite(new SetCameraWorldPosCmd(vp.WorldX, e.NewValue));
+    }
+
+    private void OnHorizontalScrollBarValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (_suppressScrollBarEvent || _disposed) return;
+        var vp = _renderThread.LatestViewport;
+        _renderThread.Commands.TryWrite(new SetCameraWorldPosCmd(e.NewValue, vp.WorldY));
+    }
+
+    private void OnToggleExpandToolsClick(object sender, RoutedEventArgs e)
+    {
+        bool expanded = TglExpandTools.IsChecked == true;
+        SecondaryToolShelf.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+        ExpandToolsChevron.Glyph = expanded ? "\uE70E" : "\uE70D";
     }
 
     private void OnXamlRootChanged(XamlRoot sender, XamlRootChangedEventArgs args)
@@ -1471,7 +1625,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                 Width = 10,
                 Height = 10,
                 Fill = new SolidColorBrush(ArgbToOpaqueColor(slot.ColorArgb)),
-                Stroke = new SolidColorBrush(Color.FromArgb(170, 255, 255, 255)),
+                Stroke = ThemeHelper.GetBrush(this, "AppBorderStrongBrush"),
                 StrokeThickness = 1
             };
             var lbl = new TextBlock
@@ -1479,7 +1633,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                 Text = GetToolAbbrev(slot.Tool),
                 FontSize = 10,
                 FontWeight = FontWeights.SemiBold,
-                Foreground = new SolidColorBrush(Color.FromArgb(255, 248, 250, 252))
+                Foreground = ThemeHelper.GetBrush(this, "AppTextPrimaryBrush")
             };
             var content = new StackPanel
             {
@@ -1494,10 +1648,10 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             {
                 Height = 24,
                 MinWidth = 24,
-                Padding = new Thickness(4, 0, 4, 0),
+                Padding = new Thickness(5, 0, 5, 0),
                 CornerRadius = new CornerRadius(12),
-                Background = new SolidColorBrush(Color.FromArgb(38, 255, 255, 255)),
-                BorderBrush = new SolidColorBrush(Color.FromArgb(68, 255, 255, 255)),
+                Background = ThemeHelper.GetBrush(this, "AppSurfaceSubtleBrush"),
+                BorderBrush = ThemeHelper.GetBrush(this, "AppBorderHairlineBrush"),
                 BorderThickness = new Thickness(1),
                 Content = content,
                 ContextFlyout = BuildFavoriteSlotContextMenu(slotIndex)
@@ -1513,7 +1667,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
     private MenuFlyout BuildFavoriteSlotContextMenu(int slotIndex)
     {
-        var menu = new MenuFlyout();
+        var menu = new MenuFlyout { MenuFlyoutPresenterStyle = ThemeHelper.GetStyle("UnifiedMenuFlyoutPresenterStyle") };
         var replaceItem = new MenuFlyoutItem { Text = "Replace with Current Pen" };
         replaceItem.Click += (_, _) =>
         {
@@ -1633,9 +1787,9 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             Content = panel,
             PrimaryButtonText = "Save Element",
             CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = XamlRoot
+            DefaultButton = ContentDialogButton.Primary
         };
+        ThemeHelper.StyleDialog(dlg, this);
 
         if (await dlg.ShowAsync() == ContentDialogResult.Primary)
         {
@@ -1663,7 +1817,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                 Text = "No saved elements yet.\nUse Lasso to select strokes or diagrams, then click \"Save Element\".",
                 TextWrapping = TextWrapping.Wrap,
                 FontSize = 12,
-                Foreground = new SolidColorBrush(Color.FromArgb(255, 148, 163, 184))
+                Foreground = ThemeHelper.GetBrush(this, "AppTextMutedBrush")
             });
             return;
         }
@@ -1675,7 +1829,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                 Text = group.Key,
                 FontSize = 11.5,
                 FontWeight = FontWeights.SemiBold,
-                Foreground = new SolidColorBrush(Color.FromArgb(255, 147, 197, 253)),
+                Foreground = ThemeHelper.GetBrush(this, "AppAccentTextBrush"),
                 Margin = new Thickness(0, 4, 0, 0)
             });
 
@@ -1710,7 +1864,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                     Margin = new Thickness(4, 0, 0, 0),
                     CornerRadius = new CornerRadius(6),
                     FontSize = 11,
-                    Foreground = new SolidColorBrush(Color.FromArgb(255, 248, 113, 113))
+                    Foreground = ThemeHelper.GetBrush(this, "AppDangerBrush")
                 };
                 ToolTipService.SetToolTip(delBtn, "Delete Element");
                 delBtn.Click += (_, _) =>
@@ -1946,8 +2100,8 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void UpdateThicknessButtonHighlights()
     {
         var p = ActivePreset;
-        var selectedBorder = new SolidColorBrush(Color.FromArgb(255, 59, 130, 246)); // #3B82F6
-        var selectedBg = new SolidColorBrush(Color.FromArgb(46, 59, 130, 246));
+        var selectedBorder = ThemeHelper.GetBrush(this, "AppAccentBrush");
+        var selectedBg = ThemeHelper.GetBrush(this, "AppAccentSoftBgBrush");
         var transparent = new SolidColorBrush(Colors.Transparent);
 
         ThicknessRing0.BorderBrush = p.SelectedThicknessIndex == 0 ? selectedBorder : transparent;
@@ -1969,7 +2123,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         ColorDot1.Fill = new SolidColorBrush(ArgbToOpaqueColor(p.ColorPresets[1]));
         ColorDot2.Fill = new SolidColorBrush(ArgbToOpaqueColor(p.ColorPresets[2]));
 
-        var selectedBorder = new SolidColorBrush(Color.FromArgb(255, 59, 130, 246)); // #3B82F6
+        var selectedBorder = ThemeHelper.GetBrush(this, "AppAccentBrush");
         var normalBorder = new SolidColorBrush(Colors.Transparent);
 
         ColorRing0.BorderBrush = p.SelectedColorIndex == 0 ? selectedBorder : normalBorder;
@@ -1994,16 +2148,13 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         int zoomPct = (int)Math.Round(Math.Clamp(t.Zoom, 0.25, 8.0) * 100.0);
         TxtZoomPercent.Text = $"{zoomPct}%";
 
-        bool readOnly = TglReadOnly.IsChecked == true;
-        bool showFooter = !readOnly && _document.CanvasMode == CanvasMode.FixedPages;
-        PageFooterBar.Visibility = showFooter ? Visibility.Visible : Visibility.Collapsed;
-
         var curPage = _document.Pages.ElementAtOrDefault(currentPage);
         if (curPage != null)
         {
             TxtFooterBookmarkStar.Text = curPage.IsBookmarked ? "★" : "☆";
-            TxtFooterBookmarkStar.Foreground = new SolidColorBrush(
-                curPage.IsBookmarked ? Color.FromArgb(255, 250, 204, 21) : Color.FromArgb(255, 226, 232, 240));
+            TxtFooterBookmarkStar.Foreground = curPage.IsBookmarked
+                ? ThemeHelper.GetBrush(this, "AppStarActiveBrush")
+                : ThemeHelper.GetBrush(this, "AppTextSecondaryBrush");
         }
         BtnFooterDelete.IsEnabled = _document.Pages.Count > 1;
     }
@@ -2054,6 +2205,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         bool readOnly = TglReadOnly.IsChecked == true;
         bool editable = !readOnly;
         EditingToolsPanel.Visibility = readOnly ? Visibility.Collapsed : Visibility.Visible;
+        SecondaryEditingToolsPanel.Visibility = readOnly ? Visibility.Collapsed : Visibility.Visible;
         BtnAddPageSplit.IsEnabled = editable;
         BtnSaveElement.IsEnabled = editable;
         TglRuler.IsEnabled = editable;
@@ -2216,11 +2368,16 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         SidebarItemsHost.Children.Clear();
         PageActionsBar.Visibility = _sidebarTab == SidebarTab.Pages ? Visibility.Visible : Visibility.Collapsed;
 
-        var activeBg = new SolidColorBrush(Color.FromArgb(255, 219, 234, 254));
+        var activeBg = ThemeHelper.GetBrush(this, "AppAccentSoftBgBrush");
+        var activeFg = ThemeHelper.GetBrush(this, "AppAccentTextBrush");
         var normalBg = new SolidColorBrush(Colors.Transparent);
+        var normalFg = ThemeHelper.GetBrush(this, "AppTextSecondaryBrush");
         BtnSidebarPages.Background = _sidebarTab == SidebarTab.Pages ? activeBg : normalBg;
+        BtnSidebarPages.Foreground = _sidebarTab == SidebarTab.Pages ? activeFg : normalFg;
         BtnSidebarOutlines.Background = _sidebarTab == SidebarTab.Outlines ? activeBg : normalBg;
+        BtnSidebarOutlines.Foreground = _sidebarTab == SidebarTab.Outlines ? activeFg : normalFg;
         BtnSidebarBookmarks.Background = _sidebarTab == SidebarTab.Bookmarks ? activeBg : normalBg;
+        BtnSidebarBookmarks.Foreground = _sidebarTab == SidebarTab.Bookmarks ? activeFg : normalFg;
 
         if (_sidebarTab == SidebarTab.Pages)
         {
@@ -2237,7 +2394,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                     Text = $"Showing first {limit} of {_document.Pages.Count} pages. Use Outline tab to jump further.",
                     TextWrapping = TextWrapping.Wrap,
                     FontSize = 11.5,
-                    Foreground = new SolidColorBrush(Color.FromArgb(255, 100, 116, 139)),
+                    Foreground = ThemeHelper.GetBrush(this, "AppTextMutedBrush"),
                     Margin = new Thickness(4, 6, 4, 0)
                 });
             }
@@ -2252,7 +2409,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                     Text = "No bookmarked pages yet. Click the ★ on any page thumbnail to save it here.",
                     TextWrapping = TextWrapping.Wrap,
                     FontSize = 12,
-                    Foreground = new SolidColorBrush(Color.FromArgb(255, 100, 116, 139)),
+                    Foreground = ThemeHelper.GetBrush(this, "AppTextMutedBrush"),
                     Margin = new Thickness(4, 12, 4, 0)
                 });
             }
@@ -2273,7 +2430,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                     Text = "No PDF outline available for this document.",
                     TextWrapping = TextWrapping.Wrap,
                     FontSize = 12,
-                    Foreground = new SolidColorBrush(Color.FromArgb(255, 100, 116, 139)),
+                    Foreground = ThemeHelper.GetBrush(this, "AppTextMutedBrush"),
                     Margin = new Thickness(4, 12, 4, 0)
                 });
             }
@@ -2323,10 +2480,10 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
         var card = new Border
         {
-            CornerRadius = new CornerRadius(10),
+            CornerRadius = new CornerRadius(12),
             Padding = new Thickness(8),
-            Background = new SolidColorBrush(isCurrent ? Color.FromArgb(255, 239, 246, 255) : Colors.White),
-            BorderBrush = new SolidColorBrush(isCurrent ? Color.FromArgb(255, 37, 99, 235) : Color.FromArgb(255, 226, 232, 240)),
+            Background = ThemeHelper.GetBrush(this, isCurrent ? "AppAccentSoftBgBrush" : "AppSurfaceElevatedBrush"),
+            BorderBrush = ThemeHelper.GetBrush(this, isCurrent ? "AppAccentBrush" : "AppBorderHairlineBrush"),
             BorderThickness = new Thickness(isCurrent ? 2 : 1)
         };
 
@@ -2335,9 +2492,9 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         var thumb = new Border
         {
             Height = 76,
-            CornerRadius = new CornerRadius(6),
+            CornerRadius = new CornerRadius(8),
             Background = new SolidColorBrush(paperBg),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(255, 203, 213, 225)),
+            BorderBrush = ThemeHelper.GetBrush(this, "AppBorderStrongBrush"),
             BorderThickness = new Thickness(1),
             Child = new TextBlock
             {
@@ -2362,6 +2519,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             Text = $"Page {page.PageIndex + 1}",
             FontSize = 12,
             FontWeight = FontWeights.SemiBold,
+            Foreground = ThemeHelper.GetBrush(this, "AppTextPrimaryBrush"),
             VerticalAlignment = VerticalAlignment.Center
         });
 
@@ -2372,7 +2530,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             Content = page.IsBookmarked ? "★" : "☆",
             Padding = new Thickness(5, 2, 5, 2),
             FontSize = 11,
-            Foreground = new SolidColorBrush(page.IsBookmarked ? Color.FromArgb(255, 234, 179, 8) : Color.FromArgb(255, 100, 116, 139))
+            Foreground = ThemeHelper.GetBrush(this, page.IsBookmarked ? "AppStarActiveBrush" : "AppTextMutedBrush")
         };
         bmBtn.Click += (_, _) =>
         {
@@ -2414,7 +2572,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
         if (_document.Pages.Count > 1)
         {
-            var delBtn = new Button { Content = "✕", Padding = new Thickness(5, 2, 5, 2), FontSize = 11, Foreground = new SolidColorBrush(Color.FromArgb(255, 220, 38, 38)) };
+            var delBtn = new Button { Content = "✕", Padding = new Thickness(5, 2, 5, 2), FontSize = 11, Foreground = ThemeHelper.GetBrush(this, "AppDangerBrush") };
             delBtn.Click += (_, _) =>
             {
                 FlushPersistence();
@@ -2476,6 +2634,12 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         if (_disposed) return;
         _disposed = true;
         _hudTimer.Stop();
+        if (_renderingHooked)
+        {
+            CompositionTarget.Rendering -= OnCompositionTargetRendering;
+            _renderingHooked = false;
+        }
+        ActualThemeChanged -= OnWorkspaceActualThemeChanged;
         if (_trackedXamlRoot != null)
         {
             _trackedXamlRoot.Changed -= OnXamlRootChanged;

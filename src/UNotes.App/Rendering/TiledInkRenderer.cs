@@ -101,10 +101,19 @@ public sealed class TiledInkRenderer : IDisposable
     private float _zoomWidth = 420;
     private float _zoomHeight = 200;
     private float _zoomDpi = 96;
+    private Color _backdropColor = Color.FromArgb(255, 230, 234, 242); // #E6EAF2 Light default
 
     public bool IsDeviceReady => _device != null && _mainSwapChain != null;
     public long ResidentBytes => _tileCache.CurrentBytes;
     public int ResidentTileCount => _tileCache.Count;
+
+    public void SetBackdropColor(uint argb)
+    {
+        var c = ArgbToColor(argb);
+        if (c == _backdropColor) return;
+        _backdropColor = c;
+        _tileCache.Clear();
+    }
 
     public TiledInkRenderer(
         Action<CanvasSwapChain?> attachMainSwapChain,
@@ -525,9 +534,7 @@ public sealed class TiledInkRenderer : IDisposable
         LaserOverlayState? laserOverlay,
         RulerState? rulerOverlay)
     {
-        var deskClear = paperColor == PaperColor.Dark
-            ? Color.FromArgb(255, 15, 23, 42)
-            : Color.FromArgb(255, 232, 236, 242);
+        var deskClear = _backdropColor;
 
         try
         {
@@ -795,9 +802,7 @@ public sealed class TiledInkRenderer : IDisposable
     {
         if (mode == CanvasMode.FixedPages && pageLayouts != null && pageLayouts.Count > 0)
         {
-            var deskBg = defaultPaperColor == PaperColor.Dark
-                ? Color.FromArgb(255, 15, 23, 42)
-                : Color.FromArgb(255, 232, 236, 242);
+            var deskBg = _backdropColor;
             ds.Clear(deskBg);
 
             for (int i = 0; i < pageLayouts.Count; i++)
@@ -1479,31 +1484,43 @@ public sealed class TiledInkRenderer : IDisposable
         }
     }
 
-    private static void DrawLaserOverlay(CanvasDrawingSession ds, ViewportCamera camera, LaserOverlayState overlay)
+    private void DrawLaserOverlay(CanvasDrawingSession ds, ViewportCamera camera, LaserOverlayState overlay)
     {
-        if (overlay.TrailPoints != null && overlay.TrailPoints.Count >= 2)
+        if (_device != null && overlay.TrailPoints != null && overlay.TrailPoints.Count >= 2)
         {
-            for (int i = 1; i < overlay.TrailPoints.Count; i++)
+            float fadeAlpha = Math.Clamp(overlay.TrailPoints[^1].Alpha, 0f, 1f);
+            if (fadeAlpha > 0.01f)
             {
-                var a = overlay.TrailPoints[i - 1];
-                var b = overlay.TrailPoints[i];
-                float alpha = Math.Clamp(b.Alpha, 0f, 1f);
-                if (alpha <= 0.01f) continue;
+                using var pb = new CanvasPathBuilder(_device);
+                var p0 = camera.WorldToScreen(overlay.TrailPoints[0].X, overlay.TrailPoints[0].Y);
+                pb.BeginFigure(p0);
+                for (int i = 1; i < overlay.TrailPoints.Count; i++)
+                {
+                    pb.AddLine(camera.WorldToScreen(overlay.TrailPoints[i].X, overlay.TrailPoints[i].Y));
+                }
+                pb.EndFigure(CanvasFigureLoop.Open);
+                using var geom = CanvasGeometry.CreatePath(pb);
+                using var strokeStyle = new CanvasStrokeStyle
+                {
+                    StartCap = CanvasCapStyle.Round,
+                    EndCap = CanvasCapStyle.Round,
+                    LineJoin = CanvasLineJoin.Round
+                };
 
-                var sa = camera.WorldToScreen(a.X, a.Y);
-                var sb = camera.WorldToScreen(b.X, b.Y);
-                ds.DrawLine(sa, sb, Color.FromArgb((byte)(alpha * 100), 239, 68, 68), 9.0f * alpha + 2.0f);
-                ds.DrawLine(sa, sb, Color.FromArgb((byte)(alpha * 245), 255, 64, 64), 3.6f * alpha + 1.0f);
+                byte glowAlpha = (byte)Math.Clamp((int)Math.Round(0.28f * fadeAlpha * 255f), 0, 255);
+                byte coreAlpha = (byte)Math.Clamp((int)Math.Round(0.95f * fadeAlpha * 255f), 0, 255);
+                ds.DrawGeometry(geom, Color.FromArgb(glowAlpha, 239, 68, 68), 10.0f, strokeStyle);
+                ds.DrawGeometry(geom, Color.FromArgb(coreAlpha, 255, 68, 68), 3.5f, strokeStyle);
             }
         }
 
         if (overlay.ActiveDot.HasValue)
         {
             var pt = camera.WorldToScreen(overlay.ActiveDot.Value.X, overlay.ActiveDot.Value.Y);
-            ds.FillCircle(pt, 16f, Color.FromArgb(55, 239, 68, 68));
-            ds.FillCircle(pt, 9f, Color.FromArgb(140, 239, 68, 68));
-            ds.FillCircle(pt, 5f, Color.FromArgb(245, 255, 45, 45));
-            ds.FillCircle(pt, 2f, Color.FromArgb(235, 255, 255, 255));
+            ds.FillCircle(pt, 14f, Color.FromArgb(55, 239, 68, 68));
+            ds.FillCircle(pt, 8f, Color.FromArgb(145, 239, 68, 68));
+            ds.FillCircle(pt, 4.5f, Color.FromArgb(245, 255, 45, 45));
+            ds.FillCircle(pt, 2f, Color.FromArgb(240, 255, 255, 255));
         }
     }
 

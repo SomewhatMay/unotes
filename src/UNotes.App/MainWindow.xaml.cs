@@ -1,12 +1,15 @@
 using Microsoft.UI.Input;
+using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using UNotes.App.Views;
 using UNotes.Core.Model;
 using UNotes.Core.Settings;
 using UNotes.Core.Storage;
 using Windows.System;
+using Windows.UI;
 
 namespace UNotes.App;
 
@@ -16,8 +19,7 @@ public sealed partial class MainWindow : Window
     private readonly SqliteStore _store;
     private readonly string? _ephemeralDbPath;
     private readonly Dictionary<Guid, TabViewItem> _openTabs = new();
-    private WorkspaceView? _splitWorkspace;
-    private Guid? _splitDocumentId;
+    private readonly Dictionary<Guid, TabViewItem> _splitTabs = new();
     private bool _isDraggingSplitter;
     private AppSettings _settings;
     private bool _diagnosticsStarted;
@@ -49,6 +51,13 @@ public sealed partial class MainWindow : Window
         }
 
         _settings = IsAutomatedDiagnosticsLaunch ? new AppSettings() : AppSettings.Load();
+        ApplyCurrentTheme();
+        RootSplitGrid.ActualThemeChanged += (_, _) =>
+        {
+            ThemeHelper.SyncTitleBar(this, ThemeHelper.IsDark(RootSplitGrid, _settings.ThemeMode));
+            PushCanvasBackdropToAllWorkspaces();
+            if (SplitViewPane.Visibility == Visibility.Visible) RefreshSplitChooserList();
+        };
 
         LibraryViewControl.Initialize(_store, this, _settings);
         LibraryViewControl.OpenNotebookRequested += OpenNotebookInTab;
@@ -61,6 +70,25 @@ public sealed partial class MainWindow : Window
 
         Content.KeyDown += OnKeyDown;
         Content.KeyUp += OnKeyUp;
+    }
+
+    private void ApplyCurrentTheme()
+    {
+        ThemeHelper.ApplyTheme(this, RootSplitGrid, _settings.ThemeMode);
+        PushCanvasBackdropToAllWorkspaces();
+    }
+
+    private void PushCanvasBackdropToAllWorkspaces()
+    {
+        uint argb = ThemeHelper.GetCanvasBackdropArgb(RootSplitGrid, _settings.ThemeMode);
+        foreach (var tab in _openTabs.Values)
+        {
+            if (tab.Content is WorkspaceView ws) ws.ApplyCanvasBackdropColor(argb);
+        }
+        foreach (var tab in _splitTabs.Values)
+        {
+            if (tab.Content is WorkspaceView ws) ws.ApplyCanvasBackdropColor(argb);
+        }
     }
 
     private async void OnMainTabViewLoaded(object sender, RoutedEventArgs e)
@@ -96,10 +124,16 @@ public sealed partial class MainWindow : Window
 
     private void OnAddTabButtonClick(TabView sender, object args)
     {
-        CreateAndOpenQuickNote();
+        CreateAndOpenQuickNote(inSplitPane: false);
     }
 
-    private void CreateAndOpenQuickNote()
+    private void OnSplitAddTabButtonClick(TabView sender, object args)
+    {
+        RefreshSplitChooserList();
+        SplitTabView.SelectedItem = SplitChooserTabItem;
+    }
+
+    private void CreateAndOpenQuickNote(bool inSplitPane = false)
     {
         var nb = new NotebookModel
         {
@@ -111,16 +145,21 @@ public sealed partial class MainWindow : Window
         };
         var doc = _store.CreateNotebook(nb, initialPageCount: 1);
         LibraryViewControl.Refresh();
-        OpenNotebookInTab(doc.Id);
+        if (inSplitPane)
+        {
+            OpenDocumentInSplitView(doc.Id);
+        }
+        else
+        {
+            OpenNotebookInTab(doc.Id);
+        }
     }
 
     private async void OpenSettingsDialogAsync()
     {
         if (Content?.XamlRoot == null) return;
-        var dlg = new SettingsDialog(_settings)
-        {
-            XamlRoot = Content.XamlRoot
-        };
+        var dlg = new SettingsDialog(_settings);
+        ThemeHelper.StyleDialog(dlg, RootSplitGrid);
         if (await dlg.ShowAsync() == ContentDialogResult.Primary)
         {
             _settings = dlg.ResultSettings;
@@ -128,15 +167,16 @@ public sealed partial class MainWindow : Window
             {
                 _settings.Save();
             }
+            ApplyCurrentTheme();
             LibraryViewControl.UpdateSettings(_settings);
             foreach (var tab in _openTabs.Values)
             {
-                if (tab.Content is WorkspaceView ws)
-                {
-                    ws.ApplySettings(_settings);
-                }
+                if (tab.Content is WorkspaceView ws) ws.ApplySettings(_settings);
             }
-            _splitWorkspace?.ApplySettings(_settings);
+            foreach (var tab in _splitTabs.Values)
+            {
+                if (tab.Content is WorkspaceView ws) ws.ApplySettings(_settings);
+            }
         }
     }
 
@@ -147,15 +187,16 @@ public sealed partial class MainWindow : Window
         {
             _settings.Save();
         }
+        ApplyCurrentTheme();
         LibraryViewControl.UpdateSettings(_settings);
         foreach (var tab in _openTabs.Values)
         {
-            if (tab.Content is WorkspaceView ws)
-            {
-                ws.ApplySettings(_settings);
-            }
+            if (tab.Content is WorkspaceView ws) ws.ApplySettings(_settings);
         }
-        _splitWorkspace?.ApplySettings(_settings);
+        foreach (var tab in _splitTabs.Values)
+        {
+            if (tab.Content is WorkspaceView ws) ws.ApplySettings(_settings);
+        }
     }
 
     private void OpenNotebookInTab(Guid documentId)
@@ -174,7 +215,7 @@ public sealed partial class MainWindow : Window
         var doc = _store.LoadDocument(documentId) ?? DocumentModel.CreateDefault();
         var workspace = new WorkspaceView(_store, doc, showHudByDefault, _settings);
         workspace.SettingsRequested += OpenSettingsDialogAsync;
-        workspace.SplitViewRequested += () => _ = PromptOpenSplitViewAsync(documentId);
+        workspace.SplitViewRequested += ToggleSplitView;
         workspace.SettingsChanged += OnWorkspaceSettingsMutated;
 
         var tab = new TabViewItem
@@ -186,8 +227,18 @@ public sealed partial class MainWindow : Window
             Tag = documentId
         };
 
+        // Middle-mouse-click to close tab
+        tab.PointerPressed += (_, e) =>
+        {
+            if (e.GetCurrentPoint(tab).Properties.IsMiddleButtonPressed)
+            {
+                CloseTabInternal(tab);
+                e.Handled = true;
+            }
+        };
+
         // Right-click context menu on Document Tabs
-        var tabMenu = new MenuFlyout();
+        var tabMenu = new MenuFlyout { MenuFlyoutPresenterStyle = ThemeHelper.GetStyle("UnifiedMenuFlyoutPresenterStyle") };
         var splitItem = new MenuFlyoutItem { Text = "Open in Split View" };
         splitItem.Click += (_, _) => OpenDocumentInSplitView(documentId);
         tabMenu.Items.Add(splitItem);
@@ -256,16 +307,22 @@ public sealed partial class MainWindow : Window
             Content = box,
             PrimaryButtonText = "Save",
             CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = Content.XamlRoot
+            DefaultButton = ContentDialogButton.Primary
         };
+        ThemeHelper.StyleDialog(dlg, RootSplitGrid);
         if (await dlg.ShowAsync() == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(box.Text))
         {
             string trimmed = box.Text.Trim();
             _store.RenameNotebook(docId, trimmed);
             tab.Header = trimmed;
             workspace.UpdateTitle(trimmed);
+            if (_splitTabs.TryGetValue(docId, out var splitTab))
+            {
+                splitTab.Header = trimmed;
+                if (splitTab.Content is WorkspaceView sws) sws.UpdateTitle(trimmed);
+            }
             LibraryViewControl.Refresh();
+            if (SplitViewPane.Visibility == Visibility.Visible) RefreshSplitChooserList();
         }
     }
 
@@ -275,94 +332,33 @@ public sealed partial class MainWindow : Window
         {
             CloseTabInternal(tab);
         }
-        if (_splitDocumentId == documentId)
+        if (_splitTabs.TryGetValue(documentId, out var splitTab))
+        {
+            CloseSplitTabInternal(splitTab);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Symmetric Dual-Pane Split View (Full TabView + Embedded Document Chooser)
+    // -------------------------------------------------------------------------
+
+    private void ToggleSplitView()
+    {
+        if (SplitViewPane.Visibility == Visibility.Visible)
         {
             CloseSplitView();
         }
-    }
-
-    // -------------------------------------------------------------------------
-    // Split View (Side-by-Side Two Documents)
-    // -------------------------------------------------------------------------
-
-    private async Task PromptOpenSplitViewAsync(Guid currentDocumentId)
-    {
-        if (Content?.XamlRoot == null) return;
-
-        var notebooks = _store.ListNotebooks(allActive: true);
-        var list = new ListView
+        else
         {
-            MaxHeight = 320,
-            SelectionMode = ListViewSelectionMode.Single
-        };
-
-        var items = new List<(Guid? Id, string Label)>();
-        foreach (var nb in notebooks)
-        {
-            string suffix = nb.Id == currentDocumentId ? " (Current)" : string.Empty;
-            items.Add((nb.Id, $"{nb.Title}{suffix}"));
-        }
-        items.Add((null, "+ New QuickNote in Split View"));
-
-        foreach (var item in items)
-        {
-            list.Items.Add(item.Label);
-        }
-        if (items.Count > 0)
-        {
-            int defaultIdx = items.FindIndex(x => x.Id.HasValue && x.Id.Value != currentDocumentId);
-            list.SelectedIndex = defaultIdx >= 0 ? defaultIdx : 0;
-        }
-
-        var dlg = new ContentDialog
-        {
-            Title = "Open in Split View",
-            Content = list,
-            PrimaryButtonText = "Open Right Pane",
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = Content.XamlRoot
-        };
-
-        if (await dlg.ShowAsync() == ContentDialogResult.Primary && list.SelectedIndex >= 0 && list.SelectedIndex < items.Count)
-        {
-            var chosen = items[list.SelectedIndex];
-            if (chosen.Id.HasValue)
-            {
-                OpenDocumentInSplitView(chosen.Id.Value);
-            }
-            else
-            {
-                var nb = new NotebookModel
-                {
-                    Title = $"QuickNote {DateTime.Now:MMM d, HH:mm}",
-                    PaperTemplate = _settings.DefaultPaperTemplate,
-                    PaperColor = _settings.DefaultPaperColor,
-                    PageSize = _settings.DefaultPageSize,
-                    CanvasMode = _settings.DefaultCanvasMode
-                };
-                var created = _store.CreateNotebook(nb, initialPageCount: 1);
-                LibraryViewControl.Refresh();
-                OpenDocumentInSplitView(created.Id);
-            }
+            ShowSplitViewPane();
+            RefreshSplitChooserList();
+            SplitTabView.SelectedItem = SplitChooserTabItem;
         }
     }
 
-    private void OpenDocumentInSplitView(Guid documentId)
+    private void ShowSplitViewPane()
     {
-        CloseSplitView();
-
-        var doc = _store.LoadDocument(documentId) ?? DocumentModel.CreateDefault();
-        var secondary = new WorkspaceView(_store, doc, _settings.ShowTelemetryHudByDefault, _settings);
-        secondary.SettingsRequested += OpenSettingsDialogAsync;
-        secondary.SplitViewRequested += CloseSplitView;
-        secondary.SettingsChanged += OnWorkspaceSettingsMutated;
-
-        _splitWorkspace = secondary;
-        _splitDocumentId = documentId;
-        TxtSplitViewTitle.Text = doc.Title;
-        SplitViewHost.Content = secondary;
-
+        if (SplitViewPane.Visibility == Visibility.Visible) return;
         PrimaryPaneColumn.Width = new GridLength(1, GridUnitType.Star);
         SplitPaneColumn.MinWidth = 340;
         SplitPaneColumn.Width = new GridLength(1, GridUnitType.Star);
@@ -370,15 +366,187 @@ public sealed partial class MainWindow : Window
         SplitViewPane.Visibility = Visibility.Visible;
     }
 
+    private void OpenDocumentInSplitView(Guid documentId)
+    {
+        ShowSplitViewPane();
+
+        if (_splitTabs.TryGetValue(documentId, out var existing))
+        {
+            SplitTabView.SelectedItem = existing;
+            return;
+        }
+
+        var doc = _store.LoadDocument(documentId) ?? DocumentModel.CreateDefault();
+        var secondary = new WorkspaceView(_store, doc, _settings.ShowTelemetryHudByDefault, _settings);
+        secondary.SettingsRequested += OpenSettingsDialogAsync;
+        secondary.SplitViewRequested += CloseSplitView;
+        secondary.SettingsChanged += OnWorkspaceSettingsMutated;
+
+        var tab = new TabViewItem
+        {
+            Header = doc.Title,
+            IsClosable = true,
+            IconSource = new SymbolIconSource { Symbol = doc.PdfPath != null ? Symbol.Document : Symbol.Edit },
+            Content = secondary,
+            Tag = documentId
+        };
+
+        // Middle-mouse-click to close split tab
+        tab.PointerPressed += (_, e) =>
+        {
+            if (e.GetCurrentPoint(tab).Properties.IsMiddleButtonPressed)
+            {
+                CloseSplitTabInternal(tab);
+                e.Handled = true;
+            }
+        };
+
+        var tabMenu = new MenuFlyout { MenuFlyoutPresenterStyle = ThemeHelper.GetStyle("UnifiedMenuFlyoutPresenterStyle") };
+        var closeItem = new MenuFlyoutItem { Text = "Close Tab" };
+        closeItem.Click += (_, _) => CloseSplitTabInternal(tab);
+        tabMenu.Items.Add(closeItem);
+
+        var openLeftItem = new MenuFlyoutItem { Text = "Open in Left Pane" };
+        openLeftItem.Click += (_, _) => OpenNotebookInTab(documentId);
+        tabMenu.Items.Add(openLeftItem);
+
+        tab.ContextFlyout = tabMenu;
+
+        _splitTabs[documentId] = tab;
+        SplitTabView.TabItems.Add(tab);
+        SplitTabView.SelectedItem = tab;
+    }
+
+    private void RefreshSplitChooserList()
+    {
+        SplitChooserListHost.Children.Clear();
+        string query = SplitChooserSearchBox.Text?.Trim() ?? string.Empty;
+        var notebooks = _store.ListNotebooks(allActive: true);
+
+        int shown = 0;
+        foreach (var nb in notebooks)
+        {
+            if (!string.IsNullOrEmpty(query) && !nb.Title.Contains(query, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var capturedId = nb.Id;
+            var coverColor = Color.FromArgb(
+                255,
+                (byte)((nb.CoverColorArgb >> 16) & 0xFF),
+                (byte)((nb.CoverColorArgb >> 8) & 0xFF),
+                (byte)(nb.CoverColorArgb & 0xFF));
+
+            var card = new Border
+            {
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(12, 10, 12, 10),
+                Background = ThemeHelper.GetBrush(RootSplitGrid, "AppSurfaceElevatedBrush"),
+                BorderBrush = ThemeHelper.GetBrush(RootSplitGrid, "AppBorderHairlineBrush"),
+                BorderThickness = new Thickness(1)
+            };
+
+            var row = new Grid();
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var swatch = new Border
+            {
+                Width = 10,
+                Height = 32,
+                CornerRadius = new CornerRadius(5),
+                Background = new SolidColorBrush(coverColor),
+                Margin = new Thickness(0, 0, 12, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(swatch, 0);
+            row.Children.Add(swatch);
+
+            var info = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+            info.Children.Add(new TextBlock
+            {
+                Text = nb.Title,
+                FontSize = 13.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = ThemeHelper.GetBrush(RootSplitGrid, "AppTextPrimaryBrush"),
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            info.Children.Add(new TextBlock
+            {
+                Text = nb.PdfPath != null ? "PDF Document" : $"{nb.PageSize} · {nb.PaperTemplate}",
+                FontSize = 11.5,
+                Foreground = ThemeHelper.GetBrush(RootSplitGrid, "AppTextMutedBrush")
+            });
+            Grid.SetColumn(info, 1);
+            row.Children.Add(info);
+
+            var openIcon = new FontIcon
+            {
+                Glyph = "\uE8A7",
+                FontSize = 13,
+                Foreground = ThemeHelper.GetBrush(RootSplitGrid, "AppTextMutedBrush"),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(openIcon, 2);
+            row.Children.Add(openIcon);
+
+            card.Child = row;
+            card.Tapped += (_, _) => OpenDocumentInSplitView(capturedId);
+            SplitChooserListHost.Children.Add(card);
+            shown++;
+        }
+
+        if (shown == 0)
+        {
+            SplitChooserListHost.Children.Add(new TextBlock
+            {
+                Text = string.IsNullOrEmpty(query)
+                    ? "No notebooks yet. Click QuickNote above to start one."
+                    : "No matching notebooks found.",
+                FontSize = 12.5,
+                Foreground = ThemeHelper.GetBrush(RootSplitGrid, "AppTextMutedBrush"),
+                Margin = new Thickness(4, 12, 4, 0)
+            });
+        }
+    }
+
+    private void OnSplitChooserSearchChanged(object sender, TextChangedEventArgs e) =>
+        RefreshSplitChooserList();
+
+    private void OnSplitChooserQuickNoteClick(object sender, RoutedEventArgs e) =>
+        CreateAndOpenQuickNote(inSplitPane: true);
+
+    private void OnSplitTabCloseRequested(TabView sender, TabViewTabCloseRequestedEventArgs args) =>
+        CloseSplitTabInternal(args.Tab);
+
+    private void OnSplitTabSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (ReferenceEquals(SplitTabView.SelectedItem, SplitChooserTabItem))
+        {
+            RefreshSplitChooserList();
+        }
+    }
+
+    private void CloseSplitTabInternal(TabViewItem tab)
+    {
+        if (tab == SplitChooserTabItem) return;
+        if (tab.Tag is Guid docId)
+        {
+            _splitTabs.Remove(docId);
+        }
+        if (tab.Content is WorkspaceView ws)
+        {
+            ws.Dispose();
+        }
+        SplitTabView.TabItems.Remove(tab);
+    }
+
     private void CloseSplitView()
     {
-        if (_splitWorkspace != null)
+        foreach (var tab in _splitTabs.Values.ToList())
         {
-            SplitViewHost.Content = null;
-            _splitWorkspace.Dispose();
-            _splitWorkspace = null;
+            CloseSplitTabInternal(tab);
         }
-        _splitDocumentId = null;
         SplitViewSplitter.Visibility = Visibility.Collapsed;
         SplitViewPane.Visibility = Visibility.Collapsed;
         SplitPaneColumn.MinWidth = 0;
@@ -457,6 +625,10 @@ public sealed partial class MainWindow : Window
         if (args.WindowActivationState == WindowActivationState.Deactivated)
         {
             ActiveWorkspace?.OnWindowFocusLost();
+            if ((SplitTabView.SelectedItem as TabViewItem)?.Content is WorkspaceView sws)
+            {
+                sws.OnWindowFocusLost();
+            }
         }
     }
 
@@ -475,7 +647,7 @@ public sealed partial class MainWindow : Window
         }
         if (ctrl && e.Key == VirtualKey.N)
         {
-            CreateAndOpenQuickNote();
+            CreateAndOpenQuickNote(inSplitPane: false);
             e.Handled = true;
             return;
         }

@@ -83,8 +83,8 @@ public sealed class GestureArbiter
     public bool IsPenToolEraser { get; set; }
     public bool IsSpaceHeld { get; set; }
     public bool IsReadOnly { get; set; }
-    public PenButtonAction PenButton1Action { get; set; } = PenButtonAction.Eraser;
-    public PenButtonAction PenButton2Action { get; set; } = PenButtonAction.Lasso;
+    public PenButtonAction PenButton1Action { get; set; } = PenButtonAction.Lasso;
+    public PenButtonAction PenButton2Action { get; set; } = PenButtonAction.Eraser;
 
     public ArbitratedAction Process(in RawInputSample s)
     {
@@ -100,7 +100,7 @@ public sealed class GestureArbiter
             }
             if (s.IsHorizontalWheel || s.IsShiftPressed)
             {
-                return new ArbitratedAction(ArbiterActionKind.PanDelta, deltaX: -s.WheelDelta * 0.45f, deltaY: 0, timestampUs: s.TimestampUs);
+                return new ArbitratedAction(ArbiterActionKind.PanDelta, deltaX: s.WheelDelta * 0.45f, deltaY: 0, timestampUs: s.TimestampUs);
             }
             return new ArbitratedAction(ArbiterActionKind.PanDelta, deltaX: 0, deltaY: s.WheelDelta * 0.45f, timestampUs: s.TimestampUs);
         }

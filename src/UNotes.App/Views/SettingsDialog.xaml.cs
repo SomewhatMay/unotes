@@ -8,6 +8,7 @@ namespace UNotes.App.Views;
 
 public sealed partial class SettingsDialog : ContentDialog
 {
+    private static readonly AppThemeMode[] ThemeModes = Enum.GetValues<AppThemeMode>();
     private static readonly PenButtonAction[] PenActions = Enum.GetValues<PenButtonAction>();
     private static readonly PaperTemplate[] PaperTemplates = Enum.GetValues<PaperTemplate>();
     private static readonly PaperColor[] PaperColors = Enum.GetValues<PaperColor>();
@@ -24,6 +25,21 @@ public sealed partial class SettingsDialog : ContentDialog
 
         TxtAppVersion.Text = $"v{AppSettings.AppVersion}";
 
+        foreach (var tm in ThemeModes)
+        {
+            string label = tm switch
+            {
+                AppThemeMode.System => "System (Follow Windows)",
+                AppThemeMode.Light => "Light",
+                AppThemeMode.Dark => "Dark",
+                _ => tm.ToString()
+            };
+            CmbThemeMode.Items.Add(label);
+        }
+        CmbThemeMode.SelectedIndex = Math.Max(0, Array.IndexOf(ThemeModes, _workingCopy.ThemeMode));
+
+        TglAllowOutsidePageBounds.IsOn = _workingCopy.AllowWritingOutsidePageBounds;
+
         foreach (var act in PenActions)
         {
             string label = act switch
@@ -38,8 +54,8 @@ public sealed partial class SettingsDialog : ContentDialog
             CmbPenButton1.Items.Add(label);
             CmbPenButton2.Items.Add(label);
         }
-        CmbPenButton1.SelectedIndex = Array.IndexOf(PenActions, _workingCopy.PenButton1Action);
-        CmbPenButton2.SelectedIndex = Array.IndexOf(PenActions, _workingCopy.PenButton2Action);
+        CmbPenButton1.SelectedIndex = Math.Max(0, Array.IndexOf(PenActions, _workingCopy.PenButton1Action));
+        CmbPenButton2.SelectedIndex = Math.Max(0, Array.IndexOf(PenActions, _workingCopy.PenButton2Action));
 
         SldStabilization.Value = Math.Round(_workingCopy.StabilizationStrength * 100.0);
         UpdateStabilizationLabel(SldStabilization.Value);
@@ -84,6 +100,8 @@ public sealed partial class SettingsDialog : ContentDialog
 
     private void OnPrimaryButtonClick(ContentDialog sender, ContentDialogButtonClickEventArgs args)
     {
+        _workingCopy.ThemeMode = ThemeModes[Math.Clamp(CmbThemeMode.SelectedIndex, 0, ThemeModes.Length - 1)];
+        _workingCopy.AllowWritingOutsidePageBounds = TglAllowOutsidePageBounds.IsOn;
         _workingCopy.PenButton1Action = PenActions[Math.Clamp(CmbPenButton1.SelectedIndex, 0, PenActions.Length - 1)];
         _workingCopy.PenButton2Action = PenActions[Math.Clamp(CmbPenButton2.SelectedIndex, 0, PenActions.Length - 1)];
         _workingCopy.StabilizationStrength = Math.Clamp(SldStabilization.Value / 100.0, 0.0, 1.0);

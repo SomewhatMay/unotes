@@ -14,8 +14,8 @@ public sealed class Phase2CTests
     {
         var defaults = new AppSettings();
         Assert.Equal("1.0.0-beta", AppSettings.AppVersion);
-        Assert.Equal(PenButtonAction.Eraser, defaults.PenButton1Action);
-        Assert.Equal(PenButtonAction.Lasso, defaults.PenButton2Action);
+        Assert.Equal(PenButtonAction.Lasso, defaults.PenButton1Action);
+        Assert.Equal(PenButtonAction.Eraser, defaults.PenButton2Action);
         Assert.Equal(0.35, defaults.StabilizationStrength, 3);
         Assert.Equal(PaperTemplate.Ruled, defaults.DefaultPaperTemplate);
         Assert.True(defaults.DefaultZoomAutoAdvance);
@@ -52,8 +52,8 @@ public sealed class Phase2CTests
             // Corrupt JSON gracefully falls back to defaults
             File.WriteAllText(tempPath, "{ not-valid-json");
             var fallback = AppSettings.Load(tempPath);
-            Assert.Equal(PenButtonAction.Eraser, fallback.PenButton1Action);
-            Assert.Equal(PenButtonAction.Lasso, fallback.PenButton2Action);
+            Assert.Equal(PenButtonAction.Lasso, fallback.PenButton1Action);
+            Assert.Equal(PenButtonAction.Eraser, fallback.PenButton2Action);
         }
         finally
         {
