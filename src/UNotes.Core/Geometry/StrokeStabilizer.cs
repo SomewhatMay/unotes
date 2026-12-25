@@ -20,7 +20,7 @@ public sealed class StrokeStabilizer
     private float _prevPressure;
     private long _prevTimestampUs;
 
-    public StrokeStabilizer(double minCutoff = 1.5, double beta = 0.015, double dCutoff = 1.0)
+    public StrokeStabilizer(double minCutoff = 18.0, double beta = 0.08, double dCutoff = 1.0)
     {
         _minCutoff = minCutoff;
         _beta = beta;

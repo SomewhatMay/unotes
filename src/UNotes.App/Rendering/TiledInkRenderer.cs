@@ -20,8 +20,17 @@ namespace UNotes.App.Rendering;
 /// </summary>
 public sealed class TiledInkRenderer : IDisposable
 {
-    public const int TileSize = TileKey.TileSizePx; // 512
-    private const long BytesPerCompositeTile = (long)TileSize * TileSize * 4L; // 1 MB per cached composited tile
+    public const int TileSize = TileKey.TileSizePx; // 512 DIPs
+
+    private long BytesPerCompositeTile
+    {
+        get
+        {
+            double dpiScale = _mainDpi / 96.0;
+            long px = (long)Math.Ceiling(TileSize * dpiScale);
+            return px * px * 4L;
+        }
+    }
 
     private sealed class TileLayers : IDisposable
     {
@@ -79,9 +88,11 @@ public sealed class TiledInkRenderer : IDisposable
 
     public void ResizeMain(float width, float height, float dpi)
     {
+        float newDpi = Math.Max(96, dpi);
+        bool dpiChanged = Math.Abs(newDpi - _mainDpi) > 0.1f;
         _mainWidth = Math.Max(64, width);
         _mainHeight = Math.Max(64, height);
-        _mainDpi = Math.Max(96, dpi);
+        _mainDpi = newDpi;
 
         if (_device == null)
         {
@@ -92,6 +103,15 @@ public sealed class TiledInkRenderer : IDisposable
         if (_mainSwapChain != null)
         {
             _mainSwapChain.ResizeBuffers(_mainWidth, _mainHeight, _mainDpi);
+        }
+
+        if (dpiChanged)
+        {
+            _tileCache.Clear();
+            _scratchPaper?.Dispose();
+            _scratchHighlighter?.Dispose();
+            _scratchPaper = new CanvasRenderTarget(_device, TileSize, TileSize, _mainDpi);
+            _scratchHighlighter = new CanvasRenderTarget(_device, TileSize, TileSize, _mainDpi);
         }
     }
 
@@ -187,8 +207,8 @@ public sealed class TiledInkRenderer : IDisposable
         _device = null;
 
         _device = new CanvasDevice(forceSoftwareRenderer: false);
-        _scratchPaper = new CanvasRenderTarget(_device, TileSize, TileSize, 96.0f);
-        _scratchHighlighter = new CanvasRenderTarget(_device, TileSize, TileSize, 96.0f);
+        _scratchPaper = new CanvasRenderTarget(_device, TileSize, TileSize, _mainDpi);
+        _scratchHighlighter = new CanvasRenderTarget(_device, TileSize, TileSize, _mainDpi);
         RestorePdfBitmap();
 
         _mainSwapChain = new CanvasSwapChain(_device, _mainWidth, _mainHeight, _mainDpi);
@@ -287,7 +307,7 @@ public sealed class TiledInkRenderer : IDisposable
 
     private TileLayers BuildTile(TileKey key, RTreeIndex spatialIndex, PaperTemplate template, CanvasMode mode)
     {
-        var composite = new CanvasRenderTarget(_device!, TileSize, TileSize, 96.0f);
+        var composite = new CanvasRenderTarget(_device!, TileSize, TileSize, _mainDpi);
         var worldRect = key.GetWorldRect();
         float scale = (float)key.LodBucket;
 

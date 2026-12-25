@@ -79,7 +79,17 @@ public sealed class UiThreadInputAdapter : IInkInputAdapter
     private void OnPointerReleased(object sender, PointerRoutedEventArgs e)
     {
         _panel.ReleasePointerCapture(e.Pointer);
-        EmitPoint(e.GetCurrentPoint(_panel), PointerAction.Released, e.KeyModifiers);
+        var list = e.GetIntermediatePoints(_panel);
+        if (list != null && list.Count > 1)
+        {
+            for (int i = list.Count - 1; i >= 1; i--)
+                EmitPoint(list[i], PointerAction.Moved, e.KeyModifiers);
+            EmitPoint(list[0], PointerAction.Released, e.KeyModifiers);
+        }
+        else
+        {
+            EmitPoint(e.GetCurrentPoint(_panel), PointerAction.Released, e.KeyModifiers);
+        }
     }
 
     private void OnPointerCanceled(object sender, PointerRoutedEventArgs e)
@@ -108,7 +118,9 @@ public sealed class UiThreadInputAdapter : IInkInputAdapter
             _ => InputDeviceKind.Mouse
         };
 
-        long tsUs = (long)(Stopwatch.GetTimestamp() * 1_000_000.0 / Stopwatch.Frequency);
+        long tsUs = pt.Timestamp > 0
+            ? (long)pt.Timestamp
+            : (long)(Stopwatch.GetTimestamp() * 1_000_000.0 / Stopwatch.Frequency);
         _writer.TryWrite(new RawInputSample(
             pt.PointerId,
             kind,

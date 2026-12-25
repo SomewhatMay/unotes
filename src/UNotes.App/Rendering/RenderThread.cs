@@ -313,6 +313,18 @@ public sealed class RenderThread : IDisposable
             {
                 if (_wetPoints.Count > 0)
                 {
+                    // Append the exact unfiltered lift-off point so fast strokes (e.g. closing an 'O')
+                    // never stop short of where the pen actually left the glass.
+                    var (wx, wy) = _mainCamera.ScreenToWorld(action.ScreenX, action.ScreenY);
+                    var last = _wetPoints[_wetPoints.Count - 1];
+                    double dx = wx - last.X;
+                    double dy = wy - last.Y;
+                    if (dx * dx + dy * dy > 0.01)
+                    {
+                        float endPressure = action.Pressure > 0.05f ? action.Pressure : Math.Max(0.15f, last.Pressure * 0.65f);
+                        _wetPoints.Add((wx, wy, endPressure, action.TiltX, action.TiltY, action.TimestampUs));
+                    }
+
                     var committed = BuildStrokeFromWetPoints();
                     _strokes.Add(committed);
                     _spatialIndex.Insert(committed);

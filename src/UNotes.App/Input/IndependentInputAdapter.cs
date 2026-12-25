@@ -145,7 +145,20 @@ public sealed class IndependentInputAdapter : IInkInputAdapter
 
     private void OnPointerReleased(InputPointerSource sender, PointerEventArgs args)
     {
-        EmitPoint(args.CurrentPoint, PointerAction.Released, args.KeyModifiers);
+        var intermediates = args.GetIntermediatePoints();
+        if (intermediates != null && intermediates.Count > 1)
+        {
+            // Drain any remaining high-speed coalesced points bundled with lift-off (oldest-first)
+            for (int i = intermediates.Count - 1; i >= 1; i--)
+            {
+                EmitPoint(intermediates[i], PointerAction.Moved, args.KeyModifiers);
+            }
+            EmitPoint(intermediates[0], PointerAction.Released, args.KeyModifiers);
+        }
+        else
+        {
+            EmitPoint(args.CurrentPoint, PointerAction.Released, args.KeyModifiers);
+        }
     }
 
     private void OnPointerCaptureLost(InputPointerSource sender, PointerEventArgs args)
@@ -168,7 +181,10 @@ public sealed class IndependentInputAdapter : IInkInputAdapter
             _ => InputDeviceKind.Mouse
         };
 
-        long tsUs = (long)(Stopwatch.GetTimestamp() * 1_000_000.0 / Stopwatch.Frequency);
+        // Use the hardware digitizer microsecond timestamp so coalesced 240Hz packets have real dt
+        long tsUs = pt.Timestamp > 0
+            ? (long)pt.Timestamp
+            : (long)(Stopwatch.GetTimestamp() * 1_000_000.0 / Stopwatch.Frequency);
         var sample = new RawInputSample(
             pt.PointerId,
             kind,
