@@ -143,6 +143,10 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _renderThread.Commands.TryWrite(new SetCanvasModeCmd(_document.CanvasMode));
         _renderThread.Commands.TryWrite(new SetPaperStyleCmd(_document.PaperTemplate, _document.PaperColor));
         _renderThread.Commands.TryWrite(new SetPagesCmd(_document.Pages.ToList(), _document.ScrollDirection));
+        if (_document.CanvasMode == CanvasMode.FixedPages)
+        {
+            _renderThread.Commands.TryWrite(new NavigateToPageCmd(0));
+        }
         PushActivePenStyle();
 
         var existingStrokes = _document.Pages.SelectMany(p => p.Strokes).Where(s => !s.IsDeleted).ToList();

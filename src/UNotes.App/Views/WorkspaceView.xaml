@@ -79,6 +79,7 @@
             <Border
                 x:Name="FloatingToolbar"
                 AutomationProperties.AutomationId="FloatingToolbar"
+                RequestedTheme="Dark"
                 HorizontalAlignment="Center"
                 VerticalAlignment="Top"
                 Margin="12,12,12,0"
@@ -290,13 +291,13 @@
 
                             <!-- 3 Quick-Access Thickness Presets + Slider -->
                             <Button x:Name="BtnThickness0" AutomationProperties.AutomationId="ThicknessPreset0" Width="28" Height="28" Padding="0" CornerRadius="8" ToolTipService.ToolTip="Thin" Click="OnThickness0Click">
-                                <Ellipse Width="5" Height="5" Fill="#1E293B" />
+                                <Ellipse Width="5" Height="5" Fill="#F8FAFC" />
                             </Button>
                             <Button x:Name="BtnThickness1" AutomationProperties.AutomationId="ThicknessPreset1" Width="28" Height="28" Padding="0" CornerRadius="8" ToolTipService.ToolTip="Medium" Click="OnThickness1Click">
-                                <Ellipse Width="9" Height="9" Fill="#1E293B" />
+                                <Ellipse Width="9" Height="9" Fill="#F8FAFC" />
                             </Button>
                             <Button x:Name="BtnThickness2" AutomationProperties.AutomationId="ThicknessPreset2" Width="28" Height="28" Padding="0" CornerRadius="8" ToolTipService.ToolTip="Thick" Click="OnThickness2Click">
-                                <Ellipse Width="13" Height="13" Fill="#1E293B" />
+                                <Ellipse Width="13" Height="13" Fill="#F8FAFC" />
                             </Button>
                             <Button Padding="6,5" CornerRadius="8" ToolTipService.ToolTip="Adjust Thickness">
                                 <FontIcon Glyph="&#xE9E9;" FontSize="12" />
@@ -412,6 +413,7 @@
             <Border
                 x:Name="ZoomWindowHost"
                 AutomationProperties.AutomationId="ZoomWindowHost"
+                RequestedTheme="Dark"
                 Visibility="Collapsed"
                 HorizontalAlignment="Right"
                 VerticalAlignment="Bottom"

@@ -82,13 +82,17 @@ public sealed class GestureArbiter
     {
         long nowMs = Environment.TickCount64;
 
-        // Wheel zoom / vertical scroll
+        // Wheel zoom / vertical & horizontal scroll
         if (s.Action == PointerAction.WheelChanged)
         {
             if (s.IsCtrlPressed)
             {
                 float factor = s.WheelDelta > 0 ? 1.12f : 1.0f / 1.12f;
                 return new ArbitratedAction(ArbiterActionKind.ZoomAt, s.ScreenX, s.ScreenY, zoomFactor: factor, timestampUs: s.TimestampUs);
+            }
+            if (s.IsHorizontalWheel || s.IsShiftPressed)
+            {
+                return new ArbitratedAction(ArbiterActionKind.PanDelta, deltaX: -s.WheelDelta * 0.45f, deltaY: 0, timestampUs: s.TimestampUs);
             }
             return new ArbitratedAction(ArbiterActionKind.PanDelta, deltaX: 0, deltaY: s.WheelDelta * 0.45f, timestampUs: s.TimestampUs);
         }
@@ -274,6 +278,7 @@ public sealed class GestureArbiter
 
         if (s.Action == PointerAction.Moved && _activeTouches.ContainsKey(s.PointerId))
         {
+            var prev = _activeTouches[s.PointerId];
             _activeTouches[s.PointerId] = (s.ScreenX, s.ScreenY);
             if (_inTwoFingerGesture && _activeTouches.Count == 2)
             {
@@ -291,6 +296,12 @@ public sealed class GestureArbiter
                     return new ArbitratedAction(ArbiterActionKind.ZoomAt, midX, midY, dx, dy, zoomFactor: zoomFactor, timestampUs: s.TimestampUs);
                 }
                 return new ArbitratedAction(ArbiterActionKind.PanDelta, midX, midY, dx, dy, timestampUs: s.TimestampUs);
+            }
+            if (IsReadOnly && _activeTouches.Count == 1)
+            {
+                float dx = s.ScreenX - prev.X;
+                float dy = s.ScreenY - prev.Y;
+                return new ArbitratedAction(ArbiterActionKind.PanDelta, s.ScreenX, s.ScreenY, dx, dy, timestampUs: s.TimestampUs);
             }
         }
 

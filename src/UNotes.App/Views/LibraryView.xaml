@@ -50,6 +50,7 @@
                         AutomationProperties.AutomationId="NavDocuments"
                         HorizontalAlignment="Stretch"
                         HorizontalContentAlignment="Left"
+                        BorderThickness="0"
                         CornerRadius="8"
                         Padding="12,9"
                         Click="OnNavDocumentsClick">
@@ -64,6 +65,7 @@
                         AutomationProperties.AutomationId="NavFavorites"
                         HorizontalAlignment="Stretch"
                         HorizontalContentAlignment="Left"
+                        BorderThickness="0"
                         CornerRadius="8"
                         Padding="12,9"
                         Click="OnNavFavoritesClick">
@@ -78,6 +80,7 @@
                         AutomationProperties.AutomationId="NavTrash"
                         HorizontalAlignment="Stretch"
                         HorizontalContentAlignment="Left"
+                        BorderThickness="0"
                         CornerRadius="8"
                         Padding="12,9"
                         Click="OnNavTrashClick">

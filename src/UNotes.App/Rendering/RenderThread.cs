@@ -276,8 +276,11 @@ public sealed class RenderThread : IDisposable
                 if (_mainCamera.Mode == CanvasMode.FixedPages && _pageLayout.Layouts.Count > 0)
                 {
                     var rect = _pageLayout.GetPageRect(nav.PageIndex);
-                    _mainCamera.WorldX = rect.MinX - Math.Max(0, (_mainCamera.ViewportWidthDip / _mainCamera.Zoom - rect.Width) * 0.5);
-                    _mainCamera.WorldY = rect.MinY - 20.0;
+                    double viewportWorldWidth = _mainCamera.ViewportWidthDip / _mainCamera.Zoom;
+                    _mainCamera.WorldX = viewportWorldWidth >= rect.Width
+                        ? rect.MinX + (rect.Width - viewportWorldWidth) * 0.5
+                        : rect.MinX - (16.0 / _mainCamera.Zoom);
+                    _mainCamera.WorldY = rect.MinY - (84.0 / _mainCamera.Zoom);
                 }
                 break;
 
@@ -592,6 +595,10 @@ public sealed class RenderThread : IDisposable
                 break;
 
             case ArbiterActionKind.ZoomAt:
+                if (action.DeltaX != 0 || action.DeltaY != 0)
+                {
+                    _mainCamera.PanByScreenDelta(action.DeltaX, action.DeltaY);
+                }
                 _mainCamera.SetZoom(_mainCamera.Zoom * action.ZoomFactor, action.ScreenX, action.ScreenY);
                 break;
         }

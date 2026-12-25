@@ -168,6 +168,7 @@ public sealed class IndependentInputAdapter : IInkInputAdapter
 
     private void OnPointerWheelChanged(InputPointerSource sender, PointerEventArgs args)
     {
+        args.Handled = true;
         EmitPoint(args.CurrentPoint, PointerAction.WheelChanged, args.KeyModifiers);
     }
 
@@ -200,7 +201,9 @@ public sealed class IndependentInputAdapter : IInkInputAdapter
             modifiers.HasFlag(VirtualKeyModifiers.Control),
             _isSpaceHeld(),
             props.MouseWheelDelta,
-            tsUs);
+            tsUs,
+            props.IsHorizontalMouseWheel,
+            modifiers.HasFlag(VirtualKeyModifiers.Shift));
 
         _writer.TryWrite(sample);
     }

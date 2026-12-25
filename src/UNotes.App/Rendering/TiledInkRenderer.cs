@@ -800,6 +800,7 @@ public sealed class TiledInkRenderer : IDisposable
             if (count < 3) return null;
 
             using var pb = new CanvasPathBuilder(_device);
+            pb.SetFilledRegionDetermination(CanvasFilledRegionDetermination.Winding);
             pb.BeginFigure(rented[0]);
             for (int i = 1; i < count; i++)
             {
@@ -851,6 +852,7 @@ public sealed class TiledInkRenderer : IDisposable
             if (count < 3) return;
 
             using var pb = new CanvasPathBuilder(_device!);
+            pb.SetFilledRegionDetermination(CanvasFilledRegionDetermination.Winding);
             pb.BeginFigure(rented[0]);
             for (int i = 1; i < count; i++)
             {

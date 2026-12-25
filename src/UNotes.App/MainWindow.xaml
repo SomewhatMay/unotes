@@ -6,10 +6,13 @@
     xmlns:views="using:UNotes.App.Views"
     Title="uNotes">
 
-    <Grid Background="#F4F6FA">
+    <Grid Background="#F4F6FA" RequestedTheme="Light">
         <TabView
             x:Name="MainTabView"
             AutomationProperties.AutomationId="MainTabView"
+            HorizontalAlignment="Stretch"
+            VerticalAlignment="Stretch"
+            VerticalContentAlignment="Stretch"
             IsAddTabButtonVisible="True"
             AddTabButtonClick="OnAddTabButtonClick"
             TabCloseRequested="OnTabCloseRequested"
