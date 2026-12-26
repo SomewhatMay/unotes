@@ -13,12 +13,31 @@ public enum PenButtonAction : byte
     Pan = 4
 }
 
+public sealed class FavoritePenSlot
+{
+    public string Name { get; set; } = "Black Fountain 2.6";
+    public StrokeTool Tool { get; set; } = StrokeTool.FountainPen;
+    public uint ColorArgb { get; set; } = 0xFF1A1A2E;
+    public float Width { get; set; } = 2.6f;
+    public bool HighlighterSnap { get; set; }
+
+    public FavoritePenSlot Clone() => new()
+    {
+        Name = Name,
+        Tool = Tool,
+        ColorArgb = ColorArgb,
+        Width = Width,
+        HighlighterSnap = HighlighterSnap
+    };
+}
+
 /// <summary>
 /// Locally persisted user preferences stored at %LOCALAPPDATA%\uNotes\settings.json.
 /// </summary>
 public sealed class AppSettings
 {
     public const string AppVersion = "1.0.0-beta";
+    public const int MaxFavoritePenSlots = 5;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -29,12 +48,42 @@ public sealed class AppSettings
     public PenButtonAction PenButton1Action { get; set; } = PenButtonAction.Eraser;
     public PenButtonAction PenButton2Action { get; set; } = PenButtonAction.Lasso;
     public double StabilizationStrength { get; set; } = 0.35;
+    public bool EnableSmartInkGestures { get; set; } = true;
+    public List<FavoritePenSlot> FavoritePenSlots { get; set; } = CreateDefaultFavoritePenSlots();
     public PaperTemplate DefaultPaperTemplate { get; set; } = PaperTemplate.Ruled;
     public PaperColor DefaultPaperColor { get; set; } = PaperColor.White;
     public PageSize DefaultPageSize { get; set; } = PageSize.A4;
     public CanvasMode DefaultCanvasMode { get; set; } = CanvasMode.FixedPages;
     public bool DefaultZoomAutoAdvance { get; set; } = true;
     public bool ShowTelemetryHudByDefault { get; set; }
+
+    public static List<FavoritePenSlot> CreateDefaultFavoritePenSlots() => new()
+    {
+        new FavoritePenSlot
+        {
+            Name = "Black Fountain 2.6",
+            Tool = StrokeTool.FountainPen,
+            ColorArgb = 0xFF1A1A2E,
+            Width = 2.6f,
+            HighlighterSnap = false
+        },
+        new FavoritePenSlot
+        {
+            Name = "Blue Ball 2.2",
+            Tool = StrokeTool.BallPen,
+            ColorArgb = 0xFF2563EB,
+            Width = 2.2f,
+            HighlighterSnap = false
+        },
+        new FavoritePenSlot
+        {
+            Name = "Yellow Highlighter 16.0",
+            Tool = StrokeTool.Highlighter,
+            ColorArgb = 0x66FFE600,
+            Width = 16.0f,
+            HighlighterSnap = true
+        }
+    };
 
     public static string DefaultSettingsPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -55,6 +104,7 @@ public sealed class AppSettings
                 return new AppSettings();
 
             loaded.StabilizationStrength = Math.Clamp(loaded.StabilizationStrength, 0.0, 1.0);
+            loaded.NormalizeFavoritePenSlots();
             return loaded;
         }
         catch
@@ -67,6 +117,7 @@ public sealed class AppSettings
     {
         string target = string.IsNullOrWhiteSpace(path) ? DefaultSettingsPath : path;
         StabilizationStrength = Math.Clamp(StabilizationStrength, 0.0, 1.0);
+        NormalizeFavoritePenSlots();
         string? dir = Path.GetDirectoryName(target);
         if (!string.IsNullOrEmpty(dir))
         {
@@ -74,6 +125,27 @@ public sealed class AppSettings
         }
         string json = JsonSerializer.Serialize(this, JsonOptions);
         File.WriteAllText(target, json);
+    }
+
+    public void NormalizeFavoritePenSlots()
+    {
+        if (FavoritePenSlots == null || FavoritePenSlots.Count == 0)
+        {
+            FavoritePenSlots = CreateDefaultFavoritePenSlots();
+            return;
+        }
+        if (FavoritePenSlots.Count > MaxFavoritePenSlots)
+        {
+            FavoritePenSlots.RemoveRange(MaxFavoritePenSlots, FavoritePenSlots.Count - MaxFavoritePenSlots);
+        }
+        for (int i = 0; i < FavoritePenSlots.Count; i++)
+        {
+            FavoritePenSlots[i].Width = Math.Clamp(FavoritePenSlots[i].Width, 0.5f, 40.0f);
+            if (string.IsNullOrWhiteSpace(FavoritePenSlots[i].Name))
+            {
+                FavoritePenSlots[i].Name = $"{FavoritePenSlots[i].Tool} {FavoritePenSlots[i].Width:F1}";
+            }
+        }
     }
 
     public (double MinCutoff, double Beta, bool Enabled) GetStabilizerParams()
@@ -93,6 +165,8 @@ public sealed class AppSettings
         PenButton1Action = PenButton1Action,
         PenButton2Action = PenButton2Action,
         StabilizationStrength = StabilizationStrength,
+        EnableSmartInkGestures = EnableSmartInkGestures,
+        FavoritePenSlots = (FavoritePenSlots ?? CreateDefaultFavoritePenSlots()).Select(s => s.Clone()).ToList(),
         DefaultPaperTemplate = DefaultPaperTemplate,
         DefaultPaperColor = DefaultPaperColor,
         DefaultPageSize = DefaultPageSize,

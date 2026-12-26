@@ -16,6 +16,9 @@ public sealed partial class MainWindow : Window
     private readonly SqliteStore _store;
     private readonly string? _ephemeralDbPath;
     private readonly Dictionary<Guid, TabViewItem> _openTabs = new();
+    private WorkspaceView? _splitWorkspace;
+    private Guid? _splitDocumentId;
+    private bool _isDraggingSplitter;
     private AppSettings _settings;
     private bool _diagnosticsStarted;
 
@@ -133,7 +136,26 @@ public sealed partial class MainWindow : Window
                     ws.ApplySettings(_settings);
                 }
             }
+            _splitWorkspace?.ApplySettings(_settings);
         }
+    }
+
+    private void OnWorkspaceSettingsMutated(AppSettings updated)
+    {
+        _settings = updated;
+        if (!IsAutomatedDiagnosticsLaunch)
+        {
+            _settings.Save();
+        }
+        LibraryViewControl.UpdateSettings(_settings);
+        foreach (var tab in _openTabs.Values)
+        {
+            if (tab.Content is WorkspaceView ws)
+            {
+                ws.ApplySettings(_settings);
+            }
+        }
+        _splitWorkspace?.ApplySettings(_settings);
     }
 
     private void OpenNotebookInTab(Guid documentId)
@@ -152,6 +174,8 @@ public sealed partial class MainWindow : Window
         var doc = _store.LoadDocument(documentId) ?? DocumentModel.CreateDefault();
         var workspace = new WorkspaceView(_store, doc, showHudByDefault, _settings);
         workspace.SettingsRequested += OpenSettingsDialogAsync;
+        workspace.SplitViewRequested += () => _ = PromptOpenSplitViewAsync(documentId);
+        workspace.SettingsChanged += OnWorkspaceSettingsMutated;
 
         var tab = new TabViewItem
         {
@@ -164,6 +188,12 @@ public sealed partial class MainWindow : Window
 
         // Right-click context menu on Document Tabs
         var tabMenu = new MenuFlyout();
+        var splitItem = new MenuFlyoutItem { Text = "Open in Split View" };
+        splitItem.Click += (_, _) => OpenDocumentInSplitView(documentId);
+        tabMenu.Items.Add(splitItem);
+
+        tabMenu.Items.Add(new MenuFlyoutSeparator());
+
         var closeTabItem = new MenuFlyoutItem { Text = "Close Tab" };
         closeTabItem.Click += (_, _) => CloseTabInternal(tab);
         tabMenu.Items.Add(closeTabItem);
@@ -245,6 +275,150 @@ public sealed partial class MainWindow : Window
         {
             CloseTabInternal(tab);
         }
+        if (_splitDocumentId == documentId)
+        {
+            CloseSplitView();
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Split View (Side-by-Side Two Documents)
+    // -------------------------------------------------------------------------
+
+    private async Task PromptOpenSplitViewAsync(Guid currentDocumentId)
+    {
+        if (Content?.XamlRoot == null) return;
+
+        var notebooks = _store.ListNotebooks(allActive: true);
+        var list = new ListView
+        {
+            MaxHeight = 320,
+            SelectionMode = ListViewSelectionMode.Single
+        };
+
+        var items = new List<(Guid? Id, string Label)>();
+        foreach (var nb in notebooks)
+        {
+            string suffix = nb.Id == currentDocumentId ? " (Current)" : string.Empty;
+            items.Add((nb.Id, $"{nb.Title}{suffix}"));
+        }
+        items.Add((null, "+ New QuickNote in Split View"));
+
+        foreach (var item in items)
+        {
+            list.Items.Add(item.Label);
+        }
+        if (items.Count > 0)
+        {
+            int defaultIdx = items.FindIndex(x => x.Id.HasValue && x.Id.Value != currentDocumentId);
+            list.SelectedIndex = defaultIdx >= 0 ? defaultIdx : 0;
+        }
+
+        var dlg = new ContentDialog
+        {
+            Title = "Open in Split View",
+            Content = list,
+            PrimaryButtonText = "Open Right Pane",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = Content.XamlRoot
+        };
+
+        if (await dlg.ShowAsync() == ContentDialogResult.Primary && list.SelectedIndex >= 0 && list.SelectedIndex < items.Count)
+        {
+            var chosen = items[list.SelectedIndex];
+            if (chosen.Id.HasValue)
+            {
+                OpenDocumentInSplitView(chosen.Id.Value);
+            }
+            else
+            {
+                var nb = new NotebookModel
+                {
+                    Title = $"QuickNote {DateTime.Now:MMM d, HH:mm}",
+                    PaperTemplate = _settings.DefaultPaperTemplate,
+                    PaperColor = _settings.DefaultPaperColor,
+                    PageSize = _settings.DefaultPageSize,
+                    CanvasMode = _settings.DefaultCanvasMode
+                };
+                var created = _store.CreateNotebook(nb, initialPageCount: 1);
+                LibraryViewControl.Refresh();
+                OpenDocumentInSplitView(created.Id);
+            }
+        }
+    }
+
+    private void OpenDocumentInSplitView(Guid documentId)
+    {
+        CloseSplitView();
+
+        var doc = _store.LoadDocument(documentId) ?? DocumentModel.CreateDefault();
+        var secondary = new WorkspaceView(_store, doc, _settings.ShowTelemetryHudByDefault, _settings);
+        secondary.SettingsRequested += OpenSettingsDialogAsync;
+        secondary.SplitViewRequested += CloseSplitView;
+        secondary.SettingsChanged += OnWorkspaceSettingsMutated;
+
+        _splitWorkspace = secondary;
+        _splitDocumentId = documentId;
+        TxtSplitViewTitle.Text = doc.Title;
+        SplitViewHost.Content = secondary;
+
+        PrimaryPaneColumn.Width = new GridLength(1, GridUnitType.Star);
+        SplitPaneColumn.MinWidth = 340;
+        SplitPaneColumn.Width = new GridLength(1, GridUnitType.Star);
+        SplitViewSplitter.Visibility = Visibility.Visible;
+        SplitViewPane.Visibility = Visibility.Visible;
+    }
+
+    private void CloseSplitView()
+    {
+        if (_splitWorkspace != null)
+        {
+            SplitViewHost.Content = null;
+            _splitWorkspace.Dispose();
+            _splitWorkspace = null;
+        }
+        _splitDocumentId = null;
+        SplitViewSplitter.Visibility = Visibility.Collapsed;
+        SplitViewPane.Visibility = Visibility.Collapsed;
+        SplitPaneColumn.MinWidth = 0;
+        SplitPaneColumn.Width = new GridLength(0);
+        PrimaryPaneColumn.Width = new GridLength(1, GridUnitType.Star);
+    }
+
+    private void OnCloseSplitViewClick(object sender, RoutedEventArgs e) => CloseSplitView();
+
+    private void OnSplitterPointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        _isDraggingSplitter = true;
+        SplitViewSplitter.CapturePointer(e.Pointer);
+        e.Handled = true;
+    }
+
+    private void OnSplitterPointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_isDraggingSplitter) return;
+        double totalW = RootSplitGrid.ActualWidth;
+        if (totalW <= 720) return;
+        var pt = e.GetCurrentPoint(RootSplitGrid).Position;
+        double leftW = Math.Clamp(pt.X, 360.0, totalW - 348.0);
+        double rightW = Math.Max(340.0, totalW - leftW - 8.0);
+        PrimaryPaneColumn.Width = new GridLength(leftW, GridUnitType.Star);
+        SplitPaneColumn.Width = new GridLength(rightW, GridUnitType.Star);
+        e.Handled = true;
+    }
+
+    private void OnSplitterPointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_isDraggingSplitter) return;
+        _isDraggingSplitter = false;
+        SplitViewSplitter.ReleasePointerCapture(e.Pointer);
+        e.Handled = true;
+    }
+
+    private void OnSplitterPointerCaptureLost(object sender, PointerRoutedEventArgs e)
+    {
+        _isDraggingSplitter = false;
     }
 
     private void OnTabCloseRequested(TabView sender, TabViewTabCloseRequestedEventArgs args)
@@ -316,6 +490,7 @@ public sealed partial class MainWindow : Window
 
     private void OnWindowClosed(object sender, WindowEventArgs args)
     {
+        CloseSplitView();
         foreach (var tab in _openTabs.Values.ToList())
         {
             if (tab.Content is WorkspaceView ws)
