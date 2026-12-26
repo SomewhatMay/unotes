@@ -30,6 +30,7 @@ public readonly struct ArbitratedAction
     public readonly float ZoomFactor;
     public readonly long TimestampUs;
     public readonly PenButtonAction PenOverride;
+    public readonly bool IsShiftPressed;
 
     public ArbitratedAction(
         ArbiterActionKind kind,
@@ -42,7 +43,8 @@ public readonly struct ArbitratedAction
         float tiltY = 0,
         float zoomFactor = 1.0f,
         long timestampUs = 0,
-        PenButtonAction penOverride = PenButtonAction.None)
+        PenButtonAction penOverride = PenButtonAction.None,
+        bool isShiftPressed = false)
     {
         Kind = kind;
         ScreenX = screenX;
@@ -55,6 +57,7 @@ public readonly struct ArbitratedAction
         ZoomFactor = zoomFactor;
         TimestampUs = timestampUs;
         PenOverride = penOverride;
+        IsShiftPressed = isShiftPressed;
     }
 }
 
@@ -83,8 +86,8 @@ public sealed class GestureArbiter
     public bool IsPenToolEraser { get; set; }
     public bool IsSpaceHeld { get; set; }
     public bool IsReadOnly { get; set; }
-    public PenButtonAction PenButton1Action { get; set; } = PenButtonAction.Eraser;
-    public PenButtonAction PenButton2Action { get; set; } = PenButtonAction.Lasso;
+    public PenButtonAction PenButton1Action { get; set; } = PenButtonAction.Lasso;
+    public PenButtonAction PenButton2Action { get; set; } = PenButtonAction.Eraser;
 
     public ArbitratedAction Process(in RawInputSample s)
     {
@@ -100,7 +103,7 @@ public sealed class GestureArbiter
             }
             if (s.IsHorizontalWheel || s.IsShiftPressed)
             {
-                return new ArbitratedAction(ArbiterActionKind.PanDelta, deltaX: -s.WheelDelta * 0.45f, deltaY: 0, timestampUs: s.TimestampUs);
+                return new ArbitratedAction(ArbiterActionKind.PanDelta, deltaX: s.WheelDelta * 0.45f, deltaY: 0, timestampUs: s.TimestampUs);
             }
             return new ArbitratedAction(ArbiterActionKind.PanDelta, deltaX: 0, deltaY: s.WheelDelta * 0.45f, timestampUs: s.TimestampUs);
         }
@@ -282,13 +285,13 @@ public sealed class GestureArbiter
                 _activePenOverride = penOverride;
                 return new ArbitratedAction(
                     erase ? ArbiterActionKind.EraseStart : ArbiterActionKind.DrawStart,
-                    s.ScreenX, s.ScreenY, pressure: s.Pressure, tiltX: s.TiltX, tiltY: s.TiltY, timestampUs: s.TimestampUs, penOverride: penOverride);
+                    s.ScreenX, s.ScreenY, pressure: s.Pressure, tiltX: s.TiltX, tiltY: s.TiltY, timestampUs: s.TimestampUs, penOverride: penOverride, isShiftPressed: s.IsShiftPressed);
 
             case PointerAction.Moved:
                 if (_activeInkPointerId != s.PointerId) return default;
                 return new ArbitratedAction(
                     _activeInkIsEraser ? ArbiterActionKind.EraseMove : ArbiterActionKind.DrawMove,
-                    s.ScreenX, s.ScreenY, pressure: s.Pressure, tiltX: s.TiltX, tiltY: s.TiltY, timestampUs: s.TimestampUs, penOverride: _activePenOverride);
+                    s.ScreenX, s.ScreenY, pressure: s.Pressure, tiltX: s.TiltX, tiltY: s.TiltY, timestampUs: s.TimestampUs, penOverride: _activePenOverride, isShiftPressed: s.IsShiftPressed);
 
             case PointerAction.Released:
                 if (_activeInkPointerId != s.PointerId) return default;
@@ -299,7 +302,7 @@ public sealed class GestureArbiter
                 _activePenOverride = PenButtonAction.None;
                 return new ArbitratedAction(
                     wasErase ? ArbiterActionKind.EraseEnd : ArbiterActionKind.DrawEnd,
-                    s.ScreenX, s.ScreenY, pressure: s.Pressure, tiltX: s.TiltX, tiltY: s.TiltY, timestampUs: s.TimestampUs, penOverride: prevOverride);
+                    s.ScreenX, s.ScreenY, pressure: s.Pressure, tiltX: s.TiltX, tiltY: s.TiltY, timestampUs: s.TimestampUs, penOverride: prevOverride, isShiftPressed: s.IsShiftPressed);
 
             default:
                 return default;

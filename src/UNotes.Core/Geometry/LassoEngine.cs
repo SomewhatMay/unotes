@@ -161,7 +161,7 @@ public static class LassoEngine
 
             float newWidth = Math.Clamp(s.BaseWidth * avgScale, 0.6f, 64.0f);
             var transformed = Stroke.CreateFromWorldPoints(
-                s.PageIndex, s.Tool, s.ColorArgb, newWidth, s.TipSharpness, worldPts, s.ZOrder, s.Id, s.FillColorArgb);
+                s.PageIndex, s.Tool, s.ColorArgb, newWidth, s.TipSharpness, worldPts, s.ZOrder, s.Id, s.FillColorArgb, s.IsGeometricShape);
             transformed.UpdatedAtUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             outStrokes.Add(transformed);
         }
@@ -247,7 +247,8 @@ public static class LassoEngine
                 (StrokePoint[])s.Points.Clone(),
                 s.ZOrder,
                 isDeleted: false,
-                fillColorArgb: s.FillColorArgb);
+                fillColorArgb: s.FillColorArgb,
+                isGeometricShape: s.IsGeometricShape);
             outStrokes.Add(copy);
         }
 

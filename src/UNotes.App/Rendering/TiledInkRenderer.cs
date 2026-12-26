@@ -33,6 +33,8 @@ public sealed class TiledInkRenderer : IDisposable
         public CanvasGeometry? FillGeometry { get; init; }
         public required Color Color { get; init; }
         public Color FillColor { get; init; }
+        public bool IsGeometricShape { get; init; }
+        public bool IsClosedGeometric { get; init; }
 
         public void Dispose()
         {
@@ -94,6 +96,20 @@ public sealed class TiledInkRenderer : IDisposable
     private readonly List<RTreeIndex.IndexedStroke> _queryBuffer = new(256);
     private readonly List<HotStrokeEntry> _hotStrokes = new(MaxHotStrokes + 16);
     private readonly HashSet<Guid> _hotStrokeIds = new();
+    private readonly CanvasStrokeStyle _geometricClosedStrokeStyle = new()
+    {
+        LineJoin = CanvasLineJoin.Miter,
+        MiterLimit = 10.0f,
+        StartCap = CanvasCapStyle.Square,
+        EndCap = CanvasCapStyle.Square
+    };
+    private readonly CanvasStrokeStyle _geometricOpenStrokeStyle = new()
+    {
+        LineJoin = CanvasLineJoin.Miter,
+        MiterLimit = 10.0f,
+        StartCap = CanvasCapStyle.Round,
+        EndCap = CanvasCapStyle.Round
+    };
 
     private float _mainWidth = 1280;
     private float _mainHeight = 800;
@@ -101,10 +117,20 @@ public sealed class TiledInkRenderer : IDisposable
     private float _zoomWidth = 420;
     private float _zoomHeight = 200;
     private float _zoomDpi = 96;
+    private Color _backdropColor = Color.FromArgb(255, 230, 234, 242); // #E6EAF2 Light default
 
     public bool IsDeviceReady => _device != null && _mainSwapChain != null;
+    public float MainDpi => _mainDpi;
     public long ResidentBytes => _tileCache.CurrentBytes;
     public int ResidentTileCount => _tileCache.Count;
+
+    public void SetBackdropColor(uint argb)
+    {
+        var c = ArgbToColor(argb);
+        if (c == _backdropColor) return;
+        _backdropColor = c;
+        _tileCache.Clear();
+    }
 
     public TiledInkRenderer(
         Action<CanvasSwapChain?> attachMainSwapChain,
@@ -329,6 +355,34 @@ public sealed class TiledInkRenderer : IDisposable
             return;
         }
 
+        if (stroke.IsGeometricShape)
+        {
+            var geoPath = BuildLocalGeometricPath(stroke, out bool isClosed);
+            if (geoPath == null)
+            {
+                InvalidateWorldRect(0, stroke.Bounds);
+                return;
+            }
+
+            _hotStrokes.Add(new HotStrokeEntry
+            {
+                Stroke = stroke,
+                LocalGeometry = geoPath,
+                FillGeometry = null,
+                Color = ComputeStrokeColor(stroke),
+                FillColor = stroke.FillColorArgb != 0 ? ArgbToColor(stroke.FillColorArgb) : default,
+                IsGeometricShape = true,
+                IsClosedGeometric = isClosed
+            });
+            _hotStrokeIds.Add(stroke.Id);
+
+            if (_hotStrokes.Count > MaxHotStrokes)
+            {
+                FlushOldestHotStrokes(HotBakeBatchSize);
+            }
+            return;
+        }
+
         var geom = BuildLocalStrokeGeometry(stroke);
         if (geom == null)
         {
@@ -459,6 +513,8 @@ public sealed class TiledInkRenderer : IDisposable
         RestorePdfBitmaps();
 
         _mainSwapChain = new CanvasSwapChain(_device, _mainWidth, _mainHeight, _mainDpi);
+        using (var ds = _mainSwapChain.CreateDrawingSession(_backdropColor)) { }
+        _mainSwapChain.Present(0);
         _attachMainSwapChain(_mainSwapChain);
 
         if (_zoomWidth > 0 && _zoomHeight > 0)
@@ -481,13 +537,14 @@ public sealed class TiledInkRenderer : IDisposable
         LassoOverlayState? lassoOverlay = null,
         IReadOnlyList<RectD>? pdfTextSelectionRects = null,
         LaserOverlayState? laserOverlay = null,
-        RulerState? rulerOverlay = null)
+        RulerState? rulerOverlay = null,
+        BinderTabOverlayState? binderTabOverlay = null)
     {
         if (_device == null || _mainSwapChain == null) return;
         RenderToSwapChain(
             _mainSwapChain, camera, spatialIndex, wetStroke, paperTemplate, paperColor,
             pageLayouts, pages, canvasObjects, zoomWindowWorldRect, showAutoAdvanceZone: false,
-            lassoOverlay, pdfTextSelectionRects, laserOverlay, rulerOverlay);
+            lassoOverlay, pdfTextSelectionRects, laserOverlay, rulerOverlay, binderTabOverlay);
     }
 
     public void RenderZoomFrame(
@@ -505,7 +562,8 @@ public sealed class TiledInkRenderer : IDisposable
         RenderToSwapChain(
             _zoomSwapChain, zoomCamera, spatialIndex, wetStroke, paperTemplate, paperColor,
             pageLayouts, pages, canvasObjects, zoomBoxOverlay: null, showAutoAdvanceZone,
-            lassoOverlay: null, pdfTextSelectionRects: null, laserOverlay: null, rulerOverlay: null);
+            lassoOverlay: null, pdfTextSelectionRects: null, laserOverlay: null, rulerOverlay: null,
+            binderTabOverlay: null);
     }
 
     private void RenderToSwapChain(
@@ -523,11 +581,10 @@ public sealed class TiledInkRenderer : IDisposable
         LassoOverlayState? lassoOverlay,
         IReadOnlyList<RectD>? pdfTextSelectionRects,
         LaserOverlayState? laserOverlay,
-        RulerState? rulerOverlay)
+        RulerState? rulerOverlay,
+        BinderTabOverlayState? binderTabOverlay)
     {
-        var deskClear = paperColor == PaperColor.Dark
-            ? Color.FromArgb(255, 15, 23, 42)
-            : Color.FromArgb(255, 232, 236, 242);
+        var deskClear = _backdropColor;
 
         try
         {
@@ -536,9 +593,11 @@ public sealed class TiledInkRenderer : IDisposable
             var visibleWorld = camera.GetVisibleWorldRect();
             double dpiScale = swapChain.Dpi / 96.0;
             bool isOneToOne = Math.Abs(camera.Zoom / lod - 1.0) < 1e-4;
-            double halfPxDip = 0.5 / Math.Max(0.5, dpiScale);
-            var safeTileSrcRect = new Rect(halfPxDip, halfPxDip, TileSize - 2.0 * halfPxDip, TileSize - 2.0 * halfPxDip);
+            var fullTileSrcRect = new Rect(0, 0, TileSize, TileSize);
 
+            // Disable per-primitive antialiasing while blitting contiguous physical-pixel-snapped tiles
+            // to prevent Direct2D edge-conflation dark seams at 512-DIP tile boundaries.
+            ds.Antialiasing = CanvasAntialiasing.Aliased;
             foreach (var tileKey in TileKey.EnumerateIntersectingTiles(0, visibleWorld, lod))
             {
                 if (!_tileCache.TryGet(tileKey, out var layers))
@@ -551,18 +610,13 @@ public sealed class TiledInkRenderer : IDisposable
                 var dest = TileLayoutMath.ComputeContiguousTileDestRect(
                     tileWorld, camera.WorldX, camera.WorldY, camera.Zoom, dpiScale);
 
-                if (isOneToOne)
-                {
-                    ds.DrawImage(layers.CompositeLayer, new Vector2((float)dest.X, (float)dest.Y));
-                }
-                else
-                {
-                    // Contiguous Math.Round physical-pixel edges + Linear interpolation with 0.5px inset
-                    // eliminates 1px vertical/horizontal tile seams at 512-DIP boundaries across all DPIs/zooms.
-                    var destRect = new Rect(dest.X, dest.Y, dest.Width, dest.Height);
-                    ds.DrawImage(layers.CompositeLayer, destRect, safeTileSrcRect, 1.0f, CanvasImageInterpolation.Linear);
-                }
+                var destRect = new Rect(dest.X, dest.Y, dest.Width, dest.Height);
+                var interp = isOneToOne
+                    ? CanvasImageInterpolation.NearestNeighbor
+                    : CanvasImageInterpolation.Linear;
+                ds.DrawImage(layers.CompositeLayer, destRect, fullTileSrcRect, 1.0f, interp);
             }
+            ds.Antialiasing = CanvasAntialiasing.Antialiased;
 
             // Hot Vector Ring: identical analytical vector path to wet ink (0-pixel-diff on pen-up)
             for (int i = 0; i < _hotStrokes.Count; i++)
@@ -571,11 +625,30 @@ public sealed class TiledInkRenderer : IDisposable
                 if (entry.Stroke.IsDeleted || !visibleWorld.Intersects(entry.Stroke.Bounds))
                     continue;
 
-                if (entry.FillGeometry != null)
+                if (entry.IsGeometricShape)
                 {
-                    DrawLocalGeometry(ds, entry.FillGeometry, entry.Stroke.OriginX, entry.Stroke.OriginY, entry.FillColor, camera);
+                    if (entry.Stroke.FillColorArgb != 0 && entry.IsClosedGeometric)
+                    {
+                        DrawLocalGeometry(ds, entry.LocalGeometry, entry.Stroke.OriginX, entry.Stroke.OriginY, entry.FillColor, camera);
+                    }
+                    DrawLocalStrokedGeometry(
+                        ds,
+                        entry.LocalGeometry,
+                        entry.Stroke.OriginX,
+                        entry.Stroke.OriginY,
+                        entry.Color,
+                        entry.Stroke.BaseWidth,
+                        entry.IsClosedGeometric ? _geometricClosedStrokeStyle : _geometricOpenStrokeStyle,
+                        camera);
                 }
-                DrawLocalGeometry(ds, entry.LocalGeometry, entry.Stroke.OriginX, entry.Stroke.OriginY, entry.Color, camera);
+                else
+                {
+                    if (entry.FillGeometry != null)
+                    {
+                        DrawLocalGeometry(ds, entry.FillGeometry, entry.Stroke.OriginX, entry.Stroke.OriginY, entry.FillColor, camera);
+                    }
+                    DrawLocalGeometry(ds, entry.LocalGeometry, entry.Stroke.OriginX, entry.Stroke.OriginY, entry.Color, camera);
+                }
             }
 
             // Wet Active-Stroke Overlay: O(1) cost per frame, identical vector path for non-Highlighter pens
@@ -583,18 +656,41 @@ public sealed class TiledInkRenderer : IDisposable
             {
                 if (wetStroke.Tool != StrokeTool.Highlighter)
                 {
-                    if (wetStroke.FillColorArgb != 0)
+                    if (wetStroke.IsGeometricShape)
                     {
-                        using var wetFill = BuildLocalFillGeometry(wetStroke);
-                        if (wetFill != null)
+                        using var wetGeo = BuildLocalGeometricPath(wetStroke, out bool isClosed);
+                        if (wetGeo != null)
                         {
-                            DrawLocalGeometry(ds, wetFill, wetStroke.OriginX, wetStroke.OriginY, ArgbToColor(wetStroke.FillColorArgb), camera);
+                            if (wetStroke.FillColorArgb != 0 && isClosed)
+                            {
+                                DrawLocalGeometry(ds, wetGeo, wetStroke.OriginX, wetStroke.OriginY, ArgbToColor(wetStroke.FillColorArgb), camera);
+                            }
+                            DrawLocalStrokedGeometry(
+                                ds,
+                                wetGeo,
+                                wetStroke.OriginX,
+                                wetStroke.OriginY,
+                                ComputeStrokeColor(wetStroke),
+                                wetStroke.BaseWidth,
+                                isClosed ? _geometricClosedStrokeStyle : _geometricOpenStrokeStyle,
+                                camera);
                         }
                     }
-                    using var wetGeom = BuildLocalStrokeGeometry(wetStroke);
-                    if (wetGeom != null)
+                    else
                     {
-                        DrawLocalGeometry(ds, wetGeom, wetStroke.OriginX, wetStroke.OriginY, ComputeStrokeColor(wetStroke), camera);
+                        if (wetStroke.FillColorArgb != 0)
+                        {
+                            using var wetFill = BuildLocalFillGeometry(wetStroke);
+                            if (wetFill != null)
+                            {
+                                DrawLocalGeometry(ds, wetFill, wetStroke.OriginX, wetStroke.OriginY, ArgbToColor(wetStroke.FillColorArgb), camera);
+                            }
+                        }
+                        using var wetGeom = BuildLocalStrokeGeometry(wetStroke);
+                        if (wetGeom != null)
+                        {
+                            DrawLocalGeometry(ds, wetGeom, wetStroke.OriginX, wetStroke.OriginY, ComputeStrokeColor(wetStroke), camera);
+                        }
                     }
                 }
                 else
@@ -606,6 +702,12 @@ public sealed class TiledInkRenderer : IDisposable
 
             // Restore identity transform before drawing transient overlays
             ds.Transform = Matrix3x2.Identity;
+
+            // Zero-lag Binder Divider Tabs locked to bottom-left edge of every visible page (FixedPages + Edit mode)
+            if (binderTabOverlay != null && camera.Mode == CanvasMode.FixedPages && pageLayouts != null && pageLayouts.Count > 0)
+            {
+                DrawBinderTabs(ds, camera, dpiScale, pageLayouts, binderTabOverlay);
+            }
 
             // PDF Native Text Selection overlay
             if (pdfTextSelectionRects != null && pdfTextSelectionRects.Count > 0)
@@ -795,9 +897,7 @@ public sealed class TiledInkRenderer : IDisposable
     {
         if (mode == CanvasMode.FixedPages && pageLayouts != null && pageLayouts.Count > 0)
         {
-            var deskBg = defaultPaperColor == PaperColor.Dark
-                ? Color.FromArgb(255, 15, 23, 42)
-                : Color.FromArgb(255, 232, 236, 242);
+            var deskBg = _backdropColor;
             ds.Clear(deskBg);
 
             for (int i = 0; i < pageLayouts.Count; i++)
@@ -1243,6 +1343,44 @@ public sealed class TiledInkRenderer : IDisposable
         }
     }
 
+    private static bool IsClosedGeometricLoop(StrokePoint[] pts)
+    {
+        if (pts.Length < 3) return false;
+        float dx = pts[^1].X - pts[0].X;
+        float dy = pts[^1].Y - pts[0].Y;
+        return dx * dx + dy * dy <= 1.0f;
+    }
+
+    private CanvasGeometry? BuildLocalGeometricPath(Stroke stroke, out bool isClosed)
+    {
+        isClosed = false;
+        if (_device == null || stroke.Points.Length < 2) return null;
+        var pts = stroke.Points;
+        isClosed = IsClosedGeometricLoop(pts);
+
+        int lastIdx = pts.Length - 1;
+        if (isClosed)
+        {
+            while (lastIdx > 1)
+            {
+                float dx = pts[lastIdx].X - pts[0].X;
+                float dy = pts[lastIdx].Y - pts[0].Y;
+                if (dx * dx + dy * dy > 1e-4f) break;
+                lastIdx--;
+            }
+        }
+
+        using var pb = new CanvasPathBuilder(_device);
+        if (isClosed) pb.SetFilledRegionDetermination(CanvasFilledRegionDetermination.Winding);
+        pb.BeginFigure(pts[0].X, pts[0].Y);
+        for (int i = 1; i <= lastIdx; i++)
+        {
+            pb.AddLine(pts[i].X, pts[i].Y);
+        }
+        pb.EndFigure(isClosed ? CanvasFigureLoop.Closed : CanvasFigureLoop.Open);
+        return CanvasGeometry.CreatePath(pb);
+    }
+
     private static void DrawLocalGeometry(
         CanvasDrawingSession ds,
         CanvasGeometry geom,
@@ -1255,6 +1393,22 @@ public sealed class TiledInkRenderer : IDisposable
         Vector2 screenOrigin = camera.WorldToScreen(originX, originY);
         ds.Transform = Matrix3x2.CreateScale(z) * Matrix3x2.CreateTranslation(screenOrigin.X, screenOrigin.Y);
         ds.FillGeometry(geom, color);
+    }
+
+    private static void DrawLocalStrokedGeometry(
+        CanvasDrawingSession ds,
+        CanvasGeometry geom,
+        double originX,
+        double originY,
+        Color color,
+        float strokeWidth,
+        CanvasStrokeStyle strokeStyle,
+        ViewportCamera camera)
+    {
+        float z = (float)camera.Zoom;
+        Vector2 screenOrigin = camera.WorldToScreen(originX, originY);
+        ds.Transform = Matrix3x2.CreateScale(z) * Matrix3x2.CreateTranslation(screenOrigin.X, screenOrigin.Y);
+        ds.DrawGeometry(geom, color, strokeWidth, strokeStyle);
     }
 
     private static Color ComputeStrokeColor(Stroke stroke)
@@ -1479,31 +1633,43 @@ public sealed class TiledInkRenderer : IDisposable
         }
     }
 
-    private static void DrawLaserOverlay(CanvasDrawingSession ds, ViewportCamera camera, LaserOverlayState overlay)
+    private void DrawLaserOverlay(CanvasDrawingSession ds, ViewportCamera camera, LaserOverlayState overlay)
     {
-        if (overlay.TrailPoints != null && overlay.TrailPoints.Count >= 2)
+        if (_device != null && overlay.TrailPoints != null && overlay.TrailPoints.Count >= 2)
         {
-            for (int i = 1; i < overlay.TrailPoints.Count; i++)
+            float fadeAlpha = Math.Clamp(overlay.TrailPoints[^1].Alpha, 0f, 1f);
+            if (fadeAlpha > 0.01f)
             {
-                var a = overlay.TrailPoints[i - 1];
-                var b = overlay.TrailPoints[i];
-                float alpha = Math.Clamp(b.Alpha, 0f, 1f);
-                if (alpha <= 0.01f) continue;
+                using var pb = new CanvasPathBuilder(_device);
+                var p0 = camera.WorldToScreen(overlay.TrailPoints[0].X, overlay.TrailPoints[0].Y);
+                pb.BeginFigure(p0);
+                for (int i = 1; i < overlay.TrailPoints.Count; i++)
+                {
+                    pb.AddLine(camera.WorldToScreen(overlay.TrailPoints[i].X, overlay.TrailPoints[i].Y));
+                }
+                pb.EndFigure(CanvasFigureLoop.Open);
+                using var geom = CanvasGeometry.CreatePath(pb);
+                using var strokeStyle = new CanvasStrokeStyle
+                {
+                    StartCap = CanvasCapStyle.Round,
+                    EndCap = CanvasCapStyle.Round,
+                    LineJoin = CanvasLineJoin.Round
+                };
 
-                var sa = camera.WorldToScreen(a.X, a.Y);
-                var sb = camera.WorldToScreen(b.X, b.Y);
-                ds.DrawLine(sa, sb, Color.FromArgb((byte)(alpha * 100), 239, 68, 68), 9.0f * alpha + 2.0f);
-                ds.DrawLine(sa, sb, Color.FromArgb((byte)(alpha * 245), 255, 64, 64), 3.6f * alpha + 1.0f);
+                byte glowAlpha = (byte)Math.Clamp((int)Math.Round(0.28f * fadeAlpha * 255f), 0, 255);
+                byte coreAlpha = (byte)Math.Clamp((int)Math.Round(0.95f * fadeAlpha * 255f), 0, 255);
+                ds.DrawGeometry(geom, Color.FromArgb(glowAlpha, 239, 68, 68), 10.0f, strokeStyle);
+                ds.DrawGeometry(geom, Color.FromArgb(coreAlpha, 255, 68, 68), 3.5f, strokeStyle);
             }
         }
 
         if (overlay.ActiveDot.HasValue)
         {
             var pt = camera.WorldToScreen(overlay.ActiveDot.Value.X, overlay.ActiveDot.Value.Y);
-            ds.FillCircle(pt, 16f, Color.FromArgb(55, 239, 68, 68));
-            ds.FillCircle(pt, 9f, Color.FromArgb(140, 239, 68, 68));
-            ds.FillCircle(pt, 5f, Color.FromArgb(245, 255, 45, 45));
-            ds.FillCircle(pt, 2f, Color.FromArgb(235, 255, 255, 255));
+            ds.FillCircle(pt, 14f, Color.FromArgb(55, 239, 68, 68));
+            ds.FillCircle(pt, 8f, Color.FromArgb(145, 239, 68, 68));
+            ds.FillCircle(pt, 4.5f, Color.FromArgb(245, 255, 45, 45));
+            ds.FillCircle(pt, 2f, Color.FromArgb(240, 255, 255, 255));
         }
     }
 
@@ -1583,8 +1749,219 @@ public sealed class TiledInkRenderer : IDisposable
         ds.Transform = prevTransform;
     }
 
+    private void DrawBinderTabs(
+        CanvasDrawingSession ds,
+        ViewportCamera camera,
+        double dpiScale,
+        IReadOnlyList<PageLayoutRect> pageLayouts,
+        BinderTabOverlayState state)
+    {
+        if (_device == null) return;
+
+        bool isDark = (0.299 * _backdropColor.R + 0.587 * _backdropColor.G + 0.114 * _backdropColor.B) < 128.0;
+
+        Color fillCol = isDark ? Color.FromArgb(245, 30, 34, 45) : Color.FromArgb(248, 255, 255, 255);      // #1E222D / #FFFFFF
+        Color borderCol = isDark ? Color.FromArgb(255, 46, 52, 68) : Color.FromArgb(255, 203, 213, 225);    // #2E3444 / #CBD5E1
+        Color sepCol = isDark ? Color.FromArgb(190, 46, 52, 68) : Color.FromArgb(210, 226, 232, 240);
+        Color iconCol = isDark ? Color.FromArgb(255, 241, 245, 249) : Color.FromArgb(255, 15, 23, 42);      // #F1F5F9 / #0F172A
+        Color tagCol = isDark ? Color.FromArgb(255, 148, 163, 184) : Color.FromArgb(255, 100, 116, 139);
+        Color disabledCol = isDark ? Color.FromArgb(130, 100, 116, 139) : Color.FromArgb(170, 148, 163, 184);
+        Color hoverFillCol = isDark ? Color.FromArgb(88, 99, 102, 241) : Color.FromArgb(42, 79, 107, 255);  // #6366F1 / #4F6BFF
+        Color hoverIconCol = isDark ? Color.FromArgb(255, 165, 180, 252) : Color.FromArgb(255, 79, 107, 255);
+
+        const float w = BinderTabLayout.TabWidth;
+        const float h = BinderTabLayout.TabHeight;
+        const float r = BinderTabLayout.LeftCornerRadius;
+        const float tagH = BinderTabLayout.TagHeight;
+        const float btnH = BinderTabLayout.ButtonHeight;
+        const float gapH = BinderTabLayout.GroupGapHeight;
+
+        using var tagFmt = new CanvasTextFormat
+        {
+            FontFamily = "Segoe UI",
+            FontSize = 9.5f,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            HorizontalAlignment = CanvasHorizontalAlignment.Center,
+            VerticalAlignment = CanvasVerticalAlignment.Center
+        };
+
+        using var iconStrokeStyle = new CanvasStrokeStyle
+        {
+            StartCap = CanvasCapStyle.Round,
+            EndCap = CanvasCapStyle.Round,
+            LineJoin = CanvasLineJoin.Round
+        };
+
+        int totalPages = Math.Max(1, state.TotalPageCount);
+
+        for (int i = 0; i < pageLayouts.Count; i++)
+        {
+            var pl = pageLayouts[i];
+            var bl = camera.WorldToScreen(pl.WorldRect.MinX, pl.WorldRect.MaxY);
+            // Snap to the exact physical-pixel grid used by TileLayoutMath so the tab aligns
+            // 0.0px flush with the page's left and bottom edges at 100%/125%/150%/200% DPI.
+            double safeScale = Math.Max(0.5, dpiScale);
+            float pageLeft = (float)(Math.Floor(bl.X * safeScale) / safeScale);
+            float pageBottom = (float)(Math.Floor(bl.Y * safeScale) / safeScale);
+            float tx = pageLeft - w;
+            float ty = pageBottom - h;
+
+            if (tx + w < 0f || tx > camera.ViewportWidthDip || ty + h < 0f || ty > camera.ViewportHeightDip)
+                continue;
+
+            // Fill contour: strictly inside [tx, pageLeft] x [ty, pageBottom]
+            using var pb = new CanvasPathBuilder(_device);
+            pb.BeginFigure(pageLeft, ty);
+            pb.AddLine(pageLeft, pageBottom);
+            pb.AddLine(tx + r, pageBottom);
+            pb.AddArc(new Vector2(tx + r, pageBottom - r), r, r, MathF.PI * 0.5f, MathF.PI * 0.5f);
+            pb.AddLine(tx, ty + r);
+            pb.AddArc(new Vector2(tx + r, ty + r), r, r, MathF.PI, MathF.PI * 0.5f);
+            pb.EndFigure(CanvasFigureLoop.Closed);
+            using var tabGeom = CanvasGeometry.CreatePath(pb);
+
+            // App-themed surface fill
+            ds.FillGeometry(tabGeom, fillCol);
+
+            bool isHoveredPage = state.HoveredPageIndex == pl.PageIndex;
+            bool canMoveUp = pl.PageIndex > 0;
+            bool canMoveDown = pl.PageIndex < totalPages - 1;
+
+            // Hover highlight clipped cleanly to the vertical binder-tab contour
+            if (isHoveredPage && state.HoveredButton != BinderTabButton.None)
+            {
+                bool hoveredEnabled = state.HoveredButton switch
+                {
+                    BinderTabButton.MoveUp => canMoveUp,
+                    BinderTabButton.MoveDown => canMoveDown,
+                    _ => true
+                };
+                if (hoveredEnabled)
+                {
+                    var (hy, hh) = BinderTabLayout.GetZoneVerticalBounds(ty, state.HoveredButton);
+                    using (ds.CreateLayer(1.0f, tabGeom))
+                    {
+                        ds.FillRectangle(tx, hy, w, hh, hoverFillCol);
+                    }
+                }
+            }
+
+            // Crisp 3-sided outer border inset inward by 0.5 DIP (no right-seam stroke),
+            // so the 1.0 DIP stroke never bleeds into the page on the right or below pageBottom.
+            const float halfStroke = 0.5f;
+            float rIn = MathF.Max(1f, r - halfStroke);
+            using var borderPb = new CanvasPathBuilder(_device);
+            borderPb.BeginFigure(pageLeft, pageBottom - halfStroke);
+            borderPb.AddLine(tx + halfStroke + rIn, pageBottom - halfStroke);
+            borderPb.AddArc(new Vector2(tx + halfStroke + rIn, pageBottom - halfStroke - rIn), rIn, rIn, MathF.PI * 0.5f, MathF.PI * 0.5f);
+            borderPb.AddLine(tx + halfStroke, ty + halfStroke + rIn);
+            borderPb.AddArc(new Vector2(tx + halfStroke + rIn, ty + halfStroke + rIn), rIn, rIn, MathF.PI, MathF.PI * 0.5f);
+            borderPb.AddLine(pageLeft, ty + halfStroke);
+            borderPb.EndFigure(CanvasFigureLoop.Open);
+            using var borderGeom = CanvasGeometry.CreatePath(borderPb);
+            ds.DrawGeometry(borderGeom, borderCol, 1.0f);
+
+            float cx = tx + w * 0.5f;
+
+            // Subtle divider below P{n} tag
+            ds.DrawLine(tx + 5f, ty + tagH, tx + w - 5f, ty + tagH, sepCol, 1.0f);
+
+            // Subtle divider between '+' and '⌄'
+            float addBot = ty + tagH + btnH;
+            ds.DrawLine(tx + 7f, addBot, tx + w - 7f, addBot, sepCol, 0.8f);
+
+            // Clear prominent group divider between Add/Style group and Reorder (↑/↓) group
+            float groupDividerY = ty + tagH + btnH * 2f + gapH * 0.5f;
+            ds.DrawLine(tx + 3f, groupDividerY, tx + w - 3f, groupDividerY, borderCol, 1.25f);
+
+            // Subtle divider between '↑' and '↓'
+            float upBot = ty + tagH + btnH * 3f + gapH;
+            ds.DrawLine(tx + 7f, upBot, tx + w - 7f, upBot, sepCol, 0.8f);
+
+            // Zone 0: Page tag (P1, P2, ...)
+            ds.DrawText($"P{pl.PageIndex + 1}", new Rect(tx + 1f, ty + 1f, w - 2f, tagH - 1f), tagCol, tagFmt);
+
+            // Zone 1: '+' Add page below
+            {
+                float cy = ty + tagH + btnH * 0.5f;
+                var c = (isHoveredPage && state.HoveredButton == BinderTabButton.AddAfter) ? hoverIconCol : iconCol;
+                ds.DrawLine(cx - 4.2f, cy, cx + 4.2f, cy, c, 1.5f, iconStrokeStyle);
+                ds.DrawLine(cx, cy - 4.2f, cx, cy + 4.2f, c, 1.5f, iconStrokeStyle);
+            }
+
+            // Zone 2: '⌄' Page Style & Add Page menu
+            {
+                float cy = ty + tagH + btnH * 1.5f;
+                var c = (isHoveredPage && state.HoveredButton == BinderTabButton.Menu) ? hoverIconCol : iconCol;
+                ds.DrawLine(cx - 3.8f, cy - 1.8f, cx, cy + 2.2f, c, 1.5f, iconStrokeStyle);
+                ds.DrawLine(cx, cy + 2.2f, cx + 3.8f, cy - 1.8f, c, 1.5f, iconStrokeStyle);
+            }
+
+            // Zone 3: '↑' Move page up
+            {
+                float cy = ty + tagH + btnH * 2.5f + gapH;
+                var c = !canMoveUp
+                    ? disabledCol
+                    : ((isHoveredPage && state.HoveredButton == BinderTabButton.MoveUp) ? hoverIconCol : iconCol);
+                ds.DrawLine(cx, cy + 4.2f, cx, cy - 4.2f, c, 1.45f, iconStrokeStyle);
+                ds.DrawLine(cx - 3.2f, cy - 1.0f, cx, cy - 4.2f, c, 1.45f, iconStrokeStyle);
+                ds.DrawLine(cx + 3.2f, cy - 1.0f, cx, cy - 4.2f, c, 1.45f, iconStrokeStyle);
+            }
+
+            // Zone 4: '↓' Move page down
+            {
+                float cy = ty + tagH + btnH * 3.5f + gapH;
+                var c = !canMoveDown
+                    ? disabledCol
+                    : ((isHoveredPage && state.HoveredButton == BinderTabButton.MoveDown) ? hoverIconCol : iconCol);
+                ds.DrawLine(cx, cy - 4.2f, cx, cy + 4.2f, c, 1.45f, iconStrokeStyle);
+                ds.DrawLine(cx - 3.2f, cy + 1.0f, cx, cy + 4.2f, c, 1.45f, iconStrokeStyle);
+                ds.DrawLine(cx + 3.2f, cy + 1.0f, cx, cy + 4.2f, c, 1.45f, iconStrokeStyle);
+            }
+        }
+    }
+
     private void DrawStroke(CanvasDrawingSession ds, Stroke stroke, double originX, double originY, float scale)
     {
+        if (stroke.IsGeometricShape && stroke.Points.Length >= 2)
+        {
+            var pts = stroke.Points;
+            bool isClosed = IsClosedGeometricLoop(pts);
+            int lastIdx = pts.Length - 1;
+            if (isClosed)
+            {
+                while (lastIdx > 1)
+                {
+                    float dx = pts[lastIdx].X - pts[0].X;
+                    float dy = pts[lastIdx].Y - pts[0].Y;
+                    if (dx * dx + dy * dy > 1e-4f) break;
+                    lastIdx--;
+                }
+            }
+
+            double relOx = stroke.OriginX - originX;
+            double relOy = stroke.OriginY - originY;
+            using var geoPb = new CanvasPathBuilder(_device!);
+            if (isClosed) geoPb.SetFilledRegionDetermination(CanvasFilledRegionDetermination.Winding);
+            geoPb.BeginFigure((float)((relOx + pts[0].X) * scale), (float)((relOy + pts[0].Y) * scale));
+            for (int i = 1; i <= lastIdx; i++)
+            {
+                geoPb.AddLine((float)((relOx + pts[i].X) * scale), (float)((relOy + pts[i].Y) * scale));
+            }
+            geoPb.EndFigure(isClosed ? CanvasFigureLoop.Closed : CanvasFigureLoop.Open);
+            using var geo = CanvasGeometry.CreatePath(geoPb);
+            if (stroke.FillColorArgb != 0 && isClosed)
+            {
+                ds.FillGeometry(geo, ArgbToColor(stroke.FillColorArgb));
+            }
+            ds.DrawGeometry(
+                geo,
+                ComputeStrokeColor(stroke),
+                stroke.BaseWidth * scale,
+                isClosed ? _geometricClosedStrokeStyle : _geometricOpenStrokeStyle);
+            return;
+        }
+
         if (stroke.FillColorArgb != 0 && stroke.Points.Length >= 3)
         {
             using var fillPb = new CanvasPathBuilder(_device!);
@@ -1654,6 +2031,8 @@ public sealed class TiledInkRenderer : IDisposable
         _mainSwapChain = null;
         _zoomSwapChain?.Dispose();
         _zoomSwapChain = null;
+        _geometricClosedStrokeStyle.Dispose();
+        _geometricOpenStrokeStyle.Dispose();
         _device?.Dispose();
         _device = null;
     }

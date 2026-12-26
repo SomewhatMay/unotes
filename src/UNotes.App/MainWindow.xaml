@@ -3,10 +3,11 @@
     x:Class="UNotes.App.MainWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:UNotes.App.Controls"
     xmlns:views="using:UNotes.App.Views"
     Title="uNotes">
 
-    <Grid x:Name="RootSplitGrid" Background="#F4F6FA" RequestedTheme="Light">
+    <Grid x:Name="RootSplitGrid" Background="{ThemeResource AppChromeBgBrush}">
         <Grid.ColumnDefinitions>
             <ColumnDefinition x:Name="PrimaryPaneColumn" Width="*" MinWidth="360" />
             <ColumnDefinition Width="Auto" />
@@ -17,6 +18,8 @@
             x:Name="MainTabView"
             Grid.Column="0"
             AutomationProperties.AutomationId="MainTabView"
+            Background="{ThemeResource AppTabStripBgBrush}"
+            TabWidthMode="Equal"
             HorizontalAlignment="Stretch"
             VerticalAlignment="Stretch"
             VerticalContentAlignment="Stretch"
@@ -24,6 +27,14 @@
             AddTabButtonClick="OnAddTabButtonClick"
             TabCloseRequested="OnTabCloseRequested"
             SelectionChanged="OnTabSelectionChanged">
+            <TabView.TabStripFooter>
+                <Grid
+                    x:Name="AppTitleBarDragRegion"
+                    Background="Transparent"
+                    MinWidth="48"
+                    HorizontalAlignment="Stretch"
+                    VerticalAlignment="Stretch" />
+            </TabView.TabStripFooter>
             <TabView.TabItems>
                 <TabViewItem
                     x:Name="LibraryTabItem"
@@ -38,78 +49,129 @@
             </TabView.TabItems>
         </TabView>
 
-        <!-- Draggable 8 DIP Split View Divider -->
-        <Border
+        <!-- Draggable 8 DIP Split View Divider with SizeWestEast cursor & Windows 11-style hover grip -->
+        <controls:SplitterHost
             x:Name="SplitViewSplitter"
             Grid.Column="1"
             Width="8"
             Visibility="Collapsed"
-            Background="#CBD5E1"
-            BorderBrush="#94A3B8"
+            Background="{ThemeResource AppChromeBgBrush}"
+            BorderBrush="{ThemeResource AppBorderHairlineBrush}"
             BorderThickness="1,0"
+            PointerEntered="OnSplitterPointerEntered"
+            PointerExited="OnSplitterPointerExited"
             PointerPressed="OnSplitterPointerPressed"
             PointerMoved="OnSplitterPointerMoved"
             PointerReleased="OnSplitterPointerReleased"
             PointerCaptureLost="OnSplitterPointerCaptureLost">
             <Border
-                Width="2"
-                Height="36"
-                CornerRadius="1"
-                Background="#64748B"
+                x:Name="SplitViewSplitterGrip"
+                Width="3"
+                Height="32"
+                CornerRadius="2"
+                Background="{ThemeResource AppTextMutedBrush}"
                 HorizontalAlignment="Center"
                 VerticalAlignment="Center" />
-        </Border>
+        </controls:SplitterHost>
 
-        <!-- Secondary Split View Workspace Pane -->
+        <!-- Symmetric Right-Pane Split View TabView -->
         <Border
             x:Name="SplitViewPane"
             Grid.Column="2"
             Visibility="Collapsed"
-            Background="#E8ECF2">
-            <Grid>
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="36" />
-                    <RowDefinition Height="*" />
-                </Grid.RowDefinitions>
-                <Border
-                    Grid.Row="0"
-                    Background="#F1F5F9"
-                    BorderBrush="#CBD5E1"
-                    BorderThickness="0,0,0,1"
-                    Padding="10,0">
-                    <Grid>
-                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                            <FontIcon Glyph="&#xE89F;" FontSize="12" Foreground="#475569" />
-                            <TextBlock
-                                x:Name="TxtSplitViewTitle"
-                                Text="Split View"
-                                FontSize="12.5"
-                                FontWeight="SemiBold"
-                                Foreground="#0F172A"
-                                VerticalAlignment="Center" />
-                        </StackPanel>
+            Background="{ThemeResource AppChromeBgBrush}">
+            <TabView
+                x:Name="SplitTabView"
+                AutomationProperties.AutomationId="SplitTabView"
+                Background="{ThemeResource AppTabStripBgBrush}"
+                TabWidthMode="Equal"
+                HorizontalAlignment="Stretch"
+                VerticalAlignment="Stretch"
+                VerticalContentAlignment="Stretch"
+                IsAddTabButtonVisible="True"
+                AddTabButtonClick="OnSplitAddTabButtonClick"
+                TabCloseRequested="OnSplitTabCloseRequested"
+                SelectionChanged="OnSplitTabSelectionChanged">
+                <TabView.TabStripFooter>
+                    <Grid
+                        x:Name="SplitTitleBarFooter"
+                        Background="Transparent"
+                        HorizontalAlignment="Stretch"
+                        VerticalAlignment="Stretch">
                         <Button
                             x:Name="BtnCloseSplitView"
                             AutomationProperties.AutomationId="BtnCloseSplitView"
                             HorizontalAlignment="Right"
                             VerticalAlignment="Center"
-                            Padding="6,2"
-                            CornerRadius="6"
+                            Margin="4,0,8,0"
+                            Padding="8,4"
+                            CornerRadius="8"
                             Background="Transparent"
                             BorderThickness="0"
                             Content="✕"
                             FontSize="12"
-                            Foreground="#475569"
+                            Foreground="{ThemeResource AppTextSecondaryBrush}"
                             ToolTipService.ToolTip="Close Split View"
                             Click="OnCloseSplitViewClick" />
                     </Grid>
-                </Border>
-                <ContentPresenter
-                    x:Name="SplitViewHost"
-                    Grid.Row="1"
-                    HorizontalAlignment="Stretch"
-                    VerticalAlignment="Stretch" />
-            </Grid>
+                </TabView.TabStripFooter>
+                <TabView.TabItems>
+                    <TabViewItem
+                        x:Name="SplitChooserTabItem"
+                        Header="Documents"
+                        IsClosable="False">
+                        <TabViewItem.IconSource>
+                            <SymbolIconSource Symbol="Library" />
+                        </TabViewItem.IconSource>
+                        <Border
+                            Background="{ThemeResource AppChromeBgBrush}"
+                            BorderBrush="{ThemeResource AppBorderHairlineBrush}"
+                            BorderThickness="0,1,0,0">
+                            <Grid Padding="20,16">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+
+                            <Grid Grid.Row="0" Margin="0,0,0,12">
+                                <TextBlock
+                                    Text="Open in Split View"
+                                    FontSize="18"
+                                    FontWeight="SemiBold"
+                                    Foreground="{ThemeResource AppTextPrimaryBrush}"
+                                    VerticalAlignment="Center" />
+                                <Button
+                                    HorizontalAlignment="Right"
+                                    Background="{ThemeResource AppAccentBrush}"
+                                    Foreground="White"
+                                    BorderThickness="0"
+                                    CornerRadius="8"
+                                    Padding="12,6"
+                                    Click="OnSplitChooserQuickNoteClick">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <FontIcon Glyph="&#xE945;" FontSize="12" />
+                                        <TextBlock Text="QuickNote" FontSize="12.5" FontWeight="SemiBold" />
+                                    </StackPanel>
+                                </Button>
+                            </Grid>
+
+                            <TextBox
+                                x:Name="SplitChooserSearchBox"
+                                Grid.Row="1"
+                                PlaceholderText="Filter notebooks..."
+                                CornerRadius="10"
+                                Margin="0,0,0,12"
+                                TextChanged="OnSplitChooserSearchChanged" />
+
+                            <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+                                <StackPanel x:Name="SplitChooserListHost" Spacing="8" />
+                            </ScrollViewer>
+                            </Grid>
+                        </Border>
+                    </TabViewItem>
+                </TabView.TabItems>
+            </TabView>
         </Border>
     </Grid>
 </Window>

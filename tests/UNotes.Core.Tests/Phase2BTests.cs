@@ -60,7 +60,19 @@ public sealed class Phase2BTests
         Assert.Equal(ShapeKind.Rectangle, rectShape.Kind);
         Assert.True(rectShape.IsClosed);
 
-        // 6. Pentagon (Polygon)
+        // 6. Regular-only guarantee: open arc is NEVER emitted as Arc, and pentagon is NEVER emitted as Polygon
+        var openArc = new (double X, double Y)[24];
+        for (int i = 0; i < 24; i++)
+        {
+            double a = (Math.PI * i) / 23.0;
+            openArc[i] = (300 + Math.Cos(a) * 80.0, 300 + Math.Sin(a) * 80.0);
+        }
+        if (ShapeRecognizer.TryRecognize(openArc, out var arcResult))
+        {
+            Assert.NotEqual(ShapeKind.Arc, arcResult.Kind);
+            Assert.NotEqual(ShapeKind.Polygon, arcResult.Kind);
+        }
+
         var pentCorners = new (double X, double Y)[5];
         for (int i = 0; i < 5; i++)
         {
@@ -68,11 +80,32 @@ public sealed class Phase2BTests
             pentCorners[i] = (400 + Math.Cos(a) * 90.0, 400 + Math.Sin(a) * 90.0);
         }
         var pentPts = SampleClosedEdges(pentCorners, 10);
-        Assert.True(ShapeRecognizer.TryRecognize(pentPts, out var pentShape));
-        Assert.True(pentShape.Kind is ShapeKind.Polygon or ShapeKind.Circle);
-        Assert.True(pentShape.IsClosed);
+        if (ShapeRecognizer.TryRecognize(pentPts, out var pentShape))
+        {
+            Assert.NotEqual(ShapeKind.Polygon, pentShape.Kind);
+            Assert.NotEqual(ShapeKind.Arc, pentShape.Kind);
+        }
 
-        // 7. Filled shape Stroke creation & tessellation
+        // 7. Divot-square (5-vertex square with a small inward divot on one edge) -> snaps cleanly to 4-corner Rectangle
+        var divotSquare = SampleClosedEdges(
+            [(100, 100), (260, 100), (260, 180), (248, 220), (260, 260), (100, 260)], 8);
+        Assert.True(ShapeRecognizer.TryRecognize(divotSquare, out var divotShape));
+        Assert.Equal(ShapeKind.Rectangle, divotShape.Kind);
+        Assert.True(divotShape.IsClosed);
+
+        // 8. Wobbly freehand circle -> snaps cleanly to Circle
+        var wobblyCircle = new (double X, double Y)[56];
+        for (int i = 0; i < 56; i++)
+        {
+            double a = (Math.Tau * i) / 55.0;
+            double r = 78.0 + 4.5 * Math.Sin(a * 3.0) + 2.5 * Math.Cos(a * 5.0);
+            wobblyCircle[i] = (320 + Math.Cos(a) * r, 320 + Math.Sin(a) * r);
+        }
+        Assert.True(ShapeRecognizer.TryRecognize(wobblyCircle, out var wobblyShape));
+        Assert.Equal(ShapeKind.Circle, wobblyShape.Kind);
+        Assert.True(wobblyShape.IsClosed);
+
+        // 9. Filled shape Stroke creation & tessellation
         var strokePts = ShapeRecognizer.BuildStrokePoints(rectShape);
         var filledStroke = Stroke.CreateFromWorldPoints(
             0, StrokeTool.FountainPen, 0xFF2563EB, 3.0f, 0.55f, strokePts, zOrder: 1, fillColorArgb: 0x332563EB);
