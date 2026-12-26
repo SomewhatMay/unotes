@@ -43,6 +43,7 @@ public sealed partial class SettingsDialog : ContentDialog
 
         SldStabilization.Value = Math.Round(_workingCopy.StabilizationStrength * 100.0);
         UpdateStabilizationLabel(SldStabilization.Value);
+        TglSmartInkGestures.IsOn = _workingCopy.EnableSmartInkGestures;
 
         foreach (var tpl in PaperTemplates)
         {
@@ -86,6 +87,7 @@ public sealed partial class SettingsDialog : ContentDialog
         _workingCopy.PenButton1Action = PenActions[Math.Clamp(CmbPenButton1.SelectedIndex, 0, PenActions.Length - 1)];
         _workingCopy.PenButton2Action = PenActions[Math.Clamp(CmbPenButton2.SelectedIndex, 0, PenActions.Length - 1)];
         _workingCopy.StabilizationStrength = Math.Clamp(SldStabilization.Value / 100.0, 0.0, 1.0);
+        _workingCopy.EnableSmartInkGestures = TglSmartInkGestures.IsOn;
         _workingCopy.DefaultPaperTemplate = PaperTemplates[Math.Clamp(CmbDefaultTemplate.SelectedIndex, 0, PaperTemplates.Length - 1)];
         _workingCopy.DefaultPaperColor = PaperColors[Math.Clamp(CmbDefaultPaperColor.SelectedIndex, 0, PaperColors.Length - 1)];
         _workingCopy.DefaultPageSize = PageSizes[Math.Clamp(CmbDefaultPageSize.SelectedIndex, 0, PageSizes.Length - 1)];

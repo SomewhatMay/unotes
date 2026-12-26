@@ -12,6 +12,7 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using UNotes.App.Input;
 using UNotes.App.Rendering;
+using UNotes.App.Services;
 using UNotes.Core.Benchmarks;
 using UNotes.Core.Geometry;
 using UNotes.Core.Model;
@@ -41,6 +42,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private readonly RenderThread _renderThread;
     private readonly PdfService _pdfService = new();
     private readonly UndoRedoManager _undoRedo = new();
+    private readonly HandwritingOcrService _handwritingOcr;
     private readonly Channel<Action> _persistChannel = Channel.CreateUnbounded<Action>(
         new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
     private readonly Task _persistWorker;
@@ -88,6 +90,8 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private AppSettings _settings;
 
     public event Action? SettingsRequested;
+    public event Action? SplitViewRequested;
+    public event Action<AppSettings>? SettingsChanged;
 
     public Guid DocumentId => _document.Id;
     public string DocumentTitle => _document.Title;
@@ -97,6 +101,8 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _store = store;
         _document = document;
         _settings = settings ?? new AppSettings();
+        _settings.NormalizeFavoritePenSlots();
+        _handwritingOcr = new HandwritingOcrService(_store);
         InitializeComponent();
 
         bool showHud = showHudByDefault || _settings.ShowTelemetryHudByDefault;
@@ -148,6 +154,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         };
 
         SyncPresetVisuals();
+        RebuildFavoritePenChips();
         RebuildSidebar();
         UpdateHeaderAndFooterIndicators();
     }
@@ -161,10 +168,13 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     public void ApplySettings(AppSettings settings)
     {
         _settings = settings;
+        _settings.NormalizeFavoritePenSlots();
         _renderThread.Commands.TryWrite(new SetPenButtonMappingsCmd(settings.PenButton1Action, settings.PenButton2Action));
         _renderThread.Commands.TryWrite(new SetStabilizationCmd(settings.StabilizationStrength));
+        _renderThread.Commands.TryWrite(new SetSmartInkGesturesCmd(settings.EnableSmartInkGestures));
         TglZoomAutoAdvance.IsChecked = settings.DefaultZoomAutoAdvance;
         _renderThread.Commands.TryWrite(new SetZoomAutoAdvanceCmd(settings.DefaultZoomAutoAdvance));
+        RebuildFavoritePenChips();
     }
 
     public void TriggerExportPdf() => OnExportPdfClick(this, new RoutedEventArgs());
@@ -275,6 +285,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         // Push initial document state & settings into RenderThread
         _renderThread.Commands.TryWrite(new SetPenButtonMappingsCmd(_settings.PenButton1Action, _settings.PenButton2Action));
         _renderThread.Commands.TryWrite(new SetStabilizationCmd(_settings.StabilizationStrength));
+        _renderThread.Commands.TryWrite(new SetSmartInkGesturesCmd(_settings.EnableSmartInkGestures));
         _renderThread.Commands.TryWrite(new SetZoomAutoAdvanceCmd(_settings.DefaultZoomAutoAdvance));
         _renderThread.Commands.TryWrite(new SetCanvasModeCmd(_document.CanvasMode));
         _renderThread.Commands.TryWrite(new SetPaperStyleCmd(_document.PaperTemplate, _document.PaperColor));
@@ -319,7 +330,9 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             // Phase 2B Shapes, Lasso, Media & More AutomationIds
             BtnShapes, BtnLasso, BtnInsertImage, BtnTextBox, BtnTape, BtnLaser, BtnMoreMenu,
             // Phase 2C UX Polish, Select/Move, Split Add Page, Page Footer & Zoom Pill AutomationIds
-            BtnSelectMove, BtnAddPageSplit, PageFooterBar, BtnZoomPercent, BtnWorkspaceSettings
+            BtnSelectMove, BtnAddPageSplit, PageFooterBar, BtnZoomPercent, BtnWorkspaceSettings,
+            // Phase 3 Pro Features AutomationIds
+            TglRuler, BtnElements, BtnSaveElement, BtnSplitView, BtnFavoritePenSlot0
         };
         return expectedIds
             .Select(AutomationProperties.GetAutomationId)
@@ -483,7 +496,14 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             var op = new AddStrokeOperation(stroke, resolvedPageId);
             _undoRedo.Record(op);
             UpdateUndoRedoButtons();
-            EnqueuePersist(() => _store.UpsertStroke(_document.Id, stroke, resolvedPageId));
+            EnqueuePersist(() =>
+            {
+                _store.UpsertStroke(_document.Id, stroke, resolvedPageId);
+                if (resolvedPageId.HasValue && stroke.Tool != StrokeTool.Highlighter)
+                {
+                    _handwritingOcr.SchedulePageRecognition(_document.Id, resolvedPageId.Value, stroke.PageIndex);
+                }
+            });
         });
     }
 
@@ -514,6 +534,11 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                         _store.UpsertStroke(_document.Id, f, fragPageId);
                     }
                 });
+                if (primaryPageId.HasValue)
+                {
+                    int targetIdx = removed.Count > 0 ? removed[0].PageIndex : (addedFragments.Count > 0 ? addedFragments[0].PageIndex : _activePageIndex);
+                    _handwritingOcr.SchedulePageRecognition(_document.Id, primaryPageId.Value, targetIdx);
+                }
             });
         });
     }
@@ -1405,6 +1430,342 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void OnWorkspaceSettingsClick(object sender, RoutedEventArgs e) =>
         SettingsRequested?.Invoke();
 
+    private void OnSplitViewClick(object sender, RoutedEventArgs e) =>
+        SplitViewRequested?.Invoke();
+
+    private void OnToggleRulerClick(object sender, RoutedEventArgs e)
+    {
+        if (TglReadOnly.IsChecked == true)
+        {
+            TglRuler.IsChecked = false;
+            return;
+        }
+        _renderThread.Commands.TryWrite(new SetRulerVisibleCmd(TglRuler.IsChecked == true));
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 3: Favorite Pen Slots (1-Tap Presets)
+    // -------------------------------------------------------------------------
+
+    private void RebuildFavoritePenChips()
+    {
+        _settings.NormalizeFavoritePenSlots();
+        var slots = _settings.FavoritePenSlots;
+
+        if (slots.Count > 0)
+        {
+            var s0 = slots[0];
+            FavDot0.Fill = new SolidColorBrush(ArgbToOpaqueColor(s0.ColorArgb));
+            FavLabel0.Text = GetToolAbbrev(s0.Tool);
+            ToolTipService.SetToolTip(BtnFavoritePenSlot0, $"{s0.Name} (right-click to replace/remove)");
+            BtnFavoritePenSlot0.ContextFlyout = BuildFavoriteSlotContextMenu(0);
+        }
+
+        FavoritePenExtraSlotsHost.Children.Clear();
+        for (int i = 1; i < slots.Count; i++)
+        {
+            int slotIndex = i;
+            var slot = slots[i];
+            var dot = new Microsoft.UI.Xaml.Shapes.Ellipse
+            {
+                Width = 10,
+                Height = 10,
+                Fill = new SolidColorBrush(ArgbToOpaqueColor(slot.ColorArgb)),
+                Stroke = new SolidColorBrush(Color.FromArgb(170, 255, 255, 255)),
+                StrokeThickness = 1
+            };
+            var lbl = new TextBlock
+            {
+                Text = GetToolAbbrev(slot.Tool),
+                FontSize = 10,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(Color.FromArgb(255, 248, 250, 252))
+            };
+            var content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 3,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            content.Children.Add(dot);
+            content.Children.Add(lbl);
+
+            var btn = new Button
+            {
+                Height = 24,
+                MinWidth = 24,
+                Padding = new Thickness(4, 0, 4, 0),
+                CornerRadius = new CornerRadius(12),
+                Background = new SolidColorBrush(Color.FromArgb(38, 255, 255, 255)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(68, 255, 255, 255)),
+                BorderThickness = new Thickness(1),
+                Content = content,
+                ContextFlyout = BuildFavoriteSlotContextMenu(slotIndex)
+            };
+            AutomationProperties.SetAutomationId(btn, $"FavoritePenSlot{slotIndex}");
+            ToolTipService.SetToolTip(btn, $"{slot.Name} (right-click to replace/remove)");
+            btn.Click += (_, _) => ApplyFavoritePenSlot(slotIndex);
+            FavoritePenExtraSlotsHost.Children.Add(btn);
+        }
+
+        BtnPinFavoritePen.IsEnabled = slots.Count < AppSettings.MaxFavoritePenSlots && TglReadOnly.IsChecked != true;
+    }
+
+    private MenuFlyout BuildFavoriteSlotContextMenu(int slotIndex)
+    {
+        var menu = new MenuFlyout();
+        var replaceItem = new MenuFlyoutItem { Text = "Replace with Current Pen" };
+        replaceItem.Click += (_, _) =>
+        {
+            if (slotIndex >= 0 && slotIndex < _settings.FavoritePenSlots.Count)
+            {
+                _settings.FavoritePenSlots[slotIndex] = CaptureCurrentFavoriteSlot();
+                SettingsChanged?.Invoke(_settings.Clone());
+                RebuildFavoritePenChips();
+            }
+        };
+        menu.Items.Add(replaceItem);
+
+        var removeItem = new MenuFlyoutItem { Text = "Remove Favorite" };
+        removeItem.IsEnabled = _settings.FavoritePenSlots.Count > 1;
+        removeItem.Click += (_, _) =>
+        {
+            if (_settings.FavoritePenSlots.Count > 1 && slotIndex >= 0 && slotIndex < _settings.FavoritePenSlots.Count)
+            {
+                _settings.FavoritePenSlots.RemoveAt(slotIndex);
+                SettingsChanged?.Invoke(_settings.Clone());
+                RebuildFavoritePenChips();
+            }
+        };
+        menu.Items.Add(removeItem);
+        return menu;
+    }
+
+    private FavoritePenSlot CaptureCurrentFavoriteSlot()
+    {
+        var tool = _isHighlighterActive ? StrokeTool.Highlighter : _selectedPenTool;
+        uint color = ActivePreset.ActiveColorArgb;
+        float width = ActivePreset.ActiveThickness;
+        bool hlSnap = _isHighlighterActive && TglHighlighterSnap.IsOn;
+        return new FavoritePenSlot
+        {
+            Name = $"{tool} {width:F1}",
+            Tool = tool,
+            ColorArgb = color,
+            Width = width,
+            HighlighterSnap = hlSnap
+        };
+    }
+
+    private void OnFavoritePenSlot0Click(object sender, RoutedEventArgs e) => ApplyFavoritePenSlot(0);
+
+    private void ApplyFavoritePenSlot(int slotIndex)
+    {
+        if (TglReadOnly.IsChecked == true) return;
+        if (slotIndex < 0 || slotIndex >= _settings.FavoritePenSlots.Count) return;
+
+        var slot = _settings.FavoritePenSlots[slotIndex];
+        if (slot.Tool == StrokeTool.Highlighter)
+        {
+            _isHighlighterActive = true;
+            _highlighterPreset.ColorPresets[_highlighterPreset.SelectedColorIndex] = slot.ColorArgb;
+            _highlighterPreset.ThicknessPresets[_highlighterPreset.SelectedThicknessIndex] = slot.Width;
+            TglHighlighterSnap.IsOn = slot.HighlighterSnap;
+            _renderThread.Commands.TryWrite(new SetHighlighterSnapCmd(slot.HighlighterSnap));
+            _renderThread.Commands.TryWrite(new SetToolCmd(StrokeTool.Highlighter, IsEraser: false));
+        }
+        else
+        {
+            _isHighlighterActive = false;
+            _selectedPenTool = slot.Tool;
+            _penPreset.ColorPresets[_penPreset.SelectedColorIndex] = slot.ColorArgb;
+            _penPreset.ThicknessPresets[_penPreset.SelectedThicknessIndex] = slot.Width;
+            _renderThread.Commands.TryWrite(new SetToolCmd(slot.Tool, IsEraser: false));
+        }
+
+        ThicknessSlider.Value = ActivePreset.ActiveThickness;
+        PushActivePenStyle();
+        SyncPresetVisuals();
+    }
+
+    private void OnPinFavoritePenClick(object sender, RoutedEventArgs e)
+    {
+        if (TglReadOnly.IsChecked == true) return;
+        if (_settings.FavoritePenSlots.Count >= AppSettings.MaxFavoritePenSlots) return;
+        _settings.FavoritePenSlots.Add(CaptureCurrentFavoriteSlot());
+        SettingsChanged?.Invoke(_settings.Clone());
+        RebuildFavoritePenChips();
+    }
+
+    private static string GetToolAbbrev(StrokeTool tool) => tool switch
+    {
+        StrokeTool.FountainPen => "F",
+        StrokeTool.BallPen => "B",
+        StrokeTool.BrushPen => "Br",
+        StrokeTool.Pencil => "P",
+        StrokeTool.Highlighter => "H",
+        _ => "P"
+    };
+
+    // -------------------------------------------------------------------------
+    // Phase 3: Elements / Reusable Stickers & Diagrams Tray
+    // -------------------------------------------------------------------------
+
+    private async void OnSaveElementClick(object sender, RoutedEventArgs e)
+    {
+        if (TglReadOnly.IsChecked == true || XamlRoot == null) return;
+
+        var tcs = new TaskCompletionSource<(IReadOnlyList<Stroke> Strokes, IReadOnlyList<CanvasObject> Objects)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        _renderThread.Commands.TryWrite(new QueryLassoSelectionCmd(tcs));
+        var (strokes, objects) = await tcs.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        if (strokes.Count == 0 && objects.Count == 0) return;
+
+        var titleBox = new TextBox { Header = "Element Name", Text = $"Element {DateTime.Now:HH:mm}" };
+        var collectionBox = new TextBox { Header = "Collection", Text = "General" };
+        var panel = new StackPanel { Spacing = 10, MinWidth = 280 };
+        panel.Children.Add(titleBox);
+        panel.Children.Add(collectionBox);
+
+        var dlg = new ContentDialog
+        {
+            Title = "Save to Elements Tray",
+            Content = panel,
+            PrimaryButtonText = "Save Element",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot
+        };
+
+        if (await dlg.ShowAsync() == ContentDialogResult.Primary)
+        {
+            string title = string.IsNullOrWhiteSpace(titleBox.Text) ? "Saved Element" : titleBox.Text.Trim();
+            string collection = string.IsNullOrWhiteSpace(collectionBox.Text) ? "General" : collectionBox.Text.Trim();
+            var element = SqliteStore.NormalizeAndCreateElement(collection, title, strokes, objects);
+            _store.SaveElement(element);
+        }
+    }
+
+    private void OnElementsTrayOpening(object sender, object e)
+    {
+        RebuildElementsTray();
+    }
+
+    private void RebuildElementsTray()
+    {
+        ElementsTrayHost.Children.Clear();
+        var elements = _store.ListElements();
+
+        if (elements.Count == 0)
+        {
+            ElementsTrayHost.Children.Add(new TextBlock
+            {
+                Text = "No saved elements yet.\nUse Lasso to select strokes or diagrams, then click \"Save Element\".",
+                TextWrapping = TextWrapping.Wrap,
+                FontSize = 12,
+                Foreground = new SolidColorBrush(Color.FromArgb(255, 148, 163, 184))
+            });
+            return;
+        }
+
+        foreach (var group in elements.GroupBy(e => e.CollectionName))
+        {
+            ElementsTrayHost.Children.Add(new TextBlock
+            {
+                Text = group.Key,
+                FontSize = 11.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(Color.FromArgb(255, 147, 197, 253)),
+                Margin = new Thickness(0, 4, 0, 0)
+            });
+
+            foreach (var elem in group)
+            {
+                var captured = elem;
+                var row = new Grid();
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var stampBtn = new Button
+                {
+                    Content = $"{captured.Title} ({captured.Width:F0}×{captured.Height:F0})",
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Left,
+                    Padding = new Thickness(8, 5, 8, 5),
+                    CornerRadius = new CornerRadius(6),
+                    FontSize = 12
+                };
+                stampBtn.Click += async (_, _) =>
+                {
+                    ElementsTrayFlyout.Hide();
+                    await StampElementAsync(captured);
+                };
+                Grid.SetColumn(stampBtn, 0);
+                row.Children.Add(stampBtn);
+
+                var delBtn = new Button
+                {
+                    Content = "✕",
+                    Padding = new Thickness(6, 5, 6, 5),
+                    Margin = new Thickness(4, 0, 0, 0),
+                    CornerRadius = new CornerRadius(6),
+                    FontSize = 11,
+                    Foreground = new SolidColorBrush(Color.FromArgb(255, 248, 113, 113))
+                };
+                ToolTipService.SetToolTip(delBtn, "Delete Element");
+                delBtn.Click += (_, _) =>
+                {
+                    _store.DeleteElement(captured.Id);
+                    RebuildElementsTray();
+                };
+                Grid.SetColumn(delBtn, 1);
+                row.Children.Add(delBtn);
+
+                ElementsTrayHost.Children.Add(row);
+            }
+        }
+    }
+
+    private async Task StampElementAsync(ElementModel element)
+    {
+        if (TglReadOnly.IsChecked == true) return;
+
+        var tcs = new TaskCompletionSource<CameraStateSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _renderThread.Commands.TryWrite(new QueryCameraStateCmd(tcs));
+        var cam = await tcs.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+        double cx = cam.WorldX + (cam.ViewportWidthDip * 0.5) / cam.Zoom;
+        double cy = cam.WorldY + (cam.ViewportHeightDip * 0.5) / cam.Zoom;
+        Guid? pageId = _document.Pages.FirstOrDefault(p => p.PageIndex == cam.ActivePageIndex)?.PageId;
+
+        var (strokes, objects) = SqliteStore.InstantiateElement(element, cx, cy, cam.ActivePageIndex, pageId);
+        if (strokes.Count == 0 && objects.Count == 0) return;
+
+        _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.Lasso));
+        _renderThread.Commands.TryWrite(new LassoPasteCmd(strokes, objects));
+
+        var op = new SelectionBatchOperation(
+            strokes,
+            objects,
+            isDelete: false,
+            onObjectsMutated: (added, deleted) =>
+            {
+                if (added.Count > 0) _renderThread.Commands.TryWrite(new UpsertCanvasObjectsCmd(added));
+                if (deleted.Count > 0) _renderThread.Commands.TryWrite(new DeleteCanvasObjectsCmd(deleted));
+            });
+        _undoRedo.Record(op);
+        UpdateUndoRedoButtons();
+
+        EnqueuePersist(() =>
+        {
+            _store.ExecuteInTransaction(() =>
+            {
+                foreach (var s in strokes) _store.UpsertStroke(_document.Id, s, pageId);
+                foreach (var o in objects) _store.UpsertCanvasObject(_document.Id, o);
+            });
+        });
+    }
+
     private void OnPageTemplateSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (TglReadOnly.IsChecked == true) return;
@@ -1694,6 +2055,10 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         bool editable = !readOnly;
         EditingToolsPanel.Visibility = readOnly ? Visibility.Collapsed : Visibility.Visible;
         BtnAddPageSplit.IsEnabled = editable;
+        BtnSaveElement.IsEnabled = editable;
+        TglRuler.IsEnabled = editable;
+        BtnElements.IsEnabled = editable;
+        BtnPinFavoritePen.IsEnabled = editable && _settings.FavoritePenSlots.Count < AppSettings.MaxFavoritePenSlots;
         CmbPageTemplate.IsEnabled = editable;
         CtxPaste.IsEnabled = editable;
         CtxInsertImage.IsEnabled = editable;
@@ -1704,6 +2069,8 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         {
             CommitLiveTextBoxEdit();
             LassoActionBar.Visibility = Visibility.Collapsed;
+            TglRuler.IsChecked = false;
+            _renderThread.Commands.TryWrite(new SetRulerVisibleCmd(false));
         }
         else
         {
@@ -2122,6 +2489,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         }
         catch { }
         _renderThread.Dispose();
+        _handwritingOcr.Dispose();
         _persistChannel.Writer.TryComplete();
         try { _persistWorker.Wait(TimeSpan.FromSeconds(3)); } catch { }
         _pdfService.Dispose();

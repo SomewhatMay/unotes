@@ -480,13 +480,14 @@ public sealed class TiledInkRenderer : IDisposable
         IReadOnlyList<CanvasObject>? canvasObjects = null,
         LassoOverlayState? lassoOverlay = null,
         IReadOnlyList<RectD>? pdfTextSelectionRects = null,
-        LaserOverlayState? laserOverlay = null)
+        LaserOverlayState? laserOverlay = null,
+        RulerState? rulerOverlay = null)
     {
         if (_device == null || _mainSwapChain == null) return;
         RenderToSwapChain(
             _mainSwapChain, camera, spatialIndex, wetStroke, paperTemplate, paperColor,
             pageLayouts, pages, canvasObjects, zoomWindowWorldRect, showAutoAdvanceZone: false,
-            lassoOverlay, pdfTextSelectionRects, laserOverlay);
+            lassoOverlay, pdfTextSelectionRects, laserOverlay, rulerOverlay);
     }
 
     public void RenderZoomFrame(
@@ -504,7 +505,7 @@ public sealed class TiledInkRenderer : IDisposable
         RenderToSwapChain(
             _zoomSwapChain, zoomCamera, spatialIndex, wetStroke, paperTemplate, paperColor,
             pageLayouts, pages, canvasObjects, zoomBoxOverlay: null, showAutoAdvanceZone,
-            lassoOverlay: null, pdfTextSelectionRects: null, laserOverlay: null);
+            lassoOverlay: null, pdfTextSelectionRects: null, laserOverlay: null, rulerOverlay: null);
     }
 
     private void RenderToSwapChain(
@@ -521,7 +522,8 @@ public sealed class TiledInkRenderer : IDisposable
         bool showAutoAdvanceZone,
         LassoOverlayState? lassoOverlay,
         IReadOnlyList<RectD>? pdfTextSelectionRects,
-        LaserOverlayState? laserOverlay)
+        LaserOverlayState? laserOverlay,
+        RulerState? rulerOverlay)
     {
         var deskClear = paperColor == PaperColor.Dark
             ? Color.FromArgb(255, 15, 23, 42)
@@ -629,6 +631,12 @@ public sealed class TiledInkRenderer : IDisposable
             if (laserOverlay != null)
             {
                 DrawLaserOverlay(ds, camera, laserOverlay);
+            }
+
+            // On-Screen Ruler & Protractor Overlay
+            if (rulerOverlay != null && rulerOverlay.IsVisible)
+            {
+                DrawRulerOverlay(ds, camera, rulerOverlay);
             }
 
             // Optional Zoom Window indicator box on main canvas
@@ -1497,6 +1505,82 @@ public sealed class TiledInkRenderer : IDisposable
             ds.FillCircle(pt, 5f, Color.FromArgb(245, 255, 45, 45));
             ds.FillCircle(pt, 2f, Color.FromArgb(235, 255, 255, 255));
         }
+    }
+
+    private static void DrawRulerOverlay(CanvasDrawingSession ds, ViewportCamera camera, RulerState ruler)
+    {
+        var center = camera.WorldToScreen(ruler.CenterX, ruler.CenterY);
+        float zoom = (float)camera.Zoom;
+        float len = (float)(ruler.Length * zoom);
+        float wid = (float)(ruler.Width * zoom);
+        float halfL = len * 0.5f;
+        float halfW = wid * 0.5f;
+        float angleRad = (float)(ruler.AngleDegrees * Math.PI / 180.0);
+
+        var prevTransform = ds.Transform;
+        ds.Transform = Matrix3x2.CreateRotation(angleRad) * Matrix3x2.CreateTranslation(center);
+
+        var bodyRect = new Rect(-halfL, -halfW, len, wid);
+        bool snapped = RulerState.IsSnappedAngle(ruler.AngleDegrees);
+        var accent = snapped
+            ? Color.FromArgb(240, 59, 130, 246)
+            : Color.FromArgb(200, 148, 163, 184);
+
+        // Frosted dark translucent ruler body
+        ds.FillRoundedRectangle(bodyRect, 6f, 6f, Color.FromArgb(214, 31, 36, 48));
+        ds.DrawRoundedRectangle(bodyRect, 6f, 6f, accent, 1.5f);
+
+        // Crisp top & bottom drawing edge highlight lines
+        ds.DrawLine(-halfL + 4f, -halfW + 0.75f, halfL - 4f, -halfW + 0.75f, Color.FromArgb(170, 226, 232, 240), 1.2f);
+        ds.DrawLine(-halfL + 4f, halfW - 0.75f, halfL - 4f, halfW - 0.75f, Color.FromArgb(170, 226, 232, 240), 1.2f);
+
+        // Tick marks every 10 world units (major every 50)
+        int maxUnits = (int)(ruler.Length * 0.5);
+        var tickColor = Color.FromArgb(190, 203, 213, 225);
+        var majorTickColor = Color.FromArgb(240, 248, 250, 252);
+        for (int u = -maxUnits; u <= maxUnits; u += 10)
+        {
+            if (Math.Abs(u) > maxUnits - 6) continue;
+            float x = u * zoom;
+            bool major = (u % 50 == 0);
+            float tickH = major ? Math.Min(13f, wid * 0.24f) : Math.Min(7f, wid * 0.13f);
+            var col = major ? majorTickColor : tickColor;
+            float strokeW = major ? 1.4f : 1.0f;
+
+            ds.DrawLine(x, -halfW, x, -halfW + tickH, col, strokeW);
+            ds.DrawLine(x, halfW, x, halfW - tickH, col, strokeW);
+        }
+
+        // Center alignment notch
+        ds.DrawLine(0f, -halfW, 0f, -halfW + Math.Min(16f, wid * 0.3f), Color.FromArgb(255, 59, 130, 246), 2.0f);
+        ds.DrawLine(0f, halfW, 0f, halfW - Math.Min(16f, wid * 0.3f), Color.FromArgb(255, 59, 130, 246), 2.0f);
+
+        // Rotation handle dots near left and right ends
+        float handleOffset = Math.Max(0f, halfL - 24f * zoom);
+        float hr = Math.Clamp(6.5f * zoom, 5f, 9f);
+        var handleFill = Color.FromArgb(230, 248, 250, 252);
+        ds.FillCircle(-handleOffset, 0f, hr, handleFill);
+        ds.DrawCircle(-handleOffset, 0f, hr, accent, 1.8f);
+        ds.FillCircle(handleOffset, 0f, hr, handleFill);
+        ds.DrawCircle(handleOffset, 0f, hr, accent, 1.8f);
+
+        // Live degree readout pill at center
+        var pillRect = new Rect(-30f, -12f, 60f, 24f);
+        ds.FillRoundedRectangle(pillRect, 12f, 12f, snapped ? Color.FromArgb(245, 37, 99, 235) : Color.FromArgb(235, 15, 23, 42));
+        ds.DrawRoundedRectangle(pillRect, 12f, 12f, Color.FromArgb(140, 255, 255, 255), 1.0f);
+
+        double displayAngle = Math.Abs(ruler.AngleDegrees) < 0.05 ? 0.0 : ruler.AngleDegrees;
+        using var fmt = new CanvasTextFormat
+        {
+            FontFamily = "Segoe UI",
+            FontSize = 11.5f,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            HorizontalAlignment = CanvasHorizontalAlignment.Center,
+            VerticalAlignment = CanvasVerticalAlignment.Center
+        };
+        ds.DrawText($"{displayAngle:F1}°", pillRect, Color.FromArgb(255, 248, 250, 252), fmt);
+
+        ds.Transform = prevTransform;
     }
 
     private void DrawStroke(CanvasDrawingSession ds, Stroke stroke, double originX, double originY, float scale)
