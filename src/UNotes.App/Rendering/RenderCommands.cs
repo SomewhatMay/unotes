@@ -1,12 +1,34 @@
+using UNotes.Core.Geometry;
 using UNotes.Core.Model;
 using UNotes.Core.Pdf;
 
 namespace UNotes.App.Rendering;
 
+public enum ActiveInteractionMode : byte
+{
+    Ink = 0,
+    Eraser = 1,
+    Shapes = 2,
+    Lasso = 3,
+    TextBox = 4,
+    Tape = 5,
+    Laser = 6
+}
+
+public enum LaserMode : byte
+{
+    Dot = 0,
+    Trail = 1
+}
+
 public abstract record RenderCmd;
 
 public sealed record ResizeCmd(float WidthDip, float HeightDip, float Dpi, long Generation, bool IsZoomWindow = false) : RenderCmd;
 public sealed record SetToolCmd(StrokeTool Tool, bool IsEraser) : RenderCmd;
+public sealed record SetInteractionModeCmd(ActiveInteractionMode Mode) : RenderCmd;
+public sealed record SetShapeFillCmd(bool Enabled) : RenderCmd;
+public sealed record SetLassoFilterCmd(LassoFilter Filter) : RenderCmd;
+public sealed record SetLaserModeCmd(LaserMode Mode) : RenderCmd;
 public sealed record SetEraserModeCmd(EraserMode Mode) : RenderCmd;
 public sealed record SetHighlighterOnlyCmd(bool HighlighterOnly) : RenderCmd;
 public sealed record SetHighlighterSnapCmd(bool Enabled) : RenderCmd;
@@ -20,8 +42,21 @@ public sealed record SetZoomAutoAdvanceCmd(bool Enabled) : RenderCmd;
 public sealed record SetCanvasModeCmd(CanvasMode Mode) : RenderCmd;
 public sealed record LoadStrokesCmd(IReadOnlyList<Stroke> Strokes, bool ReplaceExisting) : RenderCmd;
 public sealed record ApplyStrokeMutationCmd(IReadOnlyList<Stroke>? Added, IReadOnlyList<Guid>? DeletedIds) : RenderCmd;
+public sealed record LoadCanvasObjectsCmd(IReadOnlyList<CanvasObject> Objects, bool ReplaceExisting) : RenderCmd;
+public sealed record UpsertCanvasObjectsCmd(IReadOnlyList<CanvasObject> Objects) : RenderCmd;
+public sealed record DeleteCanvasObjectsCmd(IReadOnlyList<Guid> Ids) : RenderCmd;
 public sealed record ClearPageCmd(int? PageIndex = null) : RenderCmd;
 public sealed record SetPdfBackgroundCmd(PdfRenderedTile? Tile) : RenderCmd;
+public sealed record SetPdfPageTileCmd(int PageIndex, PdfRenderedTile Tile) : RenderCmd;
+public sealed record SetHasPdfDocumentCmd(bool HasPdf, int PdfPageCount) : RenderCmd;
+public sealed record SetPdfTextSelectionCmd(IReadOnlyList<RectD> WorldRects) : RenderCmd;
+public sealed record LassoRecolorCmd(uint ColorArgb) : RenderCmd;
+public sealed record LassoDeleteCmd : RenderCmd;
+public sealed record LassoCutCmd : RenderCmd;
+public sealed record LassoCopyCmd : RenderCmd;
+public sealed record LassoPasteCmd(IReadOnlyList<Stroke> Strokes, IReadOnlyList<CanvasObject> Objects) : RenderCmd;
+public sealed record ClearLassoSelectionCmd : RenderCmd;
+public sealed record QueryCameraStateCmd(TaskCompletionSource<CameraStateSnapshot> Completion) : RenderCmd;
 public sealed record SetZoomWindowEnabledCmd(bool Enabled) : RenderCmd;
 public sealed record AdvanceZoomWindowCmd(double DeltaWorldX, double DeltaWorldY) : RenderCmd;
 public sealed record FocusLostCmd : RenderCmd;
@@ -29,6 +64,24 @@ public sealed record SimulateDeviceLostCmd(TaskCompletionSource<(bool Succeeded,
 public sealed record SnapshotDocumentCmd(TaskCompletionSource<IReadOnlyList<Stroke>> Completion) : RenderCmd;
 public sealed record ResetFrameStatsCmd : RenderCmd;
 public sealed record ShutdownCmd : RenderCmd;
+
+public sealed record CameraStateSnapshot(
+    double WorldX,
+    double WorldY,
+    double Zoom,
+    float ViewportWidthDip,
+    float ViewportHeightDip,
+    int ActivePageIndex,
+    RectD ActivePageRect);
+
+public sealed record LassoOverlayState(
+    IReadOnlyList<(double X, double Y)>? DrawingLoop,
+    RectD? SelectionBounds);
+
+public sealed record LaserOverlayState(
+    LaserMode Mode,
+    (double X, double Y)? ActiveDot,
+    IReadOnlyList<(double X, double Y, float Alpha)>? TrailPoints);
 
 public sealed record TelemetrySnapshot(
     double InputHz,

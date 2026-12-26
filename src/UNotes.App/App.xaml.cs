@@ -40,6 +40,7 @@ public sealed record AppLaunchOptions(
 
 public partial class App : Application
 {
+    public static MainWindow? MainWindowInstance { get; private set; }
     private MainWindow? _window;
 
     public App()
@@ -51,6 +52,7 @@ public partial class App : Application
     {
         var options = AppLaunchOptions.Parse(Environment.GetCommandLineArgs());
         _window = new MainWindow(options);
+        MainWindowInstance = _window;
         _window.Activate();
     }
 }

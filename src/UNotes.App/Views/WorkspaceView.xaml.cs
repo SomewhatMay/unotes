@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
 using Microsoft.UI;
@@ -11,17 +13,27 @@ using Microsoft.UI.Xaml.Media;
 using UNotes.App.Input;
 using UNotes.App.Rendering;
 using UNotes.Core.Benchmarks;
+using UNotes.Core.Geometry;
 using UNotes.Core.Model;
 using UNotes.Core.Pdf;
 using UNotes.Core.Storage;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Storage.Pickers;
 using Windows.System;
 using Windows.UI;
+using WinRT.Interop;
 
 namespace UNotes.App.Views;
 
 public sealed partial class WorkspaceView : UserControl, IDisposable
 {
     private enum SidebarTab { Pages, Outlines, Bookmarks }
+
+    // Process-wide in-app Lasso clipboard (supports Copy/Paste across tabs/notebooks)
+    private static List<Stroke> s_clipboardStrokes = new();
+    private static List<CanvasObject> s_clipboardObjects = new();
+    private static Guid s_clipboardSourceDocumentId;
+    private static int s_clipboardSourcePageIndex = -1;
 
     private readonly SqliteStore _store;
     private readonly DocumentModel _document;
@@ -36,13 +48,33 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private readonly PenPreset _penPreset = PenPreset.CreateDefaultPen();
     private readonly PenPreset _highlighterPreset = PenPreset.CreateDefaultHighlighter();
 
+    private readonly ConcurrentDictionary<int, Task<PdfPageText>> _pdfTextCache = new();
+    private readonly ConcurrentDictionary<int, Task<IReadOnlyList<PdfLinkItem>>> _pdfLinkCache = new();
+
     private IInkInputAdapter? _inputAdapter;
     private StrokeTool _selectedPenTool = StrokeTool.FountainPen;
     private bool _isHighlighterActive;
     private int _activePageIndex;
     private SidebarTab _sidebarTab = SidebarTab.Pages;
     private IReadOnlyList<PdfOutlineItem> _pdfOutlines = Array.Empty<PdfOutlineItem>();
+    private double _pdfDefaultWidthPt = 612.0;
+    private double _pdfDefaultHeightPt = 792.0;
     private Color _pendingCustomColor = Color.FromArgb(255, 37, 99, 235);
+
+    // Live TextBox editing state
+    private CanvasObject? _editingTextBoxOriginal;
+    private double _editingTextWorldX;
+    private double _editingTextWorldY;
+    private int _editingTextPageIndex;
+    private bool _committingTextBox;
+
+    // Lasso contextual state
+    private CanvasObject? _selectedSingleImage;
+
+    // PDF Read-Only text selection state
+    private string _selectedPdfText = string.Empty;
+    private int _selectedPdfPageIndex;
+    private List<RectD> _selectedPdfWorldRects = new();
 
     private volatile bool _isSpaceHeld;
     private volatile bool _disposed;
@@ -65,7 +97,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         TglTelemetryHud.IsChecked = showHudByDefault;
         TglCanvasMode.IsChecked = _document.CanvasMode == CanvasMode.InfiniteCanvas;
         TglScrollDirection.IsChecked = _document.ScrollDirection == ScrollDirection.Horizontal;
-        TglScrollDirection.Content = _document.ScrollDirection == ScrollDirection.Horizontal ? "Horiz" : "Vert";
+        TglScrollDirection.Content = _document.ScrollDirection == ScrollDirection.Horizontal ? "Scroll: Horizontal" : "Scroll: Vertical";
 
         _renderThread = new RenderThread(
             attachMainSwapChain: sc => AttachSwapChainToPanel(MainCanvasPanel, sc),
@@ -76,6 +108,16 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _renderThread.OnStrokeCommitted = HandleStrokeCommitted;
         _renderThread.OnEraseCommitted = HandleEraseCommitted;
         _renderThread.OnEraserAutoDeselected = HandleEraserAutoDeselected;
+        _renderThread.OnCanvasObjectAdded = HandleCanvasObjectAdded;
+        _renderThread.OnCanvasObjectUpdated = HandleCanvasObjectUpdated;
+        _renderThread.OnSelectionTransformed = HandleSelectionTransformed;
+        _renderThread.OnSelectionDeleted = HandleSelectionDeleted;
+        _renderThread.OnSelectionCopied = HandleSelectionCopied;
+        _renderThread.OnLassoSelectionChanged = HandleLassoSelectionChanged;
+        _renderThread.OnTextBoxEditRequested = HandleTextBoxEditRequested;
+        _renderThread.OnPdfPagesNeeded = HandlePdfPagesNeeded;
+        _renderThread.OnReadOnlyTap = HandleReadOnlyTap;
+        _renderThread.OnReadOnlyTextDrag = HandleReadOnlyTextDrag;
 
         MainCanvasPanel.Loaded += OnMainCanvasLoaded;
         MainCanvasPanel.Unloaded += OnMainCanvasUnloaded;
@@ -98,7 +140,13 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
     public void HandleKeyDown(VirtualKey key, bool ctrlDown, bool shiftDown)
     {
+        if (TextBoxEditorHost.Visibility == Visibility.Visible) return;
+
         if (key == VirtualKey.Space) _isSpaceHeld = true;
+
+        bool isReadOnly = TglReadOnly.IsChecked == true;
+        if (isReadOnly) return;
+
         if (ctrlDown && key == VirtualKey.Z)
         {
             if (shiftDown) PerformRedo();
@@ -107,6 +155,22 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         else if (ctrlDown && key == VirtualKey.Y)
         {
             PerformRedo();
+        }
+        else if (ctrlDown && key == VirtualKey.C)
+        {
+            _renderThread.Commands.TryWrite(new LassoCopyCmd());
+        }
+        else if (ctrlDown && key == VirtualKey.X)
+        {
+            _renderThread.Commands.TryWrite(new LassoCutCmd());
+        }
+        else if (ctrlDown && key == VirtualKey.V)
+        {
+            PasteLassoClipboard();
+        }
+        else if (key == VirtualKey.Delete)
+        {
+            _renderThread.Commands.TryWrite(new LassoDeleteCmd());
         }
     }
 
@@ -155,10 +219,38 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             _renderThread.Commands.TryWrite(new LoadStrokesCmd(existingStrokes, ReplaceExisting: true));
         }
 
+        var existingObjects = _store.LoadCanvasObjects(_document.Id, includeDeleted: false);
+        if (existingObjects.Count > 0)
+        {
+            _renderThread.Commands.TryWrite(new LoadCanvasObjectsCmd(existingObjects, ReplaceExisting: true));
+        }
+
         if (!string.IsNullOrWhiteSpace(_document.PdfPath) && File.Exists(_document.PdfPath))
         {
             await LoadPdfAsync(_document.PdfPath);
         }
+    }
+
+    public string[] CollectPresentAutomationIds()
+    {
+        var expectedIds = new FrameworkElement[]
+        {
+            // All 14 original Phase 1 AutomationIds
+            BtnPen, BtnHighlighter, BtnStrokeEraser, BtnPrecisionEraser, TglHighlighterOnly,
+            TglCanvasMode, BtnOpenPdf, BtnLoad10k, BtnClearPage, BtnExportPdf,
+            TglIndependentInput, TglZoomWindow, ZoomWindowHost, TelemetryHud,
+            // Phase 2A Workspace AutomationIds
+            TglPageSidebar, PageSidebar, BtnUndo, BtnRedo, TglHighlighterSnap,
+            BtnColorPreset0, BtnColorPreset1, BtnColorPreset2, BtnColorPicker,
+            BtnThickness0, BtnThickness1, BtnThickness2,
+            TglScrollDirection, TglReadOnly, TglZoomAutoAdvance, TglTelemetryHud,
+            // Phase 2B Shapes, Lasso, Media & More AutomationIds
+            BtnShapes, BtnLasso, BtnInsertImage, BtnTextBox, BtnTape, BtnLaser, BtnMoreMenu
+        };
+        return expectedIds
+            .Select(AutomationProperties.GetAutomationId)
+            .Where(id => !string.IsNullOrEmpty(id))
+            .ToArray();
     }
 
     public async Task RunAutomatedDiagnosticsAsync(AppLaunchOptions options)
@@ -177,7 +269,6 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             await LoadPdfAsync(options.OpenPdfPath);
         }
 
-        // Wait for swap chain attach & warmup frames
         for (int i = 0; i < 40; i++)
         {
             if (_renderThread.LatestTelemetry.SwapChainAttached && _renderThread.LatestTelemetry.FramesRendered >= 3)
@@ -185,12 +276,10 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             await Task.Delay(50);
         }
 
-        // Briefly enable Zoom Window to verify secondary camera path
         ZoomWindowHost.Visibility = Visibility.Visible;
         _renderThread.Commands.TryWrite(new SetZoomWindowEnabledCmd(true));
         await Task.Delay(120);
 
-        // Drive steady-state 60-frame continuous wet handwriting pass
         _renderThread.Commands.TryWrite(new ResetFrameStatsCmd());
         long startFrames = _renderThread.LatestTelemetry.FramesRendered;
         long baseTs = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -247,22 +336,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             (deviceLostOk, deviceLostMs) = await tcs.Task.WaitAsync(TimeSpan.FromSeconds(10));
         }
 
-        var expectedIds = new FrameworkElement[]
-        {
-            // All 14 original Phase 1 AutomationIds
-            BtnPen, BtnHighlighter, BtnStrokeEraser, BtnPrecisionEraser, TglHighlighterOnly,
-            TglCanvasMode, BtnOpenPdf, BtnLoad10k, BtnClearPage, BtnExportPdf,
-            TglIndependentInput, TglZoomWindow, ZoomWindowHost, TelemetryHud,
-            // Phase 2A Workspace AutomationIds
-            TglPageSidebar, PageSidebar, BtnUndo, BtnRedo, TglHighlighterSnap,
-            BtnColorPreset0, BtnColorPreset1, BtnColorPreset2, BtnColorPicker,
-            BtnThickness0, BtnThickness1, BtnThickness2,
-            TglScrollDirection, TglReadOnly, TglZoomAutoAdvance, TglTelemetryHud
-        };
-        var automationIds = expectedIds
-            .Select(AutomationProperties.GetAutomationId)
-            .Where(id => !string.IsNullOrEmpty(id))
-            .ToArray();
+        var automationIds = CollectPresentAutomationIds();
 
         var snap = _renderThread.LatestTelemetry;
         var report = new
@@ -298,6 +372,10 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         }
     }
 
+    // -------------------------------------------------------------------------
+    // Persistence & Undo/Redo
+    // -------------------------------------------------------------------------
+
     private async Task RunPersistenceLoopAsync()
     {
         var reader = _persistChannel.Reader;
@@ -305,22 +383,12 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         {
             while (reader.TryRead(out var work))
             {
-                try
-                {
-                    work();
-                }
-                catch
-                {
-                    // Keep background writer resilient even if ephemeral benchmark DB is busy
-                }
+                try { work(); } catch { }
             }
         }
     }
 
-    private void EnqueuePersist(Action work)
-    {
-        _persistChannel.Writer.TryWrite(work);
-    }
+    private void EnqueuePersist(Action work) => _persistChannel.Writer.TryWrite(work);
 
     private void FlushPersistence()
     {
@@ -352,20 +420,11 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         {
             if (_disposed) return;
             var pageIdsByIndex = new Dictionary<int, Guid>(_document.Pages.Count);
-            foreach (var p in _document.Pages)
-            {
-                pageIdsByIndex[p.PageIndex] = p.PageId;
-            }
+            foreach (var p in _document.Pages) pageIdsByIndex[p.PageIndex] = p.PageId;
 
             Guid? primaryPageId = null;
-            if (addedFragments.Count > 0 && pageIdsByIndex.TryGetValue(addedFragments[0].PageIndex, out var fpId))
-            {
-                primaryPageId = fpId;
-            }
-            else if (removed.Count > 0 && pageIdsByIndex.TryGetValue(removed[0].PageIndex, out var rpId))
-            {
-                primaryPageId = rpId;
-            }
+            if (addedFragments.Count > 0 && pageIdsByIndex.TryGetValue(addedFragments[0].PageIndex, out var fpId)) primaryPageId = fpId;
+            else if (removed.Count > 0 && pageIdsByIndex.TryGetValue(removed[0].PageIndex, out var rpId)) primaryPageId = rpId;
 
             var op = new EraseBatchOperation(removed, addedFragments, primaryPageId, pageIdsByIndex);
             _undoRedo.Record(op);
@@ -374,10 +433,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             {
                 _store.ExecuteInTransaction(() =>
                 {
-                    foreach (var s in removed)
-                    {
-                        _store.SetStrokeDeleted(s.Id, true);
-                    }
+                    foreach (var s in removed) _store.SetStrokeDeleted(s.Id, true);
                     foreach (var f in addedFragments)
                     {
                         Guid? fragPageId = pageIdsByIndex.TryGetValue(f.PageIndex, out var mapped) ? mapped : primaryPageId;
@@ -388,55 +444,198 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         });
     }
 
-    private void HandleEraserAutoDeselected()
+    private void HandleCanvasObjectAdded(CanvasObject obj)
     {
-        DispatcherQueue.TryEnqueue(SyncPresetVisuals);
+        if (_disposed) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_disposed) return;
+            var op = new AddCanvasObjectOperation(
+                obj,
+                onAdded: o => _renderThread.Commands.TryWrite(new UpsertCanvasObjectsCmd([o])),
+                onDeleted: id => _renderThread.Commands.TryWrite(new DeleteCanvasObjectsCmd([id])));
+            _undoRedo.Record(op);
+            UpdateUndoRedoButtons();
+            EnqueuePersist(() => _store.UpsertCanvasObject(_document.Id, obj));
+        });
     }
+
+    private void HandleCanvasObjectUpdated(CanvasObject before, CanvasObject after)
+    {
+        if (_disposed) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_disposed) return;
+            var op = new UpdateCanvasObjectOperation(
+                before,
+                after,
+                onUpdated: o => _renderThread.Commands.TryWrite(new UpsertCanvasObjectsCmd([o])));
+            _undoRedo.Record(op);
+            UpdateUndoRedoButtons();
+            EnqueuePersist(() => _store.UpsertCanvasObject(_document.Id, after));
+        });
+    }
+
+    private void HandleSelectionTransformed(
+        IReadOnlyList<Stroke> beforeStrokes,
+        IReadOnlyList<Stroke> afterStrokes,
+        IReadOnlyList<CanvasObject> beforeObjects,
+        IReadOnlyList<CanvasObject> afterObjects)
+    {
+        if (_disposed) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_disposed) return;
+            var op = new TransformSelectionOperation(
+                beforeStrokes,
+                afterStrokes,
+                beforeObjects,
+                afterObjects,
+                onObjectsUpdated: objs => _renderThread.Commands.TryWrite(new UpsertCanvasObjectsCmd(objs)));
+            _undoRedo.Record(op);
+            UpdateUndoRedoButtons();
+            EnqueuePersist(() =>
+            {
+                _store.ExecuteInTransaction(() =>
+                {
+                    foreach (var s in afterStrokes) _store.UpsertStroke(_document.Id, s);
+                    foreach (var o in afterObjects) _store.UpsertCanvasObject(_document.Id, o);
+                });
+            });
+        });
+    }
+
+    private void HandleSelectionDeleted(IReadOnlyList<Stroke> strokes, IReadOnlyList<CanvasObject> objects)
+    {
+        if (_disposed) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_disposed) return;
+            var op = new SelectionBatchOperation(
+                strokes,
+                objects,
+                isDelete: true,
+                onObjectsMutated: (added, deleted) =>
+                {
+                    if (added.Count > 0) _renderThread.Commands.TryWrite(new UpsertCanvasObjectsCmd(added));
+                    if (deleted.Count > 0) _renderThread.Commands.TryWrite(new DeleteCanvasObjectsCmd(deleted));
+                });
+            _undoRedo.Record(op);
+            UpdateUndoRedoButtons();
+            EnqueuePersist(() =>
+            {
+                _store.ExecuteInTransaction(() =>
+                {
+                    foreach (var s in strokes) _store.SetStrokeDeleted(s.Id, true);
+                    foreach (var o in objects) _store.SetCanvasObjectDeleted(o.Id, true);
+                });
+            });
+        });
+    }
+
+    private void HandleSelectionCopied(IReadOnlyList<Stroke> strokes, IReadOnlyList<CanvasObject> objects)
+    {
+        s_clipboardStrokes = strokes.Select(s => s.Clone()).ToList();
+        s_clipboardObjects = objects.Select(o => o.Clone()).ToList();
+        s_clipboardSourceDocumentId = _document.Id;
+        s_clipboardSourcePageIndex = strokes.Count > 0
+            ? strokes[0].PageIndex
+            : (objects.Count > 0 ? objects[0].PageIndex : _activePageIndex);
+    }
+
+    private void HandleLassoSelectionChanged(bool hasSelection, RectD screenBounds, CanvasObject? singleImage)
+    {
+        if (_disposed) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_disposed) return;
+            _selectedSingleImage = singleImage;
+            if (!hasSelection)
+            {
+                LassoActionBar.Visibility = Visibility.Collapsed;
+                BtnLassoCrop.Visibility = Visibility.Collapsed;
+                return;
+            }
+            BtnLassoCrop.Visibility = singleImage != null ? Visibility.Visible : Visibility.Collapsed;
+            double x = Math.Clamp(screenBounds.MinX, 16, Math.Max(16, MainCanvasPanel.ActualWidth - 320));
+            double y = Math.Clamp(screenBounds.MinY - 58, 72, Math.Max(72, MainCanvasPanel.ActualHeight - 56));
+            Canvas.SetLeft(LassoActionBar, x);
+            Canvas.SetTop(LassoActionBar, y);
+            LassoActionBar.Visibility = Visibility.Visible;
+        });
+    }
+
+    private void HandleEraserAutoDeselected() => DispatcherQueue.TryEnqueue(SyncPresetVisuals);
 
     private void PerformUndo()
     {
-        if (!_undoRedo.CanUndo) return;
+        if (TglReadOnly.IsChecked == true || !_undoRedo.CanUndo) return;
         FlushPersistence();
         var added = new List<Stroke>();
         var deleted = new List<Guid>();
         bool ok = _undoRedo.Undo(_store, _document.Id, s => added.Add(s.Clone(isDeleted: false)), id => deleted.Add(id));
         if (!ok) return;
 
+        _renderThread.Commands.TryWrite(new ClearLassoSelectionCmd());
+        LassoActionBar.Visibility = Visibility.Collapsed;
+        BtnLassoCrop.Visibility = Visibility.Collapsed;
+        _selectedSingleImage = null;
+
         if (added.Count > 0 || deleted.Count > 0)
         {
             _renderThread.Commands.TryWrite(new ApplyStrokeMutationCmd(added, deleted));
         }
-        else
+        else if (_undoRedo.RedoCount > 0)
         {
-            ReloadPagesFromStore();
+            // Page operations trigger reload; CanvasObject operations already dispatched via callbacks
+            if (IsPageOperationReloadNeeded()) ReloadPagesFromStore();
         }
         UpdateUndoRedoButtons();
     }
 
     private void PerformRedo()
     {
-        if (!_undoRedo.CanRedo) return;
+        if (TglReadOnly.IsChecked == true || !_undoRedo.CanRedo) return;
         FlushPersistence();
         var added = new List<Stroke>();
         var deleted = new List<Guid>();
         bool ok = _undoRedo.Redo(_store, _document.Id, s => added.Add(s.Clone(isDeleted: false)), id => deleted.Add(id));
         if (!ok) return;
 
+        _renderThread.Commands.TryWrite(new ClearLassoSelectionCmd());
+        LassoActionBar.Visibility = Visibility.Collapsed;
+        BtnLassoCrop.Visibility = Visibility.Collapsed;
+        _selectedSingleImage = null;
+
         if (added.Count > 0 || deleted.Count > 0)
         {
             _renderThread.Commands.TryWrite(new ApplyStrokeMutationCmd(added, deleted));
         }
-        else
+        else if (IsPageOperationReloadNeeded())
         {
             ReloadPagesFromStore();
         }
         UpdateUndoRedoButtons();
     }
 
+    private bool IsPageOperationReloadNeeded()
+    {
+        var dbPages = _store.LoadPages(_document.Id, includeDeleted: false);
+        if (dbPages.Count != _document.Pages.Count) return true;
+        for (int i = 0; i < dbPages.Count; i++)
+        {
+            if (dbPages[i].PageId != _document.Pages[i].PageId ||
+                dbPages[i].RotationDegrees != _document.Pages[i].RotationDegrees)
+                return true;
+        }
+        return false;
+    }
+
     private void UpdateUndoRedoButtons()
     {
-        BtnUndo.IsEnabled = _undoRedo.CanUndo;
-        BtnRedo.IsEnabled = _undoRedo.CanRedo;
+        bool readOnly = TglReadOnly.IsChecked == true;
+        BtnUndo.IsEnabled = !readOnly && _undoRedo.CanUndo;
+        BtnRedo.IsEnabled = !readOnly && _undoRedo.CanRedo;
     }
 
     private void ReloadPagesFromStore()
@@ -454,16 +653,484 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         var byIndex = _document.Pages.ToDictionary(p => p.PageIndex);
         foreach (var s in freshStrokes)
         {
-            if (byIndex.TryGetValue(s.PageIndex, out var page))
-            {
-                page.Strokes.Add(s);
-            }
+            if (byIndex.TryGetValue(s.PageIndex, out var page)) page.Strokes.Add(s);
         }
+        var freshObjects = _store.LoadCanvasObjects(_document.Id, includeDeleted: false);
         _activePageIndex = Math.Clamp(_activePageIndex, 0, _document.Pages.Count - 1);
         _renderThread.Commands.TryWrite(new SetPagesCmd(_document.Pages.ToList(), _document.ScrollDirection));
         _renderThread.Commands.TryWrite(new LoadStrokesCmd(freshStrokes, ReplaceExisting: true));
+        _renderThread.Commands.TryWrite(new LoadCanvasObjectsCmd(freshObjects, ReplaceExisting: true));
         RebuildSidebar();
     }
+
+    // -------------------------------------------------------------------------
+    // Multi-Page PDF Streaming, Text Selection & Hyperlinks
+    // -------------------------------------------------------------------------
+
+    private async Task LoadPdfAsync(string pdfPath)
+    {
+        try
+        {
+            var info = await _pdfService.OpenAsync(pdfPath);
+            _pdfOutlines = info.Outlines;
+            _pdfDefaultWidthPt = info.DefaultPageWidthPt;
+            _pdfDefaultHeightPt = info.DefaultPageHeightPt;
+            _pdfTextCache.Clear();
+            _pdfLinkCache.Clear();
+
+            // Ensure document has PageModel entries for every PDF page so multi-page scrolling & outlines work
+            double dipW = info.DefaultPageWidthPt * (96.0 / 72.0);
+            double dipH = info.DefaultPageHeightPt * (96.0 / 72.0);
+            if (_document.Pages.Count < info.PageCount)
+            {
+                if (_document.Pages.Count > 0)
+                {
+                    _document.Pages[0].Width = dipW;
+                    _document.Pages[0].Height = dipH;
+                    _document.Pages[0].PdfSourcePath = pdfPath;
+                    _document.Pages[0].PdfPageIndex = 0;
+                }
+                for (int i = _document.Pages.Count; i < info.PageCount; i++)
+                {
+                    _document.Pages.Add(new PageModel
+                    {
+                        NotebookId = _document.Id,
+                        PageIndex = i,
+                        Width = dipW,
+                        Height = dipH,
+                        Template = PaperTemplate.Blank,
+                        PaperColor = PaperColor.White,
+                        PdfSourcePath = pdfPath,
+                        PdfPageIndex = i
+                    });
+                }
+            }
+
+            _renderThread.Commands.TryWrite(new SetPagesCmd(_document.Pages.ToList(), _document.ScrollDirection));
+            _renderThread.Commands.TryWrite(new SetHasPdfDocumentCmd(true, info.PageCount));
+
+            if (info.PageCount > 0)
+            {
+                int rw = Math.Clamp((int)Math.Round(dipW), 512, 1024);
+                int rh = Math.Clamp((int)Math.Round(dipH), 512, 1440);
+                var tile = await _pdfService.RenderPageBgraAsync(0, rw, rh);
+                if (tile != null)
+                {
+                    _renderThread.Commands.TryWrite(new SetPdfPageTileCmd(0, tile));
+                }
+            }
+            RebuildSidebar();
+        }
+        catch (Exception ex)
+        {
+            TelemetryText.Text = $"PDF load error: {ex.Message}";
+        }
+    }
+
+    private void HandlePdfPagesNeeded(IReadOnlyList<int> pageIndices)
+    {
+        if (_disposed || !_pdfService.IsOpen) return;
+        _ = Task.Run(async () =>
+        {
+            int rw = Math.Clamp((int)Math.Round(_pdfDefaultWidthPt * (96.0 / 72.0)), 512, 1024);
+            int rh = Math.Clamp((int)Math.Round(_pdfDefaultHeightPt * (96.0 / 72.0)), 512, 1440);
+            foreach (int pIdx in pageIndices)
+            {
+                if (_disposed || !_pdfService.IsOpen) break;
+                try
+                {
+                    var tile = await _pdfService.RenderPageBgraAsync(pIdx, rw, rh);
+                    if (tile != null && !_disposed)
+                    {
+                        _renderThread.Commands.TryWrite(new SetPdfPageTileCmd(pIdx, tile));
+                    }
+                }
+                catch { }
+            }
+        });
+    }
+
+    private async void HandleReadOnlyTap(double worldX, double worldY, int pageIndex, RectD pageRect)
+    {
+        if (_disposed || !_pdfService.IsOpen || pageIndex < 0 || pageIndex >= _pdfService.PageCount)
+        {
+            DispatcherQueue.TryEnqueue(() => PdfSelectionBar.Visibility = Visibility.Collapsed);
+            return;
+        }
+
+        DispatcherQueue.TryEnqueue(() => PdfSelectionBar.Visibility = Visibility.Collapsed);
+
+        try
+        {
+            var linkTask = _pdfLinkCache.GetOrAdd(pageIndex, idx => _pdfService.GetPageLinksAsync(idx));
+            IReadOnlyList<PdfLinkItem> links;
+            try
+            {
+                links = await linkTask;
+            }
+            catch
+            {
+                _pdfLinkCache.TryRemove(new KeyValuePair<int, Task<IReadOnlyList<PdfLinkItem>>>(pageIndex, linkTask));
+                return;
+            }
+
+            if (links.Count == 0) return;
+            var (ptX, ptY) = WorldToPdfPoint(worldX, worldY, pageRect, _pdfDefaultWidthPt, _pdfDefaultHeightPt);
+
+            foreach (var link in links)
+            {
+                if (link.BoundsPt.Inflate(4.0).Contains(ptX, ptY))
+                {
+                    if (link.DestPageIndex.HasValue)
+                    {
+                        int dest = Math.Clamp(link.DestPageIndex.Value, 0, Math.Max(0, _document.Pages.Count - 1));
+                        DispatcherQueue.TryEnqueue(() =>
+                        {
+                            _activePageIndex = dest;
+                            _renderThread.Commands.TryWrite(new NavigateToPageCmd(dest));
+                            RebuildSidebar();
+                        });
+                    }
+                    else if (!string.IsNullOrWhiteSpace(link.Uri) &&
+                             Uri.TryCreate(link.Uri, UriKind.Absolute, out var uri) &&
+                             (uri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) ||
+                              uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) ||
+                              uri.Scheme.Equals("mailto", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        _ = Launcher.LaunchUriAsync(uri);
+                    }
+                    break;
+                }
+            }
+        }
+        catch { }
+    }
+
+    private async void HandleReadOnlyTextDrag(
+        double startWx, double startWy, double curWx, double curWy,
+        int pageIndex, RectD pageRect, bool isEnd)
+    {
+        if (_disposed || !_pdfService.IsOpen || pageIndex < 0 || pageIndex >= _pdfService.PageCount)
+            return;
+
+        try
+        {
+            var textTask = _pdfTextCache.GetOrAdd(pageIndex, idx => _pdfService.ExtractPageTextAsync(idx));
+            PdfPageText pageText;
+            try
+            {
+                pageText = await textTask;
+            }
+            catch
+            {
+                _pdfTextCache.TryRemove(new KeyValuePair<int, Task<PdfPageText>>(pageIndex, textTask));
+                return;
+            }
+
+            var dragWorldRect = RectD.FromMinMax(
+                Math.Min(startWx, curWx), Math.Min(startWy, curWy),
+                Math.Max(startWx, curWx), Math.Max(startWy, curWy));
+
+            var sb = new StringBuilder();
+            var matchedWorldRects = new List<RectD>();
+
+            for (int i = 0; i < pageText.CharBoxes.Count; i++)
+            {
+                var cb = pageText.CharBoxes[i];
+                var worldBox = PdfRectToWorld(cb.BoundsPt, pageRect, _pdfDefaultWidthPt, _pdfDefaultHeightPt);
+                if (worldBox.Intersects(dragWorldRect))
+                {
+                    sb.Append(cb.Character);
+                    matchedWorldRects.Add(worldBox);
+                }
+            }
+
+            var merged = MergeLineRects(matchedWorldRects);
+            _renderThread.Commands.TryWrite(new SetPdfTextSelectionCmd(merged));
+
+            if (isEnd)
+            {
+                string selectedStr = sb.ToString().Trim();
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    _selectedPdfText = selectedStr;
+                    _selectedPdfPageIndex = pageIndex;
+                    _selectedPdfWorldRects = merged;
+                    if (merged.Count > 0 && !string.IsNullOrEmpty(selectedStr))
+                    {
+                        Canvas.SetLeft(PdfSelectionBar, Math.Clamp(MainCanvasPanel.ActualWidth * 0.5 - 85, 16, Math.Max(16, MainCanvasPanel.ActualWidth - 200)));
+                        Canvas.SetTop(PdfSelectionBar, 72);
+                        PdfSelectionBar.Visibility = Visibility.Visible;
+                    }
+                    else
+                    {
+                        PdfSelectionBar.Visibility = Visibility.Collapsed;
+                    }
+                });
+            }
+        }
+        catch { }
+    }
+
+    private static (double PtX, double PtY) WorldToPdfPoint(double wx, double wy, RectD pageRect, double pdfW, double pdfH)
+    {
+        double nx = (wx - pageRect.MinX) / Math.Max(1.0, pageRect.Width);
+        double ny = (wy - pageRect.MinY) / Math.Max(1.0, pageRect.Height);
+        return (nx * pdfW, (1.0 - ny) * pdfH);
+    }
+
+    private static RectD PdfRectToWorld(RectD pdfRect, RectD pageRect, double pdfW, double pdfH)
+    {
+        double x0 = pageRect.MinX + (pdfRect.MinX / Math.Max(1.0, pdfW)) * pageRect.Width;
+        double x1 = pageRect.MinX + (pdfRect.MaxX / Math.Max(1.0, pdfW)) * pageRect.Width;
+        double y0 = pageRect.MinY + (1.0 - pdfRect.MaxY / Math.Max(1.0, pdfH)) * pageRect.Height;
+        double y1 = pageRect.MinY + (1.0 - pdfRect.MinY / Math.Max(1.0, pdfH)) * pageRect.Height;
+        return RectD.FromMinMax(x0, y0, x1, y1);
+    }
+
+    private static List<RectD> MergeLineRects(List<RectD> rects)
+    {
+        if (rects.Count <= 1) return rects;
+        var merged = new List<RectD>(16);
+        var current = rects[0];
+        for (int i = 1; i < rects.Count; i++)
+        {
+            var r = rects[i];
+            if (Math.Abs(r.MinY - current.MinY) < 6.0 && r.MinX <= current.MaxX + 14.0)
+            {
+                current = current.Union(r);
+            }
+            else
+            {
+                merged.Add(current);
+                current = r;
+            }
+        }
+        merged.Add(current);
+        return merged;
+    }
+
+    private void OnPdfCopyTextClick(object sender, RoutedEventArgs e)
+    {
+        if (!string.IsNullOrEmpty(_selectedPdfText))
+        {
+            var pkg = new DataPackage();
+            pkg.SetText(_selectedPdfText);
+            Clipboard.SetContent(pkg);
+        }
+        PdfSelectionBar.Visibility = Visibility.Collapsed;
+        _renderThread.Commands.TryWrite(new SetPdfTextSelectionCmd(Array.Empty<RectD>()));
+    }
+
+    private void OnPdfHighlightTextClick(object sender, RoutedEventArgs e)
+    {
+        if (_selectedPdfWorldRects.Count > 0)
+        {
+            Guid? pageId = _document.Pages.FirstOrDefault(p => p.PageIndex == _selectedPdfPageIndex)?.PageId;
+            var hl = CanvasObject.CreatePdfHighlight(
+                _selectedPdfPageIndex, pageId, _selectedPdfWorldRects, _highlighterPreset.ActiveColorArgb);
+            _renderThread.Commands.TryWrite(new UpsertCanvasObjectsCmd([hl]));
+            HandleCanvasObjectAdded(hl);
+        }
+        PdfSelectionBar.Visibility = Visibility.Collapsed;
+        _renderThread.Commands.TryWrite(new SetPdfTextSelectionCmd(Array.Empty<RectD>()));
+    }
+
+    // -------------------------------------------------------------------------
+    // Live TextBox Editing Overlay (zero idle XAML bloat)
+    // -------------------------------------------------------------------------
+
+    private void HandleTextBoxEditRequested(
+        CanvasObject? existing,
+        double worldX, double worldY,
+        float screenX, float screenY,
+        int pageIndex)
+    {
+        if (_disposed) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_disposed) return;
+            _editingTextBoxOriginal = existing;
+            _editingTextWorldX = worldX;
+            _editingTextWorldY = worldY;
+            _editingTextPageIndex = pageIndex;
+
+            LiveTextBoxEditor.Text = existing?.Text ?? string.Empty;
+            LiveTextBoxEditor.FontSize = existing?.FontSize ?? 16.0;
+            LiveTextBoxEditor.Foreground = new SolidColorBrush(ArgbToOpaqueColor(existing?.TextColorArgb ?? _penPreset.ActiveColorArgb));
+            LiveTextBoxEditor.Width = existing != null ? Math.Max(180, existing.WorldRect.Width) : 220;
+
+            double left = Math.Clamp(screenX, 16, Math.Max(16, MainCanvasPanel.ActualWidth - 240));
+            double top = Math.Clamp(screenY, 72, Math.Max(72, MainCanvasPanel.ActualHeight - 100));
+            Canvas.SetLeft(TextBoxEditorHost, left);
+            Canvas.SetTop(TextBoxEditorHost, top);
+            TextBoxEditorHost.Visibility = Visibility.Visible;
+            LiveTextBoxEditor.Focus(FocusState.Programmatic);
+            LiveTextBoxEditor.SelectionStart = LiveTextBoxEditor.Text.Length;
+        });
+    }
+
+    private void OnLiveTextBoxKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Escape)
+        {
+            CommitLiveTextBoxEdit();
+            e.Handled = true;
+        }
+        else if (e.Key == VirtualKey.Enter)
+        {
+            var ctrl = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control);
+            if ((ctrl & Windows.UI.Core.CoreVirtualKeyStates.Down) == Windows.UI.Core.CoreVirtualKeyStates.Down)
+            {
+                CommitLiveTextBoxEdit();
+                e.Handled = true;
+            }
+        }
+    }
+
+    private void OnLiveTextBoxLostFocus(object sender, RoutedEventArgs e) => CommitLiveTextBoxEdit();
+
+    private void CommitLiveTextBoxEdit()
+    {
+        if (_committingTextBox || TextBoxEditorHost.Visibility != Visibility.Visible) return;
+        _committingTextBox = true;
+        try
+        {
+            string text = LiveTextBoxEditor.Text.Trim();
+            TextBoxEditorHost.Visibility = Visibility.Collapsed;
+
+            if (_editingTextBoxOriginal != null)
+            {
+                if (string.IsNullOrEmpty(text))
+                {
+                    var orig = _editingTextBoxOriginal;
+                    _renderThread.Commands.TryWrite(new DeleteCanvasObjectsCmd([orig.Id]));
+                    var op = new DeleteCanvasObjectOperation(
+                        orig,
+                        onAdded: o => _renderThread.Commands.TryWrite(new UpsertCanvasObjectsCmd([o])),
+                        onDeleted: id => _renderThread.Commands.TryWrite(new DeleteCanvasObjectsCmd([id])));
+                    _undoRedo.Record(op);
+                    UpdateUndoRedoButtons();
+                    EnqueuePersist(() => _store.SetCanvasObjectDeleted(orig.Id, true));
+                }
+                else
+                {
+                    var updated = _editingTextBoxOriginal.Clone();
+                    updated.Text = text;
+                    double estHeight = Math.Max(updated.WorldRect.Height, 26 + text.Split('\n').Length * (updated.FontSize * 1.45));
+                    updated.WorldRect = new RectD(updated.WorldRect.MinX, updated.WorldRect.MinY, updated.WorldRect.Width, estHeight);
+                    _renderThread.Commands.TryWrite(new UpsertCanvasObjectsCmd([updated]));
+                    HandleCanvasObjectUpdated(_editingTextBoxOriginal, updated);
+                }
+            }
+            else if (!string.IsNullOrEmpty(text))
+            {
+                Guid? pageId = _document.Pages.FirstOrDefault(p => p.PageIndex == _editingTextPageIndex)?.PageId;
+                double estHeight = Math.Max(48, 26 + text.Split('\n').Length * 24.0);
+                var obj = CanvasObject.CreateTextBox(
+                    _editingTextPageIndex,
+                    pageId,
+                    new RectD(_editingTextWorldX, _editingTextWorldY, 220, estHeight),
+                    text,
+                    _penPreset.ActiveColorArgb,
+                    16.0f,
+                    "Segoe UI");
+                _renderThread.Commands.TryWrite(new UpsertCanvasObjectsCmd([obj]));
+                HandleCanvasObjectAdded(obj);
+            }
+            _editingTextBoxOriginal = null;
+        }
+        finally
+        {
+            _committingTextBox = false;
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Image Insert & Crop
+    // -------------------------------------------------------------------------
+
+    private async void OnInsertImageClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var picker = new FileOpenPicker();
+            picker.FileTypeFilter.Add(".png");
+            picker.FileTypeFilter.Add(".jpg");
+            picker.FileTypeFilter.Add(".jpeg");
+            picker.FileTypeFilter.Add(".bmp");
+            picker.FileTypeFilter.Add(".webp");
+
+            if (App.MainWindowInstance == null) return;
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindowInstance);
+            InitializeWithWindow.Initialize(picker, hwnd);
+
+            var file = await picker.PickSingleFileAsync();
+            if (file == null) return;
+
+            string assetsDir = Path.Combine(
+                Path.GetDirectoryName(_store.DatabasePath) ?? Path.GetTempPath(),
+                "assets");
+            string storedPath = await Task.Run(() => SqliteStore.StoreImageAsset(file.Path, assetsDir));
+
+            var tcs = new TaskCompletionSource<CameraStateSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _renderThread.Commands.TryWrite(new QueryCameraStateCmd(tcs));
+            var cam = await tcs.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+            double cx = cam.WorldX + (cam.ViewportWidthDip * 0.5) / cam.Zoom;
+            double cy = cam.WorldY + (cam.ViewportHeightDip * 0.5) / cam.Zoom;
+            var rect = new RectD(cx - 140, cy - 105, 280, 210);
+            Guid? pageId = _document.Pages.FirstOrDefault(p => p.PageIndex == cam.ActivePageIndex)?.PageId;
+
+            var img = CanvasObject.CreateImage(cam.ActivePageIndex, pageId, rect, storedPath);
+            _renderThread.Commands.TryWrite(new UpsertCanvasObjectsCmd([img]));
+            HandleCanvasObjectAdded(img);
+        }
+        catch { }
+    }
+
+    private async void OnLassoCropImageClick(object sender, RoutedEventArgs e)
+    {
+        if (_selectedSingleImage == null || XamlRoot == null) return;
+        var before = _selectedSingleImage.Clone();
+
+        var sLeft = new Slider { Header = "Crop Left (%)", Minimum = 0, Maximum = 45, Value = before.CropLeft * 100 };
+        var sTop = new Slider { Header = "Crop Top (%)", Minimum = 0, Maximum = 45, Value = before.CropTop * 100 };
+        var sRight = new Slider { Header = "Crop Right (%)", Minimum = 0, Maximum = 45, Value = (1.0 - before.CropRight) * 100 };
+        var sBottom = new Slider { Header = "Crop Bottom (%)", Minimum = 0, Maximum = 45, Value = (1.0 - before.CropBottom) * 100 };
+
+        var panel = new StackPanel { Spacing = 8, Width = 280 };
+        panel.Children.Add(sLeft);
+        panel.Children.Add(sTop);
+        panel.Children.Add(sRight);
+        panel.Children.Add(sBottom);
+
+        var dlg = new ContentDialog
+        {
+            Title = "Crop Image",
+            Content = panel,
+            PrimaryButtonText = "Apply Crop",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot
+        };
+
+        if (await dlg.ShowAsync() == ContentDialogResult.Primary)
+        {
+            var after = before.Clone();
+            after.CropLeft = (float)(sLeft.Value / 100.0);
+            after.CropTop = (float)(sTop.Value / 100.0);
+            after.CropRight = (float)(1.0 - sRight.Value / 100.0);
+            after.CropBottom = (float)(1.0 - sBottom.Value / 100.0);
+            _selectedSingleImage = after;
+            _renderThread.Commands.TryWrite(new UpsertCanvasObjectsCmd([after]));
+            HandleCanvasObjectUpdated(before, after);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Resize, Input, HUD
+    // -------------------------------------------------------------------------
 
     private void OnMainCanvasUnloaded(object sender, RoutedEventArgs e)
     {
@@ -558,25 +1225,6 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             $"Strokes={t.ActiveStrokeCount} | Tiles={t.ResidentTileCount} | VRAM={t.ResidentVramMb:F1} MB | Pages={_document.Pages.Count} | Frames={t.FramesRendered}";
     }
 
-    private async Task LoadPdfAsync(string pdfPath)
-    {
-        try
-        {
-            var info = await _pdfService.OpenAsync(pdfPath);
-            _pdfOutlines = info.Outlines;
-            if (info.PageCount > 0)
-            {
-                var tile = await _pdfService.RenderPageBgraAsync(0, 794, 1123);
-                _renderThread.Commands.TryWrite(new SetPdfBackgroundCmd(tile));
-            }
-            RebuildSidebar();
-        }
-        catch (Exception ex)
-        {
-            TelemetryText.Text = $"PDF load error: {ex.Message}";
-        }
-    }
-
     // -------------------------------------------------------------------------
     // Toolbar Actions
     // -------------------------------------------------------------------------
@@ -588,14 +1236,23 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     {
         _selectedPenTool = tool;
         _isHighlighterActive = false;
-        ActivePenLabel.Text = label;
+        ToolTipService.SetToolTip(BtnPen, $"{label} Pen (Hold ~450ms to snap shapes)");
         _renderThread.Commands.TryWrite(new SetToolCmd(tool, IsEraser: false));
         PushActivePenStyle();
         SyncPresetVisuals();
     }
 
-    private void OnToolPenClick(SplitButton sender, SplitButtonClickEventArgs args) =>
-        SelectPenTool(_selectedPenTool, ActivePenLabel.Text);
+    private void OnToolPenClick(SplitButton sender, SplitButtonClickEventArgs args)
+    {
+        string label = _selectedPenTool switch
+        {
+            StrokeTool.BallPen => "Ball",
+            StrokeTool.BrushPen => "Brush",
+            StrokeTool.Pencil => "Pencil",
+            _ => "Fountain"
+        };
+        SelectPenTool(_selectedPenTool, label);
+    }
 
     private void OnSelectFountainPenClick(object sender, RoutedEventArgs e) => SelectPenTool(StrokeTool.FountainPen, "Fountain");
     private void OnSelectBallPenClick(object sender, RoutedEventArgs e) => SelectPenTool(StrokeTool.BallPen, "Ball");
@@ -612,6 +1269,9 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
     private void OnHighlighterSnapToggled(object sender, RoutedEventArgs e) =>
         _renderThread.Commands.TryWrite(new SetHighlighterSnapCmd(TglHighlighterSnap.IsOn));
+
+    private void OnToolStrokeEraserSplitClick(SplitButton sender, SplitButtonClickEventArgs args) =>
+        _renderThread.Commands.TryWrite(new SetEraserModeCmd(EraserMode.Stroke));
 
     private void OnToolStrokeEraserClick(object sender, RoutedEventArgs e) =>
         _renderThread.Commands.TryWrite(new SetEraserModeCmd(EraserMode.Stroke));
@@ -631,6 +1291,113 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void OnClearPageClick(object sender, RoutedEventArgs e) =>
         _renderThread.Commands.TryWrite(new ClearPageCmd(_activePageIndex));
 
+    private void OnToolShapesClick(SplitButton sender, SplitButtonClickEventArgs args) =>
+        _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.Shapes));
+
+    private void OnShapeFillToggled(object sender, RoutedEventArgs e)
+    {
+        _renderThread.Commands.TryWrite(new SetShapeFillCmd(TglShapeFill.IsOn));
+        _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.Shapes));
+    }
+
+    private void OnToolLassoClick(SplitButton sender, SplitButtonClickEventArgs args) =>
+        _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.Lasso));
+
+    private void OnLassoFilterChanged(object sender, RoutedEventArgs e)
+    {
+        var filter = LassoFilter.None;
+        if (ChkLassoHandwriting.IsChecked == true) filter |= LassoFilter.Handwriting;
+        if (ChkLassoImages.IsChecked == true) filter |= LassoFilter.Images;
+        if (ChkLassoTextBoxes.IsChecked == true) filter |= LassoFilter.TextBoxes;
+        if (ChkLassoTape.IsChecked == true) filter |= LassoFilter.Tape;
+        _renderThread.Commands.TryWrite(new SetLassoFilterCmd(filter));
+    }
+
+    private void OnLassoRecolorClick(object sender, RoutedEventArgs e) =>
+        _renderThread.Commands.TryWrite(new LassoRecolorCmd(_penPreset.ActiveColorArgb));
+
+    private void OnLassoCutClick(object sender, RoutedEventArgs e) =>
+        _renderThread.Commands.TryWrite(new LassoCutCmd());
+
+    private void OnLassoCopyClick(object sender, RoutedEventArgs e) =>
+        _renderThread.Commands.TryWrite(new LassoCopyCmd());
+
+    private void OnLassoDeleteClick(object sender, RoutedEventArgs e) =>
+        _renderThread.Commands.TryWrite(new LassoDeleteCmd());
+
+    private void OnLassoPasteClick(object sender, RoutedEventArgs e) => PasteLassoClipboard();
+
+    private void PasteLassoClipboard()
+    {
+        if (s_clipboardStrokes.Count == 0 && s_clipboardObjects.Count == 0) return;
+        var tempSel = new LassoSelection();
+        tempSel.Strokes.AddRange(s_clipboardStrokes);
+        tempSel.Objects.AddRange(s_clipboardObjects);
+        tempSel.RecomputeBounds();
+
+        Guid? pageId = _document.Pages.FirstOrDefault(p => p.PageIndex == _activePageIndex)?.PageId;
+        double offsetX = 24.0;
+        double offsetY = 24.0;
+        bool samePage = s_clipboardSourceDocumentId == _document.Id && s_clipboardSourcePageIndex == _activePageIndex;
+        if (!samePage && !tempSel.Bounds.IsEmpty && _document.Pages.Count > 0)
+        {
+            var layout = new PageLayoutEngine();
+            layout.UpdateLayout(_document.Pages, _document.ScrollDirection);
+            int targetIdx = Math.Clamp(_activePageIndex, 0, Math.Max(0, layout.Layouts.Count - 1));
+            var targetRect = layout.GetPageRect(targetIdx);
+            double srcCenterX = (tempSel.Bounds.MinX + tempSel.Bounds.MaxX) * 0.5;
+            double srcCenterY = (tempSel.Bounds.MinY + tempSel.Bounds.MaxY) * 0.5;
+            double dstCenterX = (targetRect.MinX + targetRect.MaxX) * 0.5;
+            double dstCenterY = (targetRect.MinY + targetRect.MaxY) * 0.5;
+            offsetX = dstCenterX - srcCenterX;
+            offsetY = dstCenterY - srcCenterY;
+        }
+
+        var (clonedStrokes, clonedObjects) = LassoEngine.CloneSelection(tempSel, offsetX, offsetY, _activePageIndex, pageId);
+
+        _renderThread.Commands.TryWrite(new LassoPasteCmd(clonedStrokes, clonedObjects));
+        var op = new SelectionBatchOperation(
+            clonedStrokes,
+            clonedObjects,
+            isDelete: false,
+            onObjectsMutated: (added, deleted) =>
+            {
+                if (added.Count > 0) _renderThread.Commands.TryWrite(new UpsertCanvasObjectsCmd(added));
+                if (deleted.Count > 0) _renderThread.Commands.TryWrite(new DeleteCanvasObjectsCmd(deleted));
+            });
+        _undoRedo.Record(op);
+        UpdateUndoRedoButtons();
+        EnqueuePersist(() =>
+        {
+            _store.ExecuteInTransaction(() =>
+            {
+                foreach (var s in clonedStrokes) _store.UpsertStroke(_document.Id, s, pageId);
+                foreach (var o in clonedObjects) _store.UpsertCanvasObject(_document.Id, o);
+            });
+        });
+    }
+
+    private void OnToolTextBoxClick(object sender, RoutedEventArgs e) =>
+        _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.TextBox));
+
+    private void OnToolTapeClick(object sender, RoutedEventArgs e) =>
+        _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.Tape));
+
+    private void OnToolLaserClick(SplitButton sender, SplitButtonClickEventArgs args) =>
+        _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.Laser));
+
+    private void OnSelectLaserDotClick(object sender, RoutedEventArgs e)
+    {
+        _renderThread.Commands.TryWrite(new SetLaserModeCmd(LaserMode.Dot));
+        _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.Laser));
+    }
+
+    private void OnSelectLaserTrailClick(object sender, RoutedEventArgs e)
+    {
+        _renderThread.Commands.TryWrite(new SetLaserModeCmd(LaserMode.Trail));
+        _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.Laser));
+    }
+
     private PenPreset ActivePreset => _isHighlighterActive ? _highlighterPreset : _penPreset;
 
     private void SelectColorSlot(int slot)
@@ -644,10 +1411,8 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void OnColorPreset1Click(object sender, RoutedEventArgs e) => SelectColorSlot(1);
     private void OnColorPreset2Click(object sender, RoutedEventArgs e) => SelectColorSlot(2);
 
-    private void OnCustomColorChanged(ColorPicker sender, ColorChangedEventArgs args)
-    {
+    private void OnCustomColorChanged(ColorPicker sender, ColorChangedEventArgs args) =>
         _pendingCustomColor = args.NewColor;
-    }
 
     private void OnApplyCustomColorClick(object sender, RoutedEventArgs e)
     {
@@ -718,7 +1483,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         FlushPersistence();
         bool horiz = TglScrollDirection.IsChecked == true;
         _document.ScrollDirection = horiz ? ScrollDirection.Horizontal : ScrollDirection.Vertical;
-        TglScrollDirection.Content = horiz ? "Horiz" : "Vert";
+        TglScrollDirection.Content = horiz ? "Scroll: Horizontal" : "Scroll: Vertical";
         _store.SetNotebookScrollDirection(_document.Id, _document.ScrollDirection);
         ReloadPagesFromStore();
     }
@@ -734,7 +1499,17 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     {
         bool readOnly = TglReadOnly.IsChecked == true;
         EditingToolsPanel.Visibility = readOnly ? Visibility.Collapsed : Visibility.Visible;
+        if (readOnly)
+        {
+            CommitLiveTextBoxEdit();
+            LassoActionBar.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            PdfSelectionBar.Visibility = Visibility.Collapsed;
+        }
         _renderThread.Commands.TryWrite(new SetReadOnlyCmd(readOnly));
+        UpdateUndoRedoButtons();
     }
 
     private void OnToggleZoomWindowClick(object sender, RoutedEventArgs e)
@@ -879,9 +1654,22 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
         if (_sidebarTab == SidebarTab.Pages)
         {
-            foreach (var p in _document.Pages)
+            // Cap rendered thumbnail cards to keep 300-page PDF sidebar snappy
+            int limit = Math.Min(_document.Pages.Count, 60);
+            for (int i = 0; i < limit; i++)
             {
-                SidebarItemsHost.Children.Add(BuildPageThumbnailCard(p));
+                SidebarItemsHost.Children.Add(BuildPageThumbnailCard(_document.Pages[i]));
+            }
+            if (_document.Pages.Count > limit)
+            {
+                SidebarItemsHost.Children.Add(new TextBlock
+                {
+                    Text = $"Showing first {limit} of {_document.Pages.Count} pages. Use Outline tab to jump further.",
+                    TextWrapping = TextWrapping.Wrap,
+                    FontSize = 11.5,
+                    Foreground = new SolidColorBrush(Color.FromArgb(255, 100, 116, 139)),
+                    Margin = new Thickness(4, 6, 4, 0)
+                });
             }
         }
         else if (_sidebarTab == SidebarTab.Bookmarks)
@@ -974,7 +1762,6 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
         var stack = new StackPanel { Spacing = 6 };
 
-        // Mini paper thumbnail preview
         var thumb = new Border
         {
             Height = 76,
@@ -999,7 +1786,6 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         };
         stack.Children.Add(thumb);
 
-        // Footer row: Page N + Bookmark + Up/Down/Delete
         var row = new Grid();
         row.Children.Add(new TextBlock
         {
