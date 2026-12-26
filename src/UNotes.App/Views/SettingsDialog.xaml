@@ -123,15 +123,19 @@
                         x:Name="BtnResetSettings"
                         Grid.Column="1"
                         AutomationProperties.AutomationId="BtnResetSettings"
-                        Content="Reset All Settings"
-                        Foreground="{ThemeResource AppDangerBrush}"
-                        BorderBrush="{ThemeResource AppDangerBrush}"
+                        Foreground="{ThemeResource AppTextSecondaryBrush}"
+                        BorderBrush="{ThemeResource AppBorderStrongBrush}"
                         BorderThickness="1"
                         Background="Transparent"
                         CornerRadius="8"
                         Padding="12,6"
                         VerticalAlignment="Center"
-                        Click="OnResetAllSettingsClick" />
+                        Click="OnResetAllSettingsClick">
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <FontIcon Glyph="&#xE72C;" FontSize="12" />
+                            <TextBlock Text="Reset All Settings" FontSize="12.5" />
+                        </StackPanel>
+                    </Button>
                 </Grid>
             </Border>
         </StackPanel>

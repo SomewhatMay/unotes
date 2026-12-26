@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Numerics;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
@@ -9,6 +10,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
 using UNotes.App.Input;
 using UNotes.App.Rendering;
@@ -47,6 +49,9 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
     private readonly Task _persistWorker;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _hudTimer;
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _thicknessHoverOpenTimer;
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _thicknessHoverCloseTimer;
+    private readonly ThemeShadow _floatingPillShadow = new();
 
     private readonly PenPreset _penPreset = PenPreset.CreateDefaultPen();
     private readonly PenPreset _highlighterPreset = PenPreset.CreateDefaultHighlighter();
@@ -58,8 +63,14 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private ActiveInteractionMode _activeInteractionMode = ActiveInteractionMode.Ink;
     private DirectShapeTool _selectedDirectShape = DirectShapeTool.AutoSnap;
     private StrokeTool _selectedPenTool = StrokeTool.FountainPen;
+    private EraserMode _selectedEraserMode = EraserMode.Stroke;
+    private LaserMode _selectedLaserMode = LaserMode.Trail;
     private bool _isHighlighterActive;
     private bool _isFullScreen;
+    private bool _isThicknessFlyoutOpen;
+    private bool _isPointerOverThicknessMenu;
+    private bool _isPointerOverThicknessFlyout;
+    private bool _isDraggingThicknessSlider;
     private int _activePageIndex;
     private SidebarTab _sidebarTab = SidebarTab.Pages;
     private IReadOnlyList<PdfOutlineItem> _pdfOutlines = Array.Empty<PdfOutlineItem>();
@@ -162,7 +173,47 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             UpdateHeaderAndFooterIndicators();
         };
 
+        _thicknessHoverOpenTimer = DispatcherQueue.CreateTimer();
+        _thicknessHoverOpenTimer.Interval = TimeSpan.FromMilliseconds(220);
+        _thicknessHoverOpenTimer.IsRepeating = false;
+        _thicknessHoverOpenTimer.Tick += (_, _) =>
+        {
+            if (!_disposed && _isPointerOverThicknessMenu && !_isThicknessFlyoutOpen && BtnThicknessMenu.XamlRoot != null)
+            {
+                ThicknessFlyout.ShowAt(BtnThicknessMenu);
+            }
+        };
+
+        _thicknessHoverCloseTimer = DispatcherQueue.CreateTimer();
+        _thicknessHoverCloseTimer.Interval = TimeSpan.FromMilliseconds(260);
+        _thicknessHoverCloseTimer.IsRepeating = false;
+        _thicknessHoverCloseTimer.Tick += (_, _) =>
+        {
+            if (!_disposed && _isThicknessFlyoutOpen && !_isPointerOverThicknessMenu && !_isPointerOverThicknessFlyout && !_isDraggingThicknessSlider)
+            {
+                ThicknessFlyout.Hide();
+            }
+        };
+
+        ThicknessSlider.AddHandler(PointerPressedEvent, new PointerEventHandler((_, _) => _isDraggingThicknessSlider = true), true);
+        ThicknessSlider.AddHandler(PointerReleasedEvent, new PointerEventHandler((_, _) =>
+        {
+            _isDraggingThicknessSlider = false;
+            if (!_isPointerOverThicknessMenu && !_isPointerOverThicknessFlyout)
+                _thicknessHoverCloseTimer.Start();
+        }), true);
+        ThicknessSlider.AddHandler(PointerCaptureLostEvent, new PointerEventHandler((_, _) =>
+        {
+            _isDraggingThicknessSlider = false;
+            if (!_isPointerOverThicknessMenu && !_isPointerOverThicknessFlyout)
+                _thicknessHoverCloseTimer.Start();
+        }), true);
+
         SyncPresetVisuals();
+        UpdatePenButtonIcon();
+        UpdateEraserButtonIcon();
+        UpdateShapesButtonIcon();
+        UpdateLaserButtonIcon();
         UpdateActiveToolHighlight();
         UpdateShapeFlyoutHighlights();
         RebuildFavoritePenChips();
@@ -197,24 +248,61 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _renderThread.Commands.TryWrite(new SetCanvasBackdropColorCmd(argb));
     }
 
+    public void SetFullScreenMode(bool isFullScreen) => SetFullScreenState(isFullScreen);
+
     public void SetFullScreenState(bool isFullScreen)
     {
         _isFullScreen = isFullScreen;
-        TopHeaderBar.Visibility = isFullScreen ? Visibility.Collapsed : Visibility.Visible;
-        BtnExitFullScreen.Visibility = isFullScreen ? Visibility.Visible : Visibility.Collapsed;
-        FloatingToolbar.Margin = isFullScreen ? new Thickness(8, 14, 8, 0) : new Thickness(8, 50, 8, 0);
-        SecondaryToolShelf.Margin = isFullScreen ? new Thickness(8, 60, 8, 0) : new Thickness(8, 96, 8, 0);
-        VerticalCanvasScrollBar.Margin = isFullScreen ? new Thickness(0, 0, 0, 14) : new Thickness(0, 42, 0, 14);
-        FullScreenIcon.Glyph = isFullScreen ? "\uE73F" : "\uE740";
+
+        if (isFullScreen)
+        {
+            UnifiedWorkspaceBar.HorizontalAlignment = HorizontalAlignment.Center;
+            UnifiedWorkspaceBar.CornerRadius = new CornerRadius(16);
+            UnifiedWorkspaceBar.BorderThickness = new Thickness(1);
+            UnifiedWorkspaceBar.Margin = new Thickness(12, 12, 12, 0);
+            UnifiedWorkspaceBar.Background = ThemeHelper.GetBrush(this, "AppSurfaceElevatedBrush");
+            UnifiedWorkspaceBar.Shadow = _floatingPillShadow;
+            UnifiedWorkspaceBar.Translation = new Vector3(0, 0, 24);
+
+            TxtDocTitle.Visibility = Visibility.Collapsed;
+            BtnSplitView.Visibility = Visibility.Collapsed;
+            BtnFullScreen.Visibility = Visibility.Collapsed;
+            BtnExitFullScreen.Visibility = Visibility.Visible;
+            TglPageSidebar.Visibility = Visibility.Visible;
+
+            SecondaryToolShelf.Margin = new Thickness(8, 62, 8, 0);
+            VerticalCanvasScrollBar.Margin = new Thickness(0, 0, 0, 14);
+        }
+        else
+        {
+            UnifiedWorkspaceBar.HorizontalAlignment = HorizontalAlignment.Stretch;
+            UnifiedWorkspaceBar.CornerRadius = new CornerRadius(0);
+            UnifiedWorkspaceBar.BorderThickness = new Thickness(0, 0, 0, 1);
+            UnifiedWorkspaceBar.Margin = new Thickness(0);
+            UnifiedWorkspaceBar.Background = ThemeHelper.GetBrush(this, "AppSurfaceTranslucentBrush");
+            UnifiedWorkspaceBar.Shadow = null;
+            UnifiedWorkspaceBar.Translation = Vector3.Zero;
+
+            TxtDocTitle.Visibility = Visibility.Visible;
+            BtnSplitView.Visibility = Visibility.Visible;
+            BtnFullScreen.Visibility = Visibility.Visible;
+            BtnExitFullScreen.Visibility = Visibility.Collapsed;
+            TglPageSidebar.Visibility = Visibility.Visible;
+
+            SecondaryToolShelf.Margin = new Thickness(8, 50, 8, 0);
+            VerticalCanvasScrollBar.Margin = new Thickness(0, 44, 0, 14);
+        }
     }
 
     private void OnWorkspaceActualThemeChanged(FrameworkElement sender, object args)
     {
         if (_disposed) return;
         _renderThread.Commands.TryWrite(new SetCanvasBackdropColorCmd(ThemeHelper.GetCanvasBackdropArgb(this, _settings.ThemeMode)));
+        UnifiedWorkspaceBar.Background = ThemeHelper.GetBrush(this, _isFullScreen ? "AppSurfaceElevatedBrush" : "AppSurfaceTranslucentBrush");
         SyncPresetVisuals();
         UpdateActiveToolHighlight();
         UpdateShapeFlyoutHighlights();
+        UpdateEraserButtonIcon();
         RebuildFavoritePenChips();
         RebuildSidebar();
         UpdateHeaderAndFooterIndicators();
@@ -1546,7 +1634,20 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _renderThread.Commands.TryWrite(new SetToolCmd(tool, IsEraser: false));
         PushActivePenStyle();
         SyncPresetVisuals();
+        UpdatePenButtonIcon();
         UpdateActiveToolHighlight();
+    }
+
+    private void UpdatePenButtonIcon()
+    {
+        if (PenBtnIcon == null) return;
+        PenBtnIcon.Glyph = _selectedPenTool switch
+        {
+            StrokeTool.BallPen => "\uE7AC",
+            StrokeTool.BrushPen => "\uED63",
+            StrokeTool.Pencil => "\uE70F",
+            _ => "\uEE56"
+        };
     }
 
     private void OnToolPenClick(SplitButton sender, SplitButtonClickEventArgs args)
@@ -1579,24 +1680,57 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void OnHighlighterSnapToggled(object sender, RoutedEventArgs e) =>
         _renderThread.Commands.TryWrite(new SetHighlighterSnapCmd(TglHighlighterSnap.IsOn));
 
-    private void ActivateEraserMode(EraserMode mode)
+    private void ActivateEraserMode(EraserMode mode, bool hideFlyout = false)
     {
+        _selectedEraserMode = mode;
         _activeInteractionMode = ActiveInteractionMode.Eraser;
         _renderThread.Commands.TryWrite(new SetEraserModeCmd(mode));
+        if (hideFlyout) BtnStrokeEraser.Flyout?.Hide();
+        UpdateEraserButtonIcon();
         UpdateActiveToolHighlight();
     }
 
+    private void UpdateEraserButtonIcon()
+    {
+        if (EraserBtnIcon != null)
+        {
+            EraserBtnIcon.Glyph = _selectedEraserMode switch
+            {
+                EraserMode.Precision => "\uED60",
+                EraserMode.Standard => "\uED61",
+                _ => "\uE75C"
+            };
+        }
+
+        if (BtnModeStrokeEraser == null) return;
+        var accentSoftBg = ThemeHelper.GetBrush(this, "AppAccentSoftBgBrush");
+        var accentText = ThemeHelper.GetBrush(this, "AppAccentTextBrush");
+        var transparent = new SolidColorBrush(Colors.Transparent);
+        var defaultFg = ThemeHelper.GetBrush(this, "AppTextPrimaryBrush");
+
+        void Style(Button btn, EraserMode mode)
+        {
+            bool active = _selectedEraserMode == mode;
+            btn.Background = active ? accentSoftBg : transparent;
+            btn.Foreground = active ? accentText : defaultFg;
+        }
+
+        Style(BtnModeStrokeEraser, EraserMode.Stroke);
+        Style(BtnPrecisionEraser, EraserMode.Precision);
+        Style(BtnModeStandardEraser, EraserMode.Standard);
+    }
+
     private void OnToolStrokeEraserSplitClick(SplitButton sender, SplitButtonClickEventArgs args) =>
-        ActivateEraserMode(EraserMode.Stroke);
+        ActivateEraserMode(_selectedEraserMode);
 
     private void OnToolStrokeEraserClick(object sender, RoutedEventArgs e) =>
-        ActivateEraserMode(EraserMode.Stroke);
+        ActivateEraserMode(EraserMode.Stroke, hideFlyout: true);
 
     private void OnToolPrecisionEraserClick(object sender, RoutedEventArgs e) =>
-        ActivateEraserMode(EraserMode.Precision);
+        ActivateEraserMode(EraserMode.Precision, hideFlyout: true);
 
     private void OnToolStandardEraserClick(object sender, RoutedEventArgs e) =>
-        ActivateEraserMode(EraserMode.Standard);
+        ActivateEraserMode(EraserMode.Standard, hideFlyout: true);
 
     private void OnToggleHighlighterOnlyClick(object sender, RoutedEventArgs e) =>
         _renderThread.Commands.TryWrite(new SetHighlighterOnlyCmd(TglHighlighterOnly.IsChecked == true));
@@ -1618,8 +1752,23 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _renderThread.Commands.TryWrite(new SetDirectShapeToolCmd(shape));
         _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.Shapes));
         if (hideFlyout) BtnShapes.Flyout?.Hide();
+        UpdateShapesButtonIcon();
         UpdateShapeFlyoutHighlights();
         UpdateActiveToolHighlight();
+    }
+
+    private void UpdateShapesButtonIcon()
+    {
+        if (ShapesBtnIcon == null) return;
+        string pathData = _selectedDirectShape switch
+        {
+            DirectShapeTool.Line => "M 1.5,11.4 L 11.4,1.5 L 12.5,2.6 L 2.6,12.5 Z",
+            DirectShapeTool.Rectangle => "F0 M 1.5,2.5 L 12.5,2.5 L 12.5,11.5 L 1.5,11.5 Z M 2.9,3.9 L 11.1,3.9 L 11.1,10.1 L 2.9,10.1 Z",
+            DirectShapeTool.Circle => "F0 M 7,1.5 A 5.5,5.5 0 1 1 7,12.5 A 5.5,5.5 0 1 1 7,1.5 Z M 7,2.9 A 4.1,4.1 0 1 1 7,11.1 A 4.1,4.1 0 1 1 7,2.9 Z",
+            DirectShapeTool.Triangle => "F0 M 7,1.5 L 12.5,12 L 1.5,12 Z M 7,4.3 L 3.8,10.6 L 10.2,10.6 Z",
+            _ => "F0 M 1,7.2 L 6.8,7.2 L 6.8,13 L 1,13 Z M 2.2,8.4 L 5.6,8.4 L 5.6,11.8 L 2.2,11.8 Z M 10,1 A 3,3 0 1 1 10,7 A 3,3 0 1 1 10,1 Z M 10,2.2 A 1.8,1.8 0 1 1 10,5.8 A 1.8,1.8 0 1 1 10,2.2 Z"
+        };
+        ShapesBtnIcon.Data = (Geometry)XamlBindingHelper.ConvertValue(typeof(Geometry), pathData);
     }
 
     private void OnToolShapesClick(SplitButton sender, SplitButtonClickEventArgs args) =>
@@ -1913,6 +2062,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         ThicknessSlider.Value = ActivePreset.ActiveThickness;
         PushActivePenStyle();
         SyncPresetVisuals();
+        UpdatePenButtonIcon();
         UpdateActiveToolHighlight();
     }
 
@@ -2212,24 +2362,36 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void OnToolLaserClick(SplitButton sender, SplitButtonClickEventArgs args)
     {
         _activeInteractionMode = ActiveInteractionMode.Laser;
+        _renderThread.Commands.TryWrite(new SetLaserModeCmd(_selectedLaserMode));
         _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.Laser));
+        UpdateLaserButtonIcon();
         UpdateActiveToolHighlight();
     }
 
     private void OnSelectLaserDotClick(object sender, RoutedEventArgs e)
     {
+        _selectedLaserMode = LaserMode.Dot;
         _activeInteractionMode = ActiveInteractionMode.Laser;
         _renderThread.Commands.TryWrite(new SetLaserModeCmd(LaserMode.Dot));
         _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.Laser));
+        UpdateLaserButtonIcon();
         UpdateActiveToolHighlight();
     }
 
     private void OnSelectLaserTrailClick(object sender, RoutedEventArgs e)
     {
+        _selectedLaserMode = LaserMode.Trail;
         _activeInteractionMode = ActiveInteractionMode.Laser;
         _renderThread.Commands.TryWrite(new SetLaserModeCmd(LaserMode.Trail));
         _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.Laser));
+        UpdateLaserButtonIcon();
         UpdateActiveToolHighlight();
+    }
+
+    private void UpdateLaserButtonIcon()
+    {
+        if (LaserBtnIcon == null) return;
+        LaserBtnIcon.Glyph = _selectedLaserMode == LaserMode.Dot ? "\uEA3B" : "\uE7C8";
     }
 
     private PenPreset ActivePreset => _isHighlighterActive ? _highlighterPreset : _penPreset;
@@ -2257,12 +2419,67 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         SyncPresetVisuals();
     }
 
+    private void OnThicknessMenuPointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        _isPointerOverThicknessMenu = true;
+        _thicknessHoverCloseTimer.Stop();
+        if (!_isThicknessFlyoutOpen)
+        {
+            _thicknessHoverOpenTimer.Start();
+        }
+    }
+
+    private void OnThicknessMenuPointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        _isPointerOverThicknessMenu = false;
+        _thicknessHoverOpenTimer.Stop();
+        if (_isThicknessFlyoutOpen && !_isPointerOverThicknessFlyout && !_isDraggingThicknessSlider)
+        {
+            _thicknessHoverCloseTimer.Start();
+        }
+    }
+
+    private void OnThicknessFlyoutOpened(object sender, object e)
+    {
+        _isThicknessFlyoutOpen = true;
+        _thicknessHoverOpenTimer.Stop();
+        _thicknessHoverCloseTimer.Stop();
+        ThicknessSlider.Value = ActivePreset.ActiveThickness;
+        UpdateThicknessButtonHighlights();
+    }
+
+    private void OnThicknessFlyoutClosed(object sender, object e)
+    {
+        _isThicknessFlyoutOpen = false;
+        _isPointerOverThicknessFlyout = false;
+        _isDraggingThicknessSlider = false;
+        _thicknessHoverOpenTimer.Stop();
+        _thicknessHoverCloseTimer.Stop();
+    }
+
+    private void OnThicknessFlyoutPointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        _isPointerOverThicknessFlyout = true;
+        _thicknessHoverCloseTimer.Stop();
+    }
+
+    private void OnThicknessFlyoutPointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        _isPointerOverThicknessFlyout = false;
+        if (_isThicknessFlyoutOpen && !_isPointerOverThicknessMenu && !_isDraggingThicknessSlider)
+        {
+            _thicknessHoverCloseTimer.Start();
+        }
+    }
+
     private void SelectThicknessSlot(int slot)
     {
         ActivePreset.SelectedThicknessIndex = slot;
         ThicknessSlider.Value = ActivePreset.ActiveThickness;
         PushActivePenStyle();
         UpdateThicknessButtonHighlights();
+        UpdateActiveThicknessDot();
+        ThicknessFlyout.Hide();
     }
 
     private void OnThickness0Click(object sender, RoutedEventArgs e) => SelectThicknessSlot(0);
@@ -2273,9 +2490,23 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     {
         if (ThicknessSliderLabel == null || _renderThread == null) return;
         float val = (float)e.NewValue;
-        ThicknessSliderLabel.Text = $"Thickness: {val:F1} pt";
+        ThicknessSliderLabel.Text = $"{val:F1} px";
         ActivePreset.ThicknessPresets[ActivePreset.SelectedThicknessIndex] = val;
+        UpdateActiveThicknessDot();
         PushActivePenStyle();
+    }
+
+    private void UpdateActiveThicknessDot()
+    {
+        if (ActiveThicknessDot == null) return;
+        float val = ActivePreset.ActiveThickness;
+        double dia = Math.Clamp(3.5 + Math.Sqrt(Math.Max(0.1, val)) * 2.0, 4.0, 14.0);
+        ActiveThicknessDot.Width = dia;
+        ActiveThicknessDot.Height = dia;
+        if (ThicknessSliderLabel != null)
+        {
+            ThicknessSliderLabel.Text = $"{val:F1} px";
+        }
     }
 
     private void PushActivePenStyle()
@@ -2321,6 +2552,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         ColorRing2.BorderBrush = p.SelectedColorIndex == 2 ? selectedBorder : normalBorder;
 
         UpdateThicknessButtonHighlights();
+        UpdateActiveThicknessDot();
     }
 
     private void UpdateHeaderAndFooterIndicators()
@@ -2332,8 +2564,8 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _activePageIndex = currentPage;
 
         TxtPageIndicator.Text = _document.CanvasMode == CanvasMode.InfiniteCanvas
-            ? "Infinite Canvas"
-            : $"Page {currentPage + 1} / {totalPages}";
+            ? "Infinite"
+            : $"{currentPage + 1} / {totalPages}";
 
         int zoomPct = (int)Math.Round(Math.Clamp(t.Zoom, 0.25, 8.0) * 100.0);
         TxtZoomPercent.Text = $"{zoomPct}%";
@@ -2820,6 +3052,8 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         if (_disposed) return;
         _disposed = true;
         _hudTimer.Stop();
+        _thicknessHoverOpenTimer.Stop();
+        _thicknessHoverCloseTimer.Stop();
         if (_renderingHooked)
         {
             CompositionTarget.Rendering -= OnCompositionTargetRendering;

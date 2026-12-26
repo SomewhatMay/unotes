@@ -24,6 +24,9 @@ public sealed partial class MainWindow : Window
     private bool _isDraggingSplitter;
     private bool _isHoveringSplitter;
     private bool _isFullScreen;
+    private double _lastTitleBarLeftInset = -1;
+    private double _lastTitleBarRightInset = -1;
+    private bool? _lastTitleBarSplitOpen;
     private AppSettings _settings;
     private bool _diagnosticsStarted;
 
@@ -593,6 +596,17 @@ public sealed partial class MainWindow : Window
             double rightInset = AppWindow.TitleBar.RightInset / scale;
             bool splitOpen = SplitViewPane.Visibility == Visibility.Visible;
 
+            if (_lastTitleBarSplitOpen == splitOpen &&
+                Math.Abs(_lastTitleBarLeftInset - leftInset) < 0.5 &&
+                Math.Abs(_lastTitleBarRightInset - rightInset) < 0.5)
+            {
+                return;
+            }
+
+            _lastTitleBarLeftInset = leftInset;
+            _lastTitleBarRightInset = rightInset;
+            _lastTitleBarSplitOpen = splitOpen;
+
             if (splitOpen)
             {
                 AppTitleBarDragRegion.Margin = new Thickness(leftInset, 0, 0, 0);
@@ -645,7 +659,11 @@ public sealed partial class MainWindow : Window
     {
         if (FindDescendantByName(tabView, "TabContainerGrid") is FrameworkElement strip)
         {
-            strip.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+            var target = visible ? Visibility.Visible : Visibility.Collapsed;
+            if (strip.Visibility != target)
+            {
+                strip.Visibility = target;
+            }
         }
     }
 

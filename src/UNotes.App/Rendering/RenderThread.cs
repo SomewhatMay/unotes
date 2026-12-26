@@ -572,7 +572,7 @@ public sealed class RenderThread : IDisposable
                     _mainCamera.WorldX = viewportWorldWidth >= rect.Width
                         ? rect.MinX + (rect.Width - viewportWorldWidth) * 0.5
                         : rect.MinX - (16.0 / _mainCamera.Zoom);
-                    _mainCamera.WorldY = rect.MinY - (108.0 / _mainCamera.Zoom);
+                    _mainCamera.WorldY = rect.MinY - (64.0 / _mainCamera.Zoom);
                     ClampMainCameraIfFixedPages();
                 }
                 break;
