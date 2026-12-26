@@ -212,4 +212,119 @@ public sealed class Phase4Tests
             if (File.Exists(dbPath + "-shm")) File.Delete(dbPath + "-shm");
         }
     }
+
+    [Fact]
+    public void MixedPerPagePaperTemplates_PersistAcrossSqliteReopen()
+    {
+        string dbPath = Path.Combine(Path.GetTempPath(), $"unotes-phase4e-mixed-{Guid.NewGuid():N}.db");
+        Guid nbId;
+        try
+        {
+            using (var store = new SqliteStore(dbPath, synchronousFull: false))
+            {
+                var doc = store.CreateNotebook(new NotebookModel
+                {
+                    Title = "Mixed Templates",
+                    PaperTemplate = PaperTemplate.Ruled
+                }, initialPageCount: 1);
+                nbId = doc.Id;
+
+                var p0 = doc.Pages[0];
+                Assert.Equal(PaperTemplate.Ruled, p0.Template);
+
+                var p1 = store.AddPage(nbId, 1, p0, templateOverride: PaperTemplate.Grid);
+                var p2 = store.AddPage(nbId, 2, p1, templateOverride: PaperTemplate.MusicStaff);
+                Assert.Equal(PaperTemplate.Grid, p1.Template);
+                Assert.Equal(PaperTemplate.MusicStaff, p2.Template);
+                store.CheckpointWal();
+            }
+
+            using (var reopened = new SqliteStore(dbPath, synchronousFull: false))
+            {
+                var pages = reopened.LoadPages(nbId);
+                Assert.Equal(3, pages.Count);
+                Assert.Equal(PaperTemplate.Ruled, pages[0].Template);
+                Assert.Equal(PaperTemplate.Grid, pages[1].Template);
+                Assert.Equal(PaperTemplate.MusicStaff, pages[2].Template);
+            }
+        }
+        finally
+        {
+            if (File.Exists(dbPath)) File.Delete(dbPath);
+            if (File.Exists(dbPath + "-wal")) File.Delete(dbPath + "-wal");
+            if (File.Exists(dbPath + "-shm")) File.Delete(dbPath + "-shm");
+        }
+    }
+
+    [Fact]
+    public void ChangePageTemplatesOperation_UndoRedo_SinglePageAndApplyToAll_RestoresExactPerPageTemplates()
+    {
+        string dbPath = Path.Combine(Path.GetTempPath(), $"unotes-phase4e-undo-{Guid.NewGuid():N}.db");
+        try
+        {
+            using var store = new SqliteStore(dbPath, synchronousFull: false);
+            var undoRedo = new UndoRedoManager();
+
+            var doc = store.CreateNotebook(new NotebookModel
+            {
+                Title = "Undo Templates",
+                PaperTemplate = PaperTemplate.Ruled
+            }, initialPageCount: 1);
+            var p0 = doc.Pages[0];
+            var p1 = store.AddPage(doc.Id, 1, p0, templateOverride: PaperTemplate.Grid);
+            var p2 = store.AddPage(doc.Id, 2, p1, templateOverride: PaperTemplate.MusicStaff);
+
+            // 1. Single-page change: Page 1 Grid -> Dotted
+            var singleOp = ChangePageTemplatesOperation.ForSinglePage(p1.PageId, PaperTemplate.Grid, PaperTemplate.Dotted);
+            singleOp.Apply(store, doc.Id);
+            undoRedo.Record(singleOp);
+
+            var afterSingle = store.LoadPages(doc.Id);
+            Assert.Equal(PaperTemplate.Ruled, afterSingle[0].Template);
+            Assert.Equal(PaperTemplate.Dotted, afterSingle[1].Template);
+            Assert.Equal(PaperTemplate.MusicStaff, afterSingle[2].Template);
+
+            // Undo single-page change -> Page 1 back to Grid
+            Assert.True(undoRedo.Undo(store, doc.Id));
+            var afterSingleUndo = store.LoadPages(doc.Id);
+            Assert.Equal(PaperTemplate.Ruled, afterSingleUndo[0].Template);
+            Assert.Equal(PaperTemplate.Grid, afterSingleUndo[1].Template);
+            Assert.Equal(PaperTemplate.MusicStaff, afterSingleUndo[2].Template);
+
+            // Redo single-page change -> Page 1 back to Dotted
+            Assert.True(undoRedo.Redo(store, doc.Id));
+            var afterSingleRedo = store.LoadPages(doc.Id);
+            Assert.Equal(PaperTemplate.Dotted, afterSingleRedo[1].Template);
+
+            // 2. Apply Style to All Pages: [Ruled, Dotted, MusicStaff] -> all Cornell
+            var beforeMap = afterSingleRedo.ToDictionary(p => p.PageId, p => p.Template);
+            var allOp = ChangePageTemplatesOperation.ForAllPages(beforeMap, PaperTemplate.Ruled, PaperTemplate.Cornell);
+            allOp.Apply(store, doc.Id);
+            undoRedo.Record(allOp);
+
+            var afterAll = store.LoadPages(doc.Id);
+            Assert.All(afterAll, p => Assert.Equal(PaperTemplate.Cornell, p.Template));
+            Assert.Equal(PaperTemplate.Cornell, store.LoadDocument(doc.Id)!.PaperTemplate);
+
+            // Undo Apply-to-All -> restores exact mixed templates [Ruled, Dotted, MusicStaff] and notebook default Ruled
+            Assert.True(undoRedo.Undo(store, doc.Id));
+            var afterAllUndo = store.LoadPages(doc.Id);
+            Assert.Equal(PaperTemplate.Ruled, afterAllUndo[0].Template);
+            Assert.Equal(PaperTemplate.Dotted, afterAllUndo[1].Template);
+            Assert.Equal(PaperTemplate.MusicStaff, afterAllUndo[2].Template);
+            Assert.Equal(PaperTemplate.Ruled, store.LoadDocument(doc.Id)!.PaperTemplate);
+
+            // Redo Apply-to-All -> all Cornell again
+            Assert.True(undoRedo.Redo(store, doc.Id));
+            var afterAllRedo = store.LoadPages(doc.Id);
+            Assert.All(afterAllRedo, p => Assert.Equal(PaperTemplate.Cornell, p.Template));
+            Assert.Equal(PaperTemplate.Cornell, store.LoadDocument(doc.Id)!.PaperTemplate);
+        }
+        finally
+        {
+            if (File.Exists(dbPath)) File.Delete(dbPath);
+            if (File.Exists(dbPath + "-wal")) File.Delete(dbPath + "-wal");
+            if (File.Exists(dbPath + "-shm")) File.Delete(dbPath + "-shm");
+        }
+    }
 }

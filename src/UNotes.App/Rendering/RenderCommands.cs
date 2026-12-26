@@ -32,6 +32,53 @@ public enum DirectShapeTool : byte
     Triangle = 4
 }
 
+public enum BinderTabButton : byte
+{
+    None = 0,
+    AddAfter = 1,
+    Menu = 2,
+    MoveUp = 3,
+    MoveDown = 4
+}
+
+public sealed record BinderTabOverlayState(
+    int HoveredPageIndex,
+    BinderTabButton HoveredButton,
+    int TotalPageCount);
+
+public static class BinderTabLayout
+{
+    public const float TabHeight = 24f;
+    public const float TagWidth = 32f;
+    public const float ButtonWidth = 25f;
+    public const float TabWidth = TagWidth + ButtonWidth * 4f; // 132 DIP
+    public const float BottomCornerRadius = 8f;
+
+    public static (float X, float Y) GetZoneHorizontalBounds(float tabX, BinderTabButton button) => button switch
+    {
+        BinderTabButton.AddAfter => (tabX + TagWidth, ButtonWidth),
+        BinderTabButton.Menu => (tabX + TagWidth + ButtonWidth, ButtonWidth),
+        BinderTabButton.MoveUp => (tabX + TagWidth + ButtonWidth * 2f, ButtonWidth),
+        BinderTabButton.MoveDown => (tabX + TagWidth + ButtonWidth * 3f, ButtonWidth),
+        _ => (tabX, TagWidth)
+    };
+
+    public static BinderTabButton HitTestZone(float localX)
+    {
+        if (localX < 0f || localX > TabWidth) return BinderTabButton.None;
+        if (localX < TagWidth) return BinderTabButton.None;
+        int idx = (int)((localX - TagWidth) / ButtonWidth);
+        return idx switch
+        {
+            0 => BinderTabButton.AddAfter,
+            1 => BinderTabButton.Menu,
+            2 => BinderTabButton.MoveUp,
+            3 => BinderTabButton.MoveDown,
+            _ => BinderTabButton.None
+        };
+    }
+}
+
 public abstract record RenderCmd;
 
 public sealed record ResizeCmd(float WidthDip, float HeightDip, float Dpi, long Generation, bool IsZoomWindow = false) : RenderCmd;

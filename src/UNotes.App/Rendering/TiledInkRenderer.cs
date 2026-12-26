@@ -536,13 +536,14 @@ public sealed class TiledInkRenderer : IDisposable
         LassoOverlayState? lassoOverlay = null,
         IReadOnlyList<RectD>? pdfTextSelectionRects = null,
         LaserOverlayState? laserOverlay = null,
-        RulerState? rulerOverlay = null)
+        RulerState? rulerOverlay = null,
+        BinderTabOverlayState? binderTabOverlay = null)
     {
         if (_device == null || _mainSwapChain == null) return;
         RenderToSwapChain(
             _mainSwapChain, camera, spatialIndex, wetStroke, paperTemplate, paperColor,
             pageLayouts, pages, canvasObjects, zoomWindowWorldRect, showAutoAdvanceZone: false,
-            lassoOverlay, pdfTextSelectionRects, laserOverlay, rulerOverlay);
+            lassoOverlay, pdfTextSelectionRects, laserOverlay, rulerOverlay, binderTabOverlay);
     }
 
     public void RenderZoomFrame(
@@ -560,7 +561,8 @@ public sealed class TiledInkRenderer : IDisposable
         RenderToSwapChain(
             _zoomSwapChain, zoomCamera, spatialIndex, wetStroke, paperTemplate, paperColor,
             pageLayouts, pages, canvasObjects, zoomBoxOverlay: null, showAutoAdvanceZone,
-            lassoOverlay: null, pdfTextSelectionRects: null, laserOverlay: null, rulerOverlay: null);
+            lassoOverlay: null, pdfTextSelectionRects: null, laserOverlay: null, rulerOverlay: null,
+            binderTabOverlay: null);
     }
 
     private void RenderToSwapChain(
@@ -578,7 +580,8 @@ public sealed class TiledInkRenderer : IDisposable
         LassoOverlayState? lassoOverlay,
         IReadOnlyList<RectD>? pdfTextSelectionRects,
         LaserOverlayState? laserOverlay,
-        RulerState? rulerOverlay)
+        RulerState? rulerOverlay,
+        BinderTabOverlayState? binderTabOverlay)
     {
         var deskClear = _backdropColor;
 
@@ -698,6 +701,12 @@ public sealed class TiledInkRenderer : IDisposable
 
             // Restore identity transform before drawing transient overlays
             ds.Transform = Matrix3x2.Identity;
+
+            // Zero-lag Binder Divider Tabs locked to bottom-left edge of every visible page (FixedPages + Edit mode)
+            if (binderTabOverlay != null && camera.Mode == CanvasMode.FixedPages && pageLayouts != null && pageLayouts.Count > 0)
+            {
+                DrawBinderTabs(ds, camera, pageLayouts, binderTabOverlay);
+            }
 
             // PDF Native Text Selection overlay
             if (pdfTextSelectionRects != null && pdfTextSelectionRects.Count > 0)
@@ -1737,6 +1746,152 @@ public sealed class TiledInkRenderer : IDisposable
         ds.DrawText($"{displayAngle:F1}°", pillRect, Color.FromArgb(255, 248, 250, 252), fmt);
 
         ds.Transform = prevTransform;
+    }
+
+    private void DrawBinderTabs(
+        CanvasDrawingSession ds,
+        ViewportCamera camera,
+        IReadOnlyList<PageLayoutRect> pageLayouts,
+        BinderTabOverlayState state)
+    {
+        if (_device == null) return;
+
+        bool isDark = (0.299 * _backdropColor.R + 0.587 * _backdropColor.G + 0.114 * _backdropColor.B) < 128.0;
+
+        Color fillCol = isDark ? Color.FromArgb(245, 30, 34, 45) : Color.FromArgb(248, 255, 255, 255);      // #1E222D / #FFFFFF
+        Color borderCol = isDark ? Color.FromArgb(255, 46, 52, 68) : Color.FromArgb(255, 203, 213, 225);    // #2E3444 / #CBD5E1
+        Color sepCol = isDark ? Color.FromArgb(190, 46, 52, 68) : Color.FromArgb(210, 226, 232, 240);
+        Color iconCol = isDark ? Color.FromArgb(255, 241, 245, 249) : Color.FromArgb(255, 15, 23, 42);      // #F1F5F9 / #0F172A
+        Color tagCol = isDark ? Color.FromArgb(255, 148, 163, 184) : Color.FromArgb(255, 100, 116, 139);
+        Color disabledCol = isDark ? Color.FromArgb(130, 100, 116, 139) : Color.FromArgb(170, 148, 163, 184);
+        Color hoverFillCol = isDark ? Color.FromArgb(88, 99, 102, 241) : Color.FromArgb(42, 79, 107, 255);  // #6366F1 / #4F6BFF
+        Color hoverIconCol = isDark ? Color.FromArgb(255, 165, 180, 252) : Color.FromArgb(255, 79, 107, 255);
+
+        const float w = BinderTabLayout.TabWidth;
+        const float h = BinderTabLayout.TabHeight;
+        const float r = BinderTabLayout.BottomCornerRadius;
+        const float tagW = BinderTabLayout.TagWidth;
+        const float btnW = BinderTabLayout.ButtonWidth;
+
+        using var tagFmt = new CanvasTextFormat
+        {
+            FontFamily = "Segoe UI",
+            FontSize = 10.5f,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            HorizontalAlignment = CanvasHorizontalAlignment.Center,
+            VerticalAlignment = CanvasVerticalAlignment.Center
+        };
+
+        using var iconStrokeStyle = new CanvasStrokeStyle
+        {
+            StartCap = CanvasCapStyle.Round,
+            EndCap = CanvasCapStyle.Round,
+            LineJoin = CanvasLineJoin.Round
+        };
+
+        int totalPages = Math.Max(1, state.TotalPageCount);
+
+        for (int i = 0; i < pageLayouts.Count; i++)
+        {
+            var pl = pageLayouts[i];
+            var bl = camera.WorldToScreen(pl.WorldRect.MinX, pl.WorldRect.MaxY);
+            float tx = MathF.Round(bl.X);
+            float ty = MathF.Round(bl.Y);
+
+            if (tx + w < 0f || tx > camera.ViewportWidthDip || ty + h < 0f || ty > camera.ViewportHeightDip)
+                continue;
+
+            using var pb = new CanvasPathBuilder(_device);
+            pb.BeginFigure(tx, ty);
+            pb.AddLine(tx + w, ty);
+            pb.AddLine(tx + w, ty + h - r);
+            pb.AddArc(new Vector2(tx + w - r, ty + h - r), r, r, 0f, MathF.PI * 0.5f);
+            pb.AddLine(tx + r, ty + h);
+            pb.AddArc(new Vector2(tx + r, ty + h - r), r, r, MathF.PI * 0.5f, MathF.PI * 0.5f);
+            pb.EndFigure(CanvasFigureLoop.Closed);
+            using var tabGeom = CanvasGeometry.CreatePath(pb);
+
+            // Subtle drop shadow + app-themed fill
+            ds.FillGeometry(tabGeom, fillCol);
+
+            bool isHoveredPage = state.HoveredPageIndex == pl.PageIndex;
+            bool canMoveUp = pl.PageIndex > 0;
+            bool canMoveDown = pl.PageIndex < totalPages - 1;
+
+            // Hover highlight clipped cleanly to the binder-tab contour
+            if (isHoveredPage && state.HoveredButton != BinderTabButton.None)
+            {
+                bool hoveredEnabled = state.HoveredButton switch
+                {
+                    BinderTabButton.MoveUp => canMoveUp,
+                    BinderTabButton.MoveDown => canMoveDown,
+                    _ => true
+                };
+                if (hoveredEnabled)
+                {
+                    var (hx, hw) = BinderTabLayout.GetZoneHorizontalBounds(tx, state.HoveredButton);
+                    using (ds.CreateLayer(1.0f, tabGeom))
+                    {
+                        ds.FillRectangle(hx, ty, hw, h, hoverFillCol);
+                    }
+                }
+            }
+
+            // Crisp border (left, bottom, right, and subtle top seam)
+            ds.DrawGeometry(tabGeom, borderCol, 1.0f);
+
+            // Vertical zone separators
+            float sepTop = ty + 4f;
+            float sepBot = ty + h - 4f;
+            for (int z = 0; z < 4; z++)
+            {
+                float sx = tx + tagW + z * btnW;
+                ds.DrawLine(sx, sepTop, sx, sepBot, sepCol, 1.0f);
+            }
+
+            float cy = ty + h * 0.5f;
+
+            // Zone 0: Page tag (P1, P2, ...)
+            ds.DrawText($"P{pl.PageIndex + 1}", new Rect(tx + 1f, ty, tagW - 2f, h), tagCol, tagFmt);
+
+            // Zone 1: '+' Add page below
+            {
+                float cx = tx + tagW + btnW * 0.5f;
+                var c = (isHoveredPage && state.HoveredButton == BinderTabButton.AddAfter) ? hoverIconCol : iconCol;
+                ds.DrawLine(cx - 4.2f, cy, cx + 4.2f, cy, c, 1.5f, iconStrokeStyle);
+                ds.DrawLine(cx, cy - 4.2f, cx, cy + 4.2f, c, 1.5f, iconStrokeStyle);
+            }
+
+            // Zone 2: '⌄' Page Style & Add Page menu
+            {
+                float cx = tx + tagW + btnW * 1.5f;
+                var c = (isHoveredPage && state.HoveredButton == BinderTabButton.Menu) ? hoverIconCol : iconCol;
+                ds.DrawLine(cx - 3.8f, cy - 1.8f, cx, cy + 2.2f, c, 1.5f, iconStrokeStyle);
+                ds.DrawLine(cx, cy + 2.2f, cx + 3.8f, cy - 1.8f, c, 1.5f, iconStrokeStyle);
+            }
+
+            // Zone 3: '↑' Move page up
+            {
+                float cx = tx + tagW + btnW * 2.5f;
+                var c = !canMoveUp
+                    ? disabledCol
+                    : ((isHoveredPage && state.HoveredButton == BinderTabButton.MoveUp) ? hoverIconCol : iconCol);
+                ds.DrawLine(cx, cy + 4.2f, cx, cy - 4.2f, c, 1.45f, iconStrokeStyle);
+                ds.DrawLine(cx - 3.2f, cy - 1.0f, cx, cy - 4.2f, c, 1.45f, iconStrokeStyle);
+                ds.DrawLine(cx + 3.2f, cy - 1.0f, cx, cy - 4.2f, c, 1.45f, iconStrokeStyle);
+            }
+
+            // Zone 4: '↓' Move page down
+            {
+                float cx = tx + tagW + btnW * 3.5f;
+                var c = !canMoveDown
+                    ? disabledCol
+                    : ((isHoveredPage && state.HoveredButton == BinderTabButton.MoveDown) ? hoverIconCol : iconCol);
+                ds.DrawLine(cx, cy - 4.2f, cx, cy + 4.2f, c, 1.45f, iconStrokeStyle);
+                ds.DrawLine(cx - 3.2f, cy + 1.0f, cx, cy + 4.2f, c, 1.45f, iconStrokeStyle);
+                ds.DrawLine(cx + 3.2f, cy + 1.0f, cx, cy + 4.2f, c, 1.45f, iconStrokeStyle);
+            }
+        }
     }
 
     private void DrawStroke(CanvasDrawingSession ds, Stroke stroke, double originX, double originY, float scale)

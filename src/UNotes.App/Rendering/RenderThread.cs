@@ -169,6 +169,11 @@ public sealed class RenderThread : IDisposable
     private float _lastTapScreenX;
     private float _lastTapScreenY;
 
+    // Binder Divider Tab hover & click capture state (zero-lag RenderThread overlay)
+    private int _hoveredBinderTabPageIndex = -1;
+    private BinderTabButton _hoveredBinderTabButton = BinderTabButton.None;
+    private uint? _activeBinderTabPointerId;
+
     // Telemetry ring buffers
     private readonly double[] _frameTimesMs = new double[240];
     private int _frameTimeIdx;
@@ -204,6 +209,7 @@ public sealed class RenderThread : IDisposable
     public Action<IReadOnlyList<int>>? OnPdfPagesNeeded { get; set; }
     public Action<double, double, int, RectD>? OnReadOnlyTap { get; set; }
     public Action<double, double, double, double, int, RectD, bool>? OnReadOnlyTextDrag { get; set; }
+    public Action<int, BinderTabButton, double, double>? OnBinderTabAction { get; set; }
 
     public RenderThread(
         Action<CanvasSwapChain?> attachMainSwapChain,
@@ -345,11 +351,16 @@ public sealed class RenderThread : IDisposable
                         ? _canvasObjects.Append(_tapePreview).ToList()
                         : _canvasObjects;
 
+                    var binderTabOverlay = (!_arbiter.IsReadOnly && _mainCamera.Mode == CanvasMode.FixedPages && _pageLayout.Layouts.Count > 0)
+                        ? new BinderTabOverlayState(_hoveredBinderTabPageIndex, _hoveredBinderTabButton, _pages.Count)
+                        : null;
+
                     _renderer.RenderMainFrame(
                         _mainCamera, _spatialIndex, _wetStrokePreview, _paperTemplate, zoomBox,
                         _paperColor, _pageLayout.Layouts, _pages, renderObjects,
                         lassoOverlay, _pdfTextSelectionRects, laserOverlay,
-                        _ruler.IsVisible ? _ruler : null);
+                        _ruler.IsVisible ? _ruler : null,
+                        binderTabOverlay);
 
                     if (_zoomWindowEnabled)
                     {
@@ -584,6 +595,9 @@ public sealed class RenderThread : IDisposable
                     _wetPoints.Clear();
                     _wetStrokePreview = null;
                     _isErasing = false;
+                    _hoveredBinderTabPageIndex = -1;
+                    _hoveredBinderTabButton = BinderTabButton.None;
+                    _activeBinderTabPointerId = null;
                     ClearLassoSelectionInternal();
                 }
                 else
@@ -603,9 +617,15 @@ public sealed class RenderThread : IDisposable
             case SetCanvasModeCmd cm:
                 _mainCamera.Mode = cm.Mode;
                 _zoomCamera.Mode = cm.Mode;
-                if (cm.Mode == CanvasMode.InfiniteCanvas && _paperTemplate == PaperTemplate.Ruled)
+                if (cm.Mode == CanvasMode.InfiniteCanvas)
                 {
-                    _paperTemplate = PaperTemplate.Grid;
+                    _hoveredBinderTabPageIndex = -1;
+                    _hoveredBinderTabButton = BinderTabButton.None;
+                    _activeBinderTabPointerId = null;
+                    if (_paperTemplate == PaperTemplate.Ruled)
+                    {
+                        _paperTemplate = PaperTemplate.Grid;
+                    }
                 }
                 ClampMainCameraIfFixedPages();
                 _renderer.ClearHotRing();
@@ -981,6 +1001,9 @@ public sealed class RenderThread : IDisposable
                 break;
 
             case FocusLostCmd:
+                _hoveredBinderTabPageIndex = -1;
+                _hoveredBinderTabButton = BinderTabButton.None;
+                _activeBinderTabPointerId = null;
                 var cancelAction = _arbiter.ResetOnFocusLoss();
                 ApplyArbitratedAction(in cancelAction);
                 break;
@@ -1014,6 +1037,72 @@ public sealed class RenderThread : IDisposable
 
     private void HandleInputSample(in RawInputSample sample)
     {
+        // Intercept Binder Divider Tab clicks & hover BEFORE _arbiter.Process so clicking a tab never drops stray ink
+        bool binderTabsInteractive = !_arbiter.IsReadOnly &&
+            _mainCamera.Mode == CanvasMode.FixedPages &&
+            _pageLayout.Layouts.Count > 0;
+
+        if (_activeBinderTabPointerId.HasValue && sample.PointerId == _activeBinderTabPointerId.Value)
+        {
+            if (sample.Action is PointerAction.Released or PointerAction.Canceled or PointerAction.CaptureLost)
+            {
+                _activeBinderTabPointerId = null;
+            }
+            return;
+        }
+
+        if (binderTabsInteractive &&
+            sample.DeviceKind is InputDeviceKind.Mouse or InputDeviceKind.Pen)
+        {
+            if (sample.Action == PointerAction.Pressed &&
+                !sample.IsMiddleButtonPressed && !sample.IsSpacePressed && !_arbiter.IsSpaceHeld)
+            {
+                if (TryHitTestBinderTabs(sample.ScreenX, sample.ScreenY, out int hitPage, out var hitBtn, out float tabX, out float tabY))
+                {
+                    _activeBinderTabPointerId = sample.PointerId;
+                    _hoveredBinderTabPageIndex = hitPage;
+                    _hoveredBinderTabButton = hitBtn;
+
+                    bool actionable = hitBtn switch
+                    {
+                        BinderTabButton.AddAfter => true,
+                        BinderTabButton.Menu => true,
+                        BinderTabButton.MoveUp => hitPage > 0,
+                        BinderTabButton.MoveDown => hitPage < _pages.Count - 1,
+                        _ => false
+                    };
+                    if (actionable)
+                    {
+                        var (zx, _) = BinderTabLayout.GetZoneHorizontalBounds(tabX, hitBtn);
+                        OnBinderTabAction?.Invoke(hitPage, hitBtn, zx, tabY + BinderTabLayout.TabHeight);
+                    }
+                    return;
+                }
+            }
+            else if (sample.Action == PointerAction.Moved &&
+                     _wetPoints.Count == 0 && !_isErasing &&
+                     _lassoDragMode == LassoDragMode.None &&
+                     !_isDrawingTape && !_isSelectMovePanning &&
+                     _rulerDragMode == RulerDragMode.None)
+            {
+                if (TryHitTestBinderTabs(sample.ScreenX, sample.ScreenY, out int hovPage, out var hovBtn, out _, out _))
+                {
+                    _hoveredBinderTabPageIndex = hovPage;
+                    _hoveredBinderTabButton = hovBtn;
+                }
+                else
+                {
+                    _hoveredBinderTabPageIndex = -1;
+                    _hoveredBinderTabButton = BinderTabButton.None;
+                }
+            }
+        }
+        else if (!binderTabsInteractive && (_hoveredBinderTabPageIndex != -1 || _hoveredBinderTabButton != BinderTabButton.None))
+        {
+            _hoveredBinderTabPageIndex = -1;
+            _hoveredBinderTabButton = BinderTabButton.None;
+        }
+
         // Intercept On-Screen Ruler & Protractor manipulation (drag body, rotate handles, wheel over ruler)
         // Only active in Ink / Shapes drawing modes (and not when the Eraser tool is selected),
         // so Lasso, Select/Move, Eraser, Tape, Laser, and TextBox operate cleanly over strokes near the ruler.
@@ -2426,6 +2515,39 @@ public sealed class RenderThread : IDisposable
             }
         }
         pageRect = RectD.Empty;
+        return false;
+    }
+
+    private bool TryHitTestBinderTabs(
+        float screenX,
+        float screenY,
+        out int pageIndex,
+        out BinderTabButton button,
+        out float tabX,
+        out float tabY)
+    {
+        for (int i = 0; i < _pageLayout.Layouts.Count; i++)
+        {
+            var pl = _pageLayout.Layouts[i];
+            var bl = _mainCamera.WorldToScreen(pl.WorldRect.MinX, pl.WorldRect.MaxY);
+            float tx = MathF.Round(bl.X);
+            float ty = MathF.Round(bl.Y);
+
+            if (screenX >= tx && screenX <= tx + BinderTabLayout.TabWidth &&
+                screenY >= ty && screenY <= ty + BinderTabLayout.TabHeight)
+            {
+                pageIndex = pl.PageIndex;
+                button = BinderTabLayout.HitTestZone(screenX - tx);
+                tabX = tx;
+                tabY = ty;
+                return true;
+            }
+        }
+
+        pageIndex = -1;
+        button = BinderTabButton.None;
+        tabX = 0f;
+        tabY = 0f;
         return false;
     }
 

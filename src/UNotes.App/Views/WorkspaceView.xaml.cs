@@ -152,6 +152,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _renderThread.OnPdfPagesNeeded = HandlePdfPagesNeeded;
         _renderThread.OnReadOnlyTap = HandleReadOnlyTap;
         _renderThread.OnReadOnlyTextDrag = HandleReadOnlyTextDrag;
+        _renderThread.OnBinderTabAction = HandleBinderTabAction;
 
         MainCanvasPanel.Loaded += OnMainCanvasLoaded;
         MainCanvasPanel.Unloaded += OnMainCanvasUnloaded;
@@ -851,7 +852,9 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         for (int i = 0; i < dbPages.Count; i++)
         {
             if (dbPages[i].PageId != _document.Pages[i].PageId ||
-                dbPages[i].RotationDegrees != _document.Pages[i].RotationDegrees)
+                dbPages[i].RotationDegrees != _document.Pages[i].RotationDegrees ||
+                dbPages[i].Template != _document.Pages[i].Template ||
+                dbPages[i].PaperColor != _document.Pages[i].PaperColor)
                 return true;
         }
         return false;
@@ -883,7 +886,18 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         }
         var freshObjects = _store.LoadCanvasObjects(_document.Id, includeDeleted: false);
         _activePageIndex = Math.Clamp(_activePageIndex, 0, _document.Pages.Count - 1);
-        _renderThread.Commands.TryWrite(new SetPagesCmd(_document.Pages.ToList(), _document.ScrollDirection));
+
+        var loadedDoc = _store.LoadDocument(_document.Id);
+        if (loadedDoc != null)
+        {
+            _document.PaperTemplate = loadedDoc.PaperTemplate;
+            var allTemplates = Enum.GetValues<PaperTemplate>();
+            _suppressTemplateEvent = true;
+            CmbPageTemplate.SelectedIndex = Math.Max(0, Array.IndexOf(allTemplates, _document.PaperTemplate));
+            _suppressTemplateEvent = false;
+        }
+
+        _renderThread.Commands.TryWrite(new SetPagesCmd(_document.Pages.Select(p => p.CloneMetadata(p.PageIndex, p.PageId)).ToList(), _document.ScrollDirection));
         _renderThread.Commands.TryWrite(new LoadStrokesCmd(freshStrokes, ReplaceExisting: true));
         _renderThread.Commands.TryWrite(new LoadCanvasObjectsCmd(freshObjects, ReplaceExisting: true));
         RebuildSidebar();
@@ -1378,7 +1392,6 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         if (_disposed || !_started) return;
         var vp = _renderThread.LatestViewport;
         SyncCanvasScrollBars(vp);
-        PositionPhysicalPageFooter(vp);
     }
 
     private void SyncCanvasScrollBars(CameraViewportSnapshot vp)
@@ -1444,54 +1457,251 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         }
     }
 
-    private void PositionPhysicalPageFooter(CameraViewportSnapshot vp)
-    {
-        bool readOnly = TglReadOnly.IsChecked == true;
-        if (readOnly || vp.CanvasMode != CanvasMode.FixedPages || vp.AnchorPageWorldRect.IsEmpty)
-        {
-            PageFooterBar.Visibility = Visibility.Collapsed;
-            return;
-        }
-
-        const double btnSize = 24.0;
-        double pageCenterX = (vp.AnchorPageWorldRect.MinX + vp.AnchorPageWorldRect.MaxX) * 0.5;
-        double screenCenterX = (pageCenterX - vp.WorldX) * vp.Zoom;
-
-        bool isLastPage = vp.ActivePageIndex >= _document.Pages.Count - 1;
-        double topY;
-        if (isLastPage)
-        {
-            // 14 DIPs below the last page
-            topY = (vp.AnchorPageWorldRect.MaxY - vp.WorldY) * vp.Zoom + 14.0;
-        }
-        else
-        {
-            // Centered vertically inside the 24-DIP crack between page i and page i+1
-            double crackCenterScreenY = (vp.AnchorPageWorldRect.MaxY + 12.0 - vp.WorldY) * vp.Zoom;
-            topY = crackCenterScreenY - btnSize * 0.5;
-        }
-
-        double leftX = screenCenterX - btnSize * 0.5;
-        double canvasW = MainCanvasPanel.ActualWidth;
-        double canvasH = MainCanvasPanel.ActualHeight;
-        double topClearance = _isFullScreen ? 8.0 : 46.0;
-
-        bool inView = topY >= topClearance && topY + btnSize <= canvasH - 8.0 &&
-                      leftX >= 8.0 && leftX + btnSize <= canvasW - 8.0;
-        if (!inView)
-        {
-            PageFooterBar.Visibility = Visibility.Collapsed;
-            return;
-        }
-
-        Canvas.SetLeft(PageFooterBar, leftX);
-        Canvas.SetTop(PageFooterBar, topY);
-        PageFooterBar.Visibility = Visibility.Visible;
-    }
-
     private void OnCrackAddPageClick(object sender, RoutedEventArgs e)
     {
         AddPageAt(_activePageIndex + 1);
+    }
+
+    private void HandleBinderTabAction(int pageIndex, BinderTabButton action, double screenX, double screenY)
+    {
+        if (_disposed) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_disposed || TglReadOnly.IsChecked == true) return;
+            if (pageIndex < 0 || pageIndex >= _document.Pages.Count) return;
+
+            var page = _document.Pages[pageIndex];
+            switch (action)
+            {
+                case BinderTabButton.AddAfter:
+                    AddPageAt(pageIndex + 1, sourcePageIndex: pageIndex);
+                    break;
+
+                case BinderTabButton.MoveUp:
+                    if (pageIndex > 0)
+                    {
+                        FlushPersistence();
+                        var op = new ReorderPageOperation(page.PageId, pageIndex, pageIndex - 1);
+                        op.Apply(_store, _document.Id);
+                        _undoRedo.Record(op);
+                        _activePageIndex = pageIndex - 1;
+                        ReloadPagesFromStore();
+                        UpdateUndoRedoButtons();
+                        UpdateHeaderAndFooterIndicators();
+                    }
+                    break;
+
+                case BinderTabButton.MoveDown:
+                    if (pageIndex < _document.Pages.Count - 1)
+                    {
+                        FlushPersistence();
+                        var op = new ReorderPageOperation(page.PageId, pageIndex, pageIndex + 1);
+                        op.Apply(_store, _document.Id);
+                        _undoRedo.Record(op);
+                        _activePageIndex = pageIndex + 1;
+                        ReloadPagesFromStore();
+                        UpdateUndoRedoButtons();
+                        UpdateHeaderAndFooterIndicators();
+                    }
+                    break;
+
+                case BinderTabButton.Menu:
+                    ShowBinderTabMenu(pageIndex, screenX, screenY);
+                    break;
+            }
+        });
+    }
+
+    private void ShowBinderTabMenu(int pageIndex, double screenX, double screenY)
+    {
+        if (pageIndex < 0 || pageIndex >= _document.Pages.Count) return;
+        var page = _document.Pages[pageIndex];
+        var allTemplates = Enum.GetValues<PaperTemplate>();
+
+        var flyout = new MenuFlyout();
+        if (ThemeHelper.GetStyle("UnifiedMenuFlyoutPresenterStyle") is { } style)
+        {
+            flyout.MenuFlyoutPresenterStyle = style;
+        }
+
+        // 1. Add Page Below (choose style)
+        var addBelowSub = new MenuFlyoutSubItem
+        {
+            Text = "Add Page Below (choose style)",
+            Icon = new FontIcon { Glyph = "\uE710" }
+        };
+        foreach (var tpl in allTemplates)
+        {
+            var capturedTpl = tpl;
+            var item = new MenuFlyoutItem { Text = capturedTpl.GetDisplayName() };
+            item.Click += (_, _) => AddPageAt(pageIndex + 1, sourcePageIndex: pageIndex, templateOverride: capturedTpl);
+            addBelowSub.Items.Add(item);
+        }
+        flyout.Items.Add(addBelowSub);
+
+        // 2. Change This Page's Style
+        var changeThisSub = new MenuFlyoutSubItem
+        {
+            Text = "Change This Page's Style",
+            Icon = new FontIcon { Glyph = "\uE8A5" }
+        };
+        foreach (var tpl in allTemplates)
+        {
+            var capturedTpl = tpl;
+            var item = new ToggleMenuFlyoutItem
+            {
+                Text = capturedTpl.GetDisplayName(),
+                IsChecked = page.Template == capturedTpl
+            };
+            item.Click += (_, _) => ApplySinglePageTemplate(pageIndex, capturedTpl);
+            changeThisSub.Items.Add(item);
+        }
+        flyout.Items.Add(changeThisSub);
+
+        // 3. Apply Style to All Pages
+        var applyAllSub = new MenuFlyoutSubItem
+        {
+            Text = "Apply Style to All Pages",
+            Icon = new FontIcon { Glyph = "\uE8F1" }
+        };
+        foreach (var tpl in allTemplates)
+        {
+            var capturedTpl = tpl;
+            var item = new MenuFlyoutItem { Text = capturedTpl.GetDisplayName() };
+            item.Click += (_, _) => ApplyTemplateToAllPages(capturedTpl);
+            applyAllSub.Items.Add(item);
+        }
+        flyout.Items.Add(applyAllSub);
+
+        flyout.Items.Add(new MenuFlyoutSeparator());
+
+        // 4. Duplicate Page
+        var dupItem = new MenuFlyoutItem
+        {
+            Text = "Duplicate Page",
+            Icon = new FontIcon { Glyph = "\uE8C8" }
+        };
+        dupItem.Click += (_, _) => DuplicatePageAt(pageIndex);
+        flyout.Items.Add(dupItem);
+
+        // 5. Rotate 90°
+        var rotItem = new MenuFlyoutItem
+        {
+            Text = "Rotate 90°",
+            Icon = new FontIcon { Glyph = "\uE7AD" }
+        };
+        rotItem.Click += (_, _) => RotatePageAt(pageIndex);
+        flyout.Items.Add(rotItem);
+
+        // 6. Bookmark Page
+        var bmItem = new ToggleMenuFlyoutItem
+        {
+            Text = "Bookmark Page",
+            IsChecked = page.IsBookmarked
+        };
+        bmItem.Click += (_, _) => ToggleBookmarkPageAt(pageIndex);
+        flyout.Items.Add(bmItem);
+
+        // 7. Delete Page
+        var delItem = new MenuFlyoutItem
+        {
+            Text = "Delete Page",
+            Icon = new FontIcon { Glyph = "\uE74D" },
+            Foreground = ThemeHelper.GetBrush(this, "AppDangerBrush"),
+            IsEnabled = _document.Pages.Count > 1
+        };
+        delItem.Click += (_, _) => DeletePageAt(pageIndex);
+        flyout.Items.Add(delItem);
+
+        double clampedX = Math.Clamp(screenX, 8, Math.Max(8, MainCanvasPanel.ActualWidth - 16));
+        double clampedY = Math.Clamp(screenY, 8, Math.Max(8, MainCanvasPanel.ActualHeight - 16));
+        flyout.ShowAt(MainCanvasPanel, new FlyoutShowOptions
+        {
+            Position = new Windows.Foundation.Point(clampedX, clampedY),
+            Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft
+        });
+    }
+
+    private void ApplySinglePageTemplate(int pageIndex, PaperTemplate newTemplate)
+    {
+        if (TglReadOnly.IsChecked == true || pageIndex < 0 || pageIndex >= _document.Pages.Count) return;
+        var page = _document.Pages[pageIndex];
+        if (page.Template == newTemplate) return;
+
+        FlushPersistence();
+        var op = ChangePageTemplatesOperation.ForSinglePage(page.PageId, page.Template, newTemplate);
+        op.Apply(_store, _document.Id);
+        _undoRedo.Record(op);
+        ReloadPagesFromStore();
+        UpdateUndoRedoButtons();
+    }
+
+    private void ApplyTemplateToAllPages(PaperTemplate newTemplate)
+    {
+        if (TglReadOnly.IsChecked == true) return;
+        FlushPersistence();
+
+        var beforeMap = new Dictionary<Guid, PaperTemplate>(_document.Pages.Count);
+        bool anyChange = _document.PaperTemplate != newTemplate;
+        foreach (var p in _document.Pages)
+        {
+            beforeMap[p.PageId] = p.Template;
+            if (p.Template != newTemplate) anyChange = true;
+        }
+        if (!anyChange) return;
+
+        var op = ChangePageTemplatesOperation.ForAllPages(beforeMap, _document.PaperTemplate, newTemplate);
+        op.Apply(_store, _document.Id);
+        _undoRedo.Record(op);
+        ReloadPagesFromStore();
+        UpdateUndoRedoButtons();
+    }
+
+    private void DuplicatePageAt(int pageIndex)
+    {
+        if (TglReadOnly.IsChecked == true || pageIndex < 0 || pageIndex >= _document.Pages.Count) return;
+        FlushPersistence();
+        var target = _document.Pages[pageIndex];
+        var dup = _store.DuplicatePage(_document.Id, target.PageId);
+        _activePageIndex = dup.PageIndex;
+        ReloadPagesFromStore();
+        _renderThread.Commands.TryWrite(new NavigateToPageCmd(_activePageIndex));
+        UpdateHeaderAndFooterIndicators();
+    }
+
+    private void RotatePageAt(int pageIndex)
+    {
+        if (TglReadOnly.IsChecked == true || pageIndex < 0 || pageIndex >= _document.Pages.Count) return;
+        FlushPersistence();
+        var target = _document.Pages[pageIndex];
+        var op = new RotatePageOperation(target.PageId, 90);
+        op.Apply(_store, _document.Id);
+        _undoRedo.Record(op);
+        ReloadPagesFromStore();
+        UpdateUndoRedoButtons();
+    }
+
+    private void ToggleBookmarkPageAt(int pageIndex)
+    {
+        if (pageIndex < 0 || pageIndex >= _document.Pages.Count) return;
+        var target = _document.Pages[pageIndex];
+        target.IsBookmarked = !target.IsBookmarked;
+        _store.SetPageBookmarked(target.PageId, target.IsBookmarked);
+        UpdateHeaderAndFooterIndicators();
+        RebuildSidebar();
+    }
+
+    private void DeletePageAt(int pageIndex)
+    {
+        if (TglReadOnly.IsChecked == true || _document.Pages.Count <= 1 || pageIndex < 0 || pageIndex >= _document.Pages.Count) return;
+        FlushPersistence();
+        var target = _document.Pages[pageIndex];
+        var op = new DeletePageOperation(target.PageId, target.PageIndex);
+        op.Apply(_store, _document.Id);
+        _undoRedo.Record(op);
+        ReloadPagesFromStore();
+        UpdateUndoRedoButtons();
+        UpdateHeaderAndFooterIndicators();
     }
 
     private void OnVerticalScrollBarValueChanged(object sender, RangeBaseValueChangedEventArgs e)
@@ -2242,21 +2452,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         if (_suppressTemplateEvent || CmbPageTemplate.SelectedIndex < 0) return;
         var allTemplates = Enum.GetValues<PaperTemplate>();
         var newTemplate = allTemplates[Math.Clamp(CmbPageTemplate.SelectedIndex, 0, allTemplates.Length - 1)];
-        if (newTemplate == _document.PaperTemplate) return;
-
-        FlushPersistence();
-        _document.PaperTemplate = newTemplate;
-        _store.SetNotebookPaperTemplate(_document.Id, newTemplate);
-
-        var clonedPages = new List<PageModel>(_document.Pages.Count);
-        foreach (var p in _document.Pages)
-        {
-            p.Template = newTemplate;
-            clonedPages.Add(p.CloneMetadata(p.PageIndex, p.PageId));
-        }
-        _renderThread.Commands.TryWrite(new SetPagesCmd(clonedPages, _document.ScrollDirection));
-        _renderThread.Commands.TryWrite(new SetPaperStyleCmd(newTemplate, _document.PaperColor));
-        RebuildSidebar();
+        ApplyTemplateToAllPages(newTemplate);
     }
 
     private void OnLassoFilterChanged(object sender, RoutedEventArgs e)
@@ -2678,15 +2874,20 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void OnSidebarOutlinesTabClick(object sender, RoutedEventArgs e) { _sidebarTab = SidebarTab.Outlines; RebuildSidebar(); }
     private void OnSidebarBookmarksTabClick(object sender, RoutedEventArgs e) { _sidebarTab = SidebarTab.Bookmarks; RebuildSidebar(); }
 
-    private void AddPageAt(int index)
+    private void AddPageAt(int index, int? sourcePageIndex = null, PaperTemplate? templateOverride = null)
     {
         if (TglReadOnly.IsChecked == true) return;
         FlushPersistence();
-        var templateSrc = _document.Pages.ElementAtOrDefault(_activePageIndex);
+        int srcIdx = sourcePageIndex ?? _activePageIndex;
+        var templateSrc = _document.Pages.ElementAtOrDefault(srcIdx);
         var page = templateSrc != null
             ? templateSrc.CloneMetadata(index)
             : new PageModel { NotebookId = _document.Id, PageIndex = index, Template = _document.PaperTemplate, PaperColor = _document.PaperColor };
         page.PageIndex = index;
+        if (templateOverride.HasValue)
+        {
+            page.Template = templateOverride.Value;
+        }
 
         var op = new AddPageOperation(page);
         op.Apply(_store, _document.Id);

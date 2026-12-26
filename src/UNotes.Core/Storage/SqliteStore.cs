@@ -214,6 +214,90 @@ public sealed class ReorderPageOperation : IUndoableOperation
     }
 }
 
+public sealed class ChangePageTemplatesOperation : IUndoableOperation
+{
+    public IReadOnlyDictionary<Guid, PaperTemplate> BeforeTemplates { get; }
+    public IReadOnlyDictionary<Guid, PaperTemplate> AfterTemplates { get; }
+    public PaperTemplate? BeforeNotebookTemplate { get; }
+    public PaperTemplate? AfterNotebookTemplate { get; }
+    private readonly Action? _onPagesChanged;
+
+    public ChangePageTemplatesOperation(
+        IReadOnlyDictionary<Guid, PaperTemplate> beforeTemplates,
+        IReadOnlyDictionary<Guid, PaperTemplate> afterTemplates,
+        PaperTemplate? beforeNotebookTemplate = null,
+        PaperTemplate? afterNotebookTemplate = null,
+        Action? onPagesChanged = null)
+    {
+        BeforeTemplates = new Dictionary<Guid, PaperTemplate>(beforeTemplates);
+        AfterTemplates = new Dictionary<Guid, PaperTemplate>(afterTemplates);
+        BeforeNotebookTemplate = beforeNotebookTemplate;
+        AfterNotebookTemplate = afterNotebookTemplate;
+        _onPagesChanged = onPagesChanged;
+    }
+
+    public static ChangePageTemplatesOperation ForSinglePage(
+        Guid pageId,
+        PaperTemplate beforeTemplate,
+        PaperTemplate afterTemplate,
+        Action? onPagesChanged = null) =>
+        new(
+            new Dictionary<Guid, PaperTemplate> { [pageId] = beforeTemplate },
+            new Dictionary<Guid, PaperTemplate> { [pageId] = afterTemplate },
+            onPagesChanged: onPagesChanged);
+
+    public static ChangePageTemplatesOperation ForAllPages(
+        IReadOnlyDictionary<Guid, PaperTemplate> beforePageTemplates,
+        PaperTemplate beforeNotebookTemplate,
+        PaperTemplate afterTemplate,
+        Action? onPagesChanged = null)
+    {
+        var afterMap = new Dictionary<Guid, PaperTemplate>(beforePageTemplates.Count);
+        foreach (var pageId in beforePageTemplates.Keys)
+        {
+            afterMap[pageId] = afterTemplate;
+        }
+        return new ChangePageTemplatesOperation(
+            beforePageTemplates,
+            afterMap,
+            beforeNotebookTemplate,
+            afterTemplate,
+            onPagesChanged);
+    }
+
+    public void Apply(SqliteStore store, Guid documentId, Action<Stroke>? onStrokeAdded = null, Action<Guid>? onStrokeDeleted = null)
+    {
+        store.ExecuteInTransaction(() =>
+        {
+            foreach (var (pageId, tpl) in AfterTemplates)
+            {
+                store.SetSinglePagePaperTemplate(pageId, tpl);
+            }
+            if (AfterNotebookTemplate.HasValue)
+            {
+                store.SetNotebookDefaultPaperTemplate(documentId, AfterNotebookTemplate.Value);
+            }
+        });
+        _onPagesChanged?.Invoke();
+    }
+
+    public void Revert(SqliteStore store, Guid documentId, Action<Stroke>? onStrokeAdded = null, Action<Guid>? onStrokeDeleted = null)
+    {
+        store.ExecuteInTransaction(() =>
+        {
+            foreach (var (pageId, tpl) in BeforeTemplates)
+            {
+                store.SetSinglePagePaperTemplate(pageId, tpl);
+            }
+            if (BeforeNotebookTemplate.HasValue)
+            {
+                store.SetNotebookDefaultPaperTemplate(documentId, BeforeNotebookTemplate.Value);
+            }
+        });
+        _onPagesChanged?.Invoke();
+    }
+}
+
 public sealed class AddCanvasObjectOperation : IUndoableOperation
 {
     public CanvasObject CanvasObject { get; }
@@ -1154,9 +1238,63 @@ public sealed class SqliteStore : IDisposable
 
     public void SetNotebookPaperTemplate(Guid notebookId, PaperTemplate template)
     {
+        _ = SetAllPagesPaperTemplate(notebookId, template);
+    }
+
+    public void SetNotebookDefaultPaperTemplate(Guid notebookId, PaperTemplate template)
+    {
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        lock (_sync)
+        {
+            using var nbCmd = CreateCommand("UPDATE notebooks SET paper_template = $tpl, updated_at_ms = $ts WHERE id = $id;");
+            nbCmd.Parameters.AddWithValue("$tpl", (int)template);
+            nbCmd.Parameters.AddWithValue("$ts", now);
+            nbCmd.Parameters.AddWithValue("$id", notebookId.ToString("D"));
+            nbCmd.ExecuteNonQuery();
+        }
+    }
+
+    public void SetSinglePagePaperTemplate(Guid pageId, PaperTemplate template)
+    {
+        ExecuteInTransaction(() =>
+        {
+            Guid? notebookId = null;
+            using (var findCmd = CreateCommand("SELECT notebook_id FROM pages WHERE id = $id LIMIT 1;"))
+            {
+                findCmd.Parameters.AddWithValue("$id", pageId.ToString("D"));
+                var raw = findCmd.ExecuteScalar();
+                if (raw != null && raw != DBNull.Value)
+                {
+                    notebookId = Guid.Parse(Convert.ToString(raw)!);
+                }
+            }
+
+            using (var pgCmd = CreateCommand("UPDATE pages SET paper_template = $tpl WHERE id = $id;"))
+            {
+                pgCmd.Parameters.AddWithValue("$tpl", (int)template);
+                pgCmd.Parameters.AddWithValue("$id", pageId.ToString("D"));
+                pgCmd.ExecuteNonQuery();
+            }
+
+            if (notebookId.HasValue)
+            {
+                TouchNotebookInternal(notebookId.Value);
+            }
+        });
+    }
+
+    public IReadOnlyDictionary<Guid, PaperTemplate> SetAllPagesPaperTemplate(Guid notebookId, PaperTemplate template)
+    {
+        var previous = new Dictionary<Guid, PaperTemplate>();
         long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         ExecuteInTransaction(() =>
         {
+            var pages = LoadPages(notebookId, includeDeleted: false);
+            foreach (var p in pages)
+            {
+                previous[p.PageId] = p.Template;
+            }
+
             using (var nbCmd = CreateCommand("UPDATE notebooks SET paper_template = $tpl, updated_at_ms = $ts WHERE id = $id;"))
             {
                 nbCmd.Parameters.AddWithValue("$tpl", (int)template);
@@ -1172,6 +1310,7 @@ public sealed class SqliteStore : IDisposable
                 pgCmd.ExecuteNonQuery();
             }
         });
+        return previous;
     }
 
     public void SetNotebookScrollDirection(Guid notebookId, ScrollDirection scrollDirection)
@@ -1477,7 +1616,7 @@ public sealed class SqliteStore : IDisposable
         }
     }
 
-    public PageModel AddPage(Guid notebookId, int insertAtIndex, PageModel? templatePage = null)
+    public PageModel AddPage(Guid notebookId, int insertAtIndex, PageModel? templatePage = null, PaperTemplate? templateOverride = null)
     {
         PageModel created = null!;
         ExecuteInTransaction(() =>
@@ -1497,6 +1636,10 @@ public sealed class SqliteStore : IDisposable
                 };
             created.NotebookId = notebookId;
             created.PageIndex = clampedIndex;
+            if (templateOverride.HasValue)
+            {
+                created.Template = templateOverride.Value;
+            }
 
             pages.Insert(clampedIndex, created);
             UpsertPageInternal(created);
