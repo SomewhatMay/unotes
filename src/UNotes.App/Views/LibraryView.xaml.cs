@@ -1,0 +1,681 @@
+using Microsoft.UI;
+using Microsoft.UI.Text;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using UNotes.Core.Model;
+using UNotes.Core.Pdf;
+using UNotes.Core.Storage;
+using Windows.Storage.Pickers;
+using Windows.UI;
+using WinRT.Interop;
+
+namespace UNotes.App.Views;
+
+public sealed partial class LibraryView : UserControl
+{
+    private enum LibrarySection { Documents, Favorites, Trash }
+
+    private SqliteStore? _store;
+    private Window? _hostWindow;
+    private LibrarySection _activeSection = LibrarySection.Documents;
+    private Guid? _currentFolderId;
+    private string _searchQuery = string.Empty;
+
+    private static readonly (string Name, uint Argb)[] CoverSwatches =
+    [
+        ("Cobalt Blue", 0xFF2563EB),
+        ("Emerald", 0xFF059669),
+        ("Amber Gold", 0xFFD97706),
+        ("Crimson", 0xFFDC2626),
+        ("Violet", 0xFF7C3AED),
+        ("Slate Dark", 0xFF1E293B)
+    ];
+
+    public event Action<Guid>? OpenNotebookRequested;
+    public event Action<Guid>? NotebookTrashed;
+
+    public LibraryView()
+    {
+        InitializeComponent();
+    }
+
+    public void Initialize(SqliteStore store, Window hostWindow)
+    {
+        _store = store;
+        _hostWindow = hostWindow;
+        Refresh();
+    }
+
+    public void Refresh()
+    {
+        if (_store == null) return;
+
+        UpdateNavHighlight();
+        RebuildBreadcrumb();
+        BtnEmptyTrash.Visibility = _activeSection == LibrarySection.Trash ? Visibility.Visible : Visibility.Collapsed;
+
+        LibraryGrid.Items.Clear();
+
+        if (!string.IsNullOrWhiteSpace(_searchQuery))
+        {
+            SectionTitleText.Text = $"Search: \"{_searchQuery.Trim()}\"";
+            var ftsQuery = BuildSafeFtsQuery(_searchQuery);
+            var hits = _store.Search(ftsQuery);
+            var seen = new HashSet<Guid>();
+            var allActive = _store.ListNotebooks(allActive: true).ToDictionary(n => n.Id);
+            int count = 0;
+
+            foreach (var hit in hits)
+            {
+                if (!seen.Add(hit.DocumentId)) continue;
+                if (allActive.TryGetValue(hit.DocumentId, out var nb))
+                {
+                    LibraryGrid.Items.Add(BuildNotebookCard(nb, hit.Snippet));
+                    count++;
+                }
+            }
+
+            // Fallback title substring match so short partial words also work smoothly
+            foreach (var nb in allActive.Values)
+            {
+                if (seen.Contains(nb.Id)) continue;
+                if (nb.Title.Contains(_searchQuery.Trim(), StringComparison.OrdinalIgnoreCase))
+                {
+                    LibraryGrid.Items.Add(BuildNotebookCard(nb, null));
+                    count++;
+                }
+            }
+
+            ItemCountText.Text = $"{count} result{(count == 1 ? "" : "s")}";
+            EmptyStatePanel.Visibility = count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            EmptyStateTitle.Text = "No matching notebooks";
+            return;
+        }
+
+        SectionTitleText.Text = _activeSection switch
+        {
+            LibrarySection.Favorites => "Favorites",
+            LibrarySection.Trash => "Trash",
+            _ => "Documents"
+        };
+
+        int itemCount = 0;
+        if (_activeSection == LibrarySection.Documents)
+        {
+            var folders = _store.ListFolders(_currentFolderId, trashOnly: false);
+            foreach (var f in folders)
+            {
+                LibraryGrid.Items.Add(BuildFolderCard(f, inTrash: false));
+                itemCount++;
+            }
+            var notebooks = _store.ListNotebooks(folderId: _currentFolderId);
+            foreach (var nb in notebooks)
+            {
+                LibraryGrid.Items.Add(BuildNotebookCard(nb, null));
+                itemCount++;
+            }
+        }
+        else if (_activeSection == LibrarySection.Favorites)
+        {
+            var favs = _store.ListNotebooks(favoritesOnly: true);
+            foreach (var nb in favs)
+            {
+                LibraryGrid.Items.Add(BuildNotebookCard(nb, null));
+                itemCount++;
+            }
+        }
+        else
+        {
+            var trashedFolders = _store.ListFolders(null, trashOnly: true);
+            foreach (var f in trashedFolders)
+            {
+                LibraryGrid.Items.Add(BuildFolderCard(f, inTrash: true));
+                itemCount++;
+            }
+            var trashedNbs = _store.ListNotebooks(trashOnly: true);
+            foreach (var nb in trashedNbs)
+            {
+                LibraryGrid.Items.Add(BuildNotebookCard(nb, null));
+                itemCount++;
+            }
+        }
+
+        ItemCountText.Text = $"{itemCount} item{(itemCount == 1 ? "" : "s")}";
+        EmptyStatePanel.Visibility = itemCount == 0 ? Visibility.Visible : Visibility.Collapsed;
+        EmptyStateTitle.Text = _activeSection switch
+        {
+            LibrarySection.Favorites => "No favorites yet",
+            LibrarySection.Trash => "Trash is empty",
+            _ => "No notebooks yet"
+        };
+    }
+
+    private void UpdateNavHighlight()
+    {
+        var activeBg = new SolidColorBrush(Color.FromArgb(255, 239, 246, 255));
+        var activeFg = new SolidColorBrush(Color.FromArgb(255, 37, 99, 235));
+        var normalBg = new SolidColorBrush(Colors.Transparent);
+        var normalFg = new SolidColorBrush(Color.FromArgb(255, 51, 65, 85));
+
+        NavDocuments.Background = _activeSection == LibrarySection.Documents ? activeBg : normalBg;
+        NavDocuments.Foreground = _activeSection == LibrarySection.Documents ? activeFg : normalFg;
+        NavFavorites.Background = _activeSection == LibrarySection.Favorites ? activeBg : normalBg;
+        NavFavorites.Foreground = _activeSection == LibrarySection.Favorites ? activeFg : normalFg;
+        NavTrash.Background = _activeSection == LibrarySection.Trash ? activeBg : normalBg;
+        NavTrash.Foreground = _activeSection == LibrarySection.Trash ? activeFg : normalFg;
+    }
+
+    private void RebuildBreadcrumb()
+    {
+        BreadcrumbPanel.Children.Clear();
+        if (_store == null || _activeSection != LibrarySection.Documents || !string.IsNullOrWhiteSpace(_searchQuery))
+        {
+            BreadcrumbPanel.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var chain = _store.GetFolderBreadcrumb(_currentFolderId);
+        if (chain.Count == 0)
+        {
+            BreadcrumbPanel.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        BreadcrumbPanel.Visibility = Visibility.Visible;
+        var rootBtn = new HyperlinkButton { Content = "Documents", Padding = new Thickness(4, 2, 4, 2) };
+        rootBtn.Click += (_, _) => { _currentFolderId = null; Refresh(); };
+        BreadcrumbPanel.Children.Add(rootBtn);
+
+        foreach (var folder in chain)
+        {
+            BreadcrumbPanel.Children.Add(new TextBlock
+            {
+                Text = "›",
+                Foreground = new SolidColorBrush(Color.FromArgb(255, 148, 163, 184)),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            var fId = folder.Id;
+            var btn = new HyperlinkButton { Content = folder.Name, Padding = new Thickness(4, 2, 4, 2) };
+            btn.Click += (_, _) => { _currentFolderId = fId; Refresh(); };
+            BreadcrumbPanel.Children.Add(btn);
+        }
+    }
+
+    private Border BuildFolderCard(FolderModel folder, bool inTrash)
+    {
+        var card = new Border
+        {
+            Width = 176,
+            Height = 204,
+            Margin = new Thickness(0, 0, 14, 14),
+            Padding = new Thickness(14),
+            CornerRadius = new CornerRadius(12),
+            Background = new SolidColorBrush(Colors.White),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(255, 226, 232, 240)),
+            BorderThickness = new Thickness(1)
+        };
+
+        var stack = new StackPanel { Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
+        var iconBox = new Border
+        {
+            Width = 64,
+            Height = 52,
+            CornerRadius = new CornerRadius(10),
+            Background = new SolidColorBrush(Color.FromArgb(255, 219, 234, 254)),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Child = new FontIcon
+            {
+                Glyph = "\uE8B7",
+                FontSize = 28,
+                Foreground = new SolidColorBrush(Color.FromArgb(255, 37, 99, 235)),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            }
+        };
+        stack.Children.Add(iconBox);
+        stack.Children.Add(new TextBlock
+        {
+            Text = folder.Name,
+            FontWeight = FontWeights.SemiBold,
+            FontSize = 14,
+            Foreground = new SolidColorBrush(Color.FromArgb(255, 15, 23, 42)),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            HorizontalAlignment = HorizontalAlignment.Center
+        });
+        stack.Children.Add(new TextBlock
+        {
+            Text = inTrash ? "Deleted Folder" : "Folder",
+            FontSize = 11.5,
+            Foreground = new SolidColorBrush(Color.FromArgb(255, 100, 116, 139)),
+            HorizontalAlignment = HorizontalAlignment.Center
+        });
+
+        card.Child = stack;
+
+        if (!inTrash)
+        {
+            card.Tapped += (_, _) =>
+            {
+                _currentFolderId = folder.Id;
+                Refresh();
+            };
+        }
+
+        var menu = new MenuFlyout();
+        if (!inTrash)
+        {
+            var openItem = new MenuFlyoutItem { Text = "Open Folder" };
+            openItem.Click += (_, _) => { _currentFolderId = folder.Id; Refresh(); };
+            menu.Items.Add(openItem);
+
+            var renameItem = new MenuFlyoutItem { Text = "Rename..." };
+            renameItem.Click += async (_, _) => await PromptRenameFolderAsync(folder);
+            menu.Items.Add(renameItem);
+
+            var delItem = new MenuFlyoutItem { Text = "Move to Trash" };
+            delItem.Click += (_, _) =>
+            {
+                var trashedNotebooks = _store?.SoftDeleteFolder(folder.Id);
+                if (trashedNotebooks != null)
+                {
+                    foreach (var nbId in trashedNotebooks)
+                    {
+                        NotebookTrashed?.Invoke(nbId);
+                    }
+                }
+                Refresh();
+            };
+            menu.Items.Add(delItem);
+        }
+        else
+        {
+            var restoreItem = new MenuFlyoutItem { Text = "Restore Folder" };
+            restoreItem.Click += (_, _) => { _store?.RestoreFolder(folder.Id); Refresh(); };
+            menu.Items.Add(restoreItem);
+        }
+        card.ContextFlyout = menu;
+
+        return card;
+    }
+
+    private Border BuildNotebookCard(NotebookModel nb, string? snippet)
+    {
+        var coverColor = ArgbToColor(nb.CoverColorArgb);
+        var spineColor = Color.FromArgb(255, (byte)(coverColor.R * 0.78), (byte)(coverColor.G * 0.78), (byte)(coverColor.B * 0.78));
+
+        var card = new Border
+        {
+            Width = 176,
+            Height = 204,
+            Margin = new Thickness(0, 0, 14, 14),
+            CornerRadius = new CornerRadius(12),
+            Background = new SolidColorBrush(Colors.White),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(255, 226, 232, 240)),
+            BorderThickness = new Thickness(1)
+        };
+
+        var root = new Grid();
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(132) });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+        // Visual notebook cover thumbnail with book spine
+        var coverGrid = new Grid
+        {
+            Margin = new Thickness(14, 12, 14, 6),
+            CornerRadius = new CornerRadius(6, 10, 10, 6),
+            Background = new SolidColorBrush(coverColor)
+        };
+        coverGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
+        coverGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var spine = new Border { Background = new SolidColorBrush(spineColor) };
+        Grid.SetColumn(spine, 0);
+        coverGrid.Children.Add(spine);
+
+        var coverOverlay = new Grid { Padding = new Thickness(10, 10, 10, 8) };
+        Grid.SetColumn(coverOverlay, 1);
+
+        var badgeText = nb.PdfPath != null
+            ? "PDF"
+            : (nb.CanvasMode == CanvasMode.InfiniteCanvas ? "Infinite" : nb.PaperTemplate.ToString());
+        var badge = new Border
+        {
+            Background = new SolidColorBrush(Color.FromArgb(65, 0, 0, 0)),
+            CornerRadius = new CornerRadius(4),
+            Padding = new Thickness(6, 2, 6, 2),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Child = new TextBlock { Text = badgeText, FontSize = 10.5, Foreground = new SolidColorBrush(Colors.White), FontWeight = FontWeights.SemiBold }
+        };
+        coverOverlay.Children.Add(badge);
+
+        if (nb.IsFavorite)
+        {
+            coverOverlay.Children.Add(new FontIcon
+            {
+                Glyph = "\uE735",
+                FontSize = 14,
+                Foreground = new SolidColorBrush(Color.FromArgb(255, 250, 204, 21)),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Top
+            });
+        }
+        coverGrid.Children.Add(coverOverlay);
+        Grid.SetRow(coverGrid, 0);
+        root.Children.Add(coverGrid);
+
+        // Title & subtitle footer
+        var footer = new StackPanel { Padding = new Thickness(12, 4, 12, 8), Spacing = 2 };
+        footer.Children.Add(new TextBlock
+        {
+            Text = nb.Title,
+            FontWeight = FontWeights.SemiBold,
+            FontSize = 13.5,
+            Foreground = new SolidColorBrush(Color.FromArgb(255, 15, 23, 42)),
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        var subText = !string.IsNullOrWhiteSpace(snippet)
+            ? snippet
+            : $"{nb.PageSize} · {nb.PaperColor}";
+        footer.Children.Add(new TextBlock
+        {
+            Text = subText,
+            FontSize = 11,
+            Foreground = new SolidColorBrush(Color.FromArgb(255, 100, 116, 139)),
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        Grid.SetRow(footer, 1);
+        root.Children.Add(footer);
+
+        card.Child = root;
+
+        if (!nb.IsDeleted)
+        {
+            card.Tapped += (_, _) => OpenNotebookRequested?.Invoke(nb.Id);
+        }
+
+        var menu = new MenuFlyout();
+        if (!nb.IsDeleted)
+        {
+            var openItem = new MenuFlyoutItem { Text = "Open" };
+            openItem.Click += (_, _) => OpenNotebookRequested?.Invoke(nb.Id);
+            menu.Items.Add(openItem);
+
+            var favItem = new MenuFlyoutItem { Text = nb.IsFavorite ? "Remove from Favorites" : "Add to Favorites" };
+            favItem.Click += (_, _) => { _store?.SetNotebookFavorite(nb.Id, !nb.IsFavorite); Refresh(); };
+            menu.Items.Add(favItem);
+
+            var renameItem = new MenuFlyoutItem { Text = "Rename..." };
+            renameItem.Click += async (_, _) => await PromptRenameNotebookAsync(nb);
+            menu.Items.Add(renameItem);
+
+            menu.Items.Add(new MenuFlyoutSeparator());
+
+            var trashItem = new MenuFlyoutItem { Text = "Move to Trash" };
+            trashItem.Click += (_, _) =>
+            {
+                _store?.SoftDeleteNotebook(nb.Id);
+                NotebookTrashed?.Invoke(nb.Id);
+                Refresh();
+            };
+            menu.Items.Add(trashItem);
+        }
+        else
+        {
+            var restoreItem = new MenuFlyoutItem { Text = "Restore Notebook" };
+            restoreItem.Click += (_, _) => { _store?.RestoreNotebook(nb.Id); Refresh(); };
+            menu.Items.Add(restoreItem);
+        }
+        card.ContextFlyout = menu;
+
+        return card;
+    }
+
+    private void OnSearchTextChanged(object sender, TextChangedEventArgs e)
+    {
+        _searchQuery = LibrarySearchBox.Text ?? string.Empty;
+        Refresh();
+    }
+
+    private void OnNavDocumentsClick(object sender, RoutedEventArgs e)
+    {
+        _activeSection = LibrarySection.Documents;
+        LibrarySearchBox.Text = string.Empty;
+        Refresh();
+    }
+
+    private void OnNavFavoritesClick(object sender, RoutedEventArgs e)
+    {
+        _activeSection = LibrarySection.Favorites;
+        LibrarySearchBox.Text = string.Empty;
+        Refresh();
+    }
+
+    private void OnNavTrashClick(object sender, RoutedEventArgs e)
+    {
+        _activeSection = LibrarySection.Trash;
+        LibrarySearchBox.Text = string.Empty;
+        Refresh();
+    }
+
+    private void OnEmptyTrashClick(object sender, RoutedEventArgs e)
+    {
+        _store?.EmptyTrash();
+        Refresh();
+    }
+
+    private void OnQuickNoteClick(object sender, RoutedEventArgs e)
+    {
+        if (_store == null) return;
+        var folderId = _activeSection == LibrarySection.Documents ? _currentFolderId : null;
+        var doc = _store.CreateQuickNote(folderId);
+        Refresh();
+        OpenNotebookRequested?.Invoke(doc.Id);
+    }
+
+    private async void OnNewNotebookClick(object sender, RoutedEventArgs e)
+    {
+        if (_store == null || XamlRoot == null) return;
+
+        var titleBox = new TextBox { Header = "Notebook Title", PlaceholderText = "e.g., Linear Algebra", Text = "Untitled Notebook" };
+        var coverCombo = new ComboBox { Header = "Cover Color", HorizontalAlignment = HorizontalAlignment.Stretch };
+        foreach (var (name, _) in CoverSwatches) coverCombo.Items.Add(name);
+        coverCombo.SelectedIndex = 0;
+
+        var templateCombo = new ComboBox
+        {
+            Header = "Paper Template",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            ItemsSource = Enum.GetNames<PaperTemplate>(),
+            SelectedIndex = (int)PaperTemplate.Ruled
+        };
+        var paperColorCombo = new ComboBox
+        {
+            Header = "Paper Color",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            ItemsSource = Enum.GetNames<PaperColor>(),
+            SelectedIndex = (int)PaperColor.White
+        };
+        var pageSizeCombo = new ComboBox
+        {
+            Header = "Page Size",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            ItemsSource = Enum.GetNames<PageSize>(),
+            SelectedIndex = (int)PageSize.A4
+        };
+        var landscapeSwitch = new ToggleSwitch { Header = "Orientation", OnContent = "Landscape", OffContent = "Portrait" };
+        var canvasModeCombo = new ComboBox
+        {
+            Header = "Canvas Mode",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            ItemsSource = new[] { "Fixed Pages", "Infinite Canvas" },
+            SelectedIndex = 0
+        };
+
+        var panel = new StackPanel { Spacing = 10, MinWidth = 340 };
+        panel.Children.Add(titleBox);
+        panel.Children.Add(coverCombo);
+        panel.Children.Add(templateCombo);
+        panel.Children.Add(paperColorCombo);
+        panel.Children.Add(pageSizeCombo);
+        panel.Children.Add(landscapeSwitch);
+        panel.Children.Add(canvasModeCombo);
+
+        var dialog = new ContentDialog
+        {
+            Title = "New Notebook",
+            Content = panel,
+            PrimaryButtonText = "Create",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot
+        };
+
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        {
+            var nb = new NotebookModel
+            {
+                Title = string.IsNullOrWhiteSpace(titleBox.Text) ? "Untitled Notebook" : titleBox.Text.Trim(),
+                FolderId = _activeSection == LibrarySection.Documents ? _currentFolderId : null,
+                CoverColorArgb = CoverSwatches[Math.Clamp(coverCombo.SelectedIndex, 0, CoverSwatches.Length - 1)].Argb,
+                CoverStyle = NotebookCoverStyle.Minimal,
+                PaperTemplate = (PaperTemplate)Math.Max(0, templateCombo.SelectedIndex),
+                PaperColor = (PaperColor)Math.Max(0, paperColorCombo.SelectedIndex),
+                PageSize = (PageSize)Math.Max(0, pageSizeCombo.SelectedIndex),
+                IsLandscape = landscapeSwitch.IsOn,
+                CanvasMode = canvasModeCombo.SelectedIndex == 1 ? CanvasMode.InfiniteCanvas : CanvasMode.FixedPages,
+                ScrollDirection = ScrollDirection.Vertical
+            };
+
+            var doc = _store.CreateNotebook(nb, initialPageCount: 1);
+            Refresh();
+            OpenNotebookRequested?.Invoke(doc.Id);
+        }
+    }
+
+    private async void OnNewFolderClick(object sender, RoutedEventArgs e)
+    {
+        if (_store == null || XamlRoot == null) return;
+        var nameBox = new TextBox { Header = "Folder Name", PlaceholderText = "e.g., Fall Term" };
+        var dialog = new ContentDialog
+        {
+            Title = "New Folder",
+            Content = nameBox,
+            PrimaryButtonText = "Create",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot
+        };
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(nameBox.Text))
+        {
+            _activeSection = LibrarySection.Documents;
+            _store.CreateFolder(nameBox.Text.Trim(), _currentFolderId);
+            Refresh();
+        }
+    }
+
+    private async void OnImportPdfClick(object sender, RoutedEventArgs e)
+    {
+        if (_store == null || _hostWindow == null) return;
+
+        var picker = new FileOpenPicker();
+        picker.FileTypeFilter.Add(".pdf");
+        var hwnd = WindowNative.GetWindowHandle(_hostWindow);
+        InitializeWithWindow.Initialize(picker, hwnd);
+
+        var file = await picker.PickSingleFileAsync();
+        if (file == null) return;
+
+        int pageCount = 1;
+        string? firstPageText = null;
+        try
+        {
+            using var pdf = new PdfService();
+            var info = await pdf.OpenAsync(file.Path);
+            pageCount = Math.Max(1, info.PageCount);
+            if (info.PageCount > 0)
+            {
+                var pt = await pdf.ExtractPageTextAsync(0);
+                firstPageText = pt.Text;
+            }
+        }
+        catch
+        {
+            // Fall back to 1 page if PDF metadata extraction fails
+        }
+
+        var nb = new NotebookModel
+        {
+            Title = Path.GetFileNameWithoutExtension(file.Name),
+            FolderId = _activeSection == LibrarySection.Documents ? _currentFolderId : null,
+            CoverColorArgb = 0xFFDC2626,
+            CoverStyle = NotebookCoverStyle.Academic,
+            PaperTemplate = PaperTemplate.Blank,
+            PaperColor = PaperColor.White,
+            PdfPath = file.Path
+        };
+        var doc = _store.CreateNotebook(nb, initialPageCount: Math.Min(pageCount, 50));
+        if (!string.IsNullOrWhiteSpace(firstPageText))
+        {
+            _store.IndexSearchText(doc.Id, 0, doc.Title, firstPageText);
+        }
+        Refresh();
+        OpenNotebookRequested?.Invoke(doc.Id);
+    }
+
+    private async Task PromptRenameNotebookAsync(NotebookModel nb)
+    {
+        if (_store == null || XamlRoot == null) return;
+        var box = new TextBox { Header = "New Name", Text = nb.Title };
+        var dlg = new ContentDialog
+        {
+            Title = "Rename Notebook",
+            Content = box,
+            PrimaryButtonText = "Save",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot
+        };
+        if (await dlg.ShowAsync() == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(box.Text))
+        {
+            _store.RenameNotebook(nb.Id, box.Text.Trim());
+            Refresh();
+        }
+    }
+
+    private async Task PromptRenameFolderAsync(FolderModel folder)
+    {
+        if (_store == null || XamlRoot == null) return;
+        var box = new TextBox { Header = "New Folder Name", Text = folder.Name };
+        var dlg = new ContentDialog
+        {
+            Title = "Rename Folder",
+            Content = box,
+            PrimaryButtonText = "Save",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot
+        };
+        if (await dlg.ShowAsync() == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(box.Text))
+        {
+            _store.RenameFolder(folder.Id, box.Text.Trim());
+            Refresh();
+        }
+    }
+
+    private static string BuildSafeFtsQuery(string raw)
+    {
+        var tokens = raw.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(t => t.Replace("\"", string.Empty))
+            .Where(t => t.Length > 0)
+            .Select(t => $"\"{t}\"*");
+        return string.Join(" ", tokens);
+    }
+
+    private static Color ArgbToColor(uint argb) => Color.FromArgb(
+        (byte)((argb >> 24) & 0xFF),
+        (byte)((argb >> 16) & 0xFF),
+        (byte)((argb >> 8) & 0xFF),
+        (byte)(argb & 0xFF));
+}

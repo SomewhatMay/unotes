@@ -76,18 +76,23 @@ public sealed class GestureArbiter
 
     public bool IsPenToolEraser { get; set; }
     public bool IsSpaceHeld { get; set; }
+    public bool IsReadOnly { get; set; }
 
     public ArbitratedAction Process(in RawInputSample s)
     {
         long nowMs = Environment.TickCount64;
 
-        // Wheel zoom / vertical scroll
+        // Wheel zoom / vertical & horizontal scroll
         if (s.Action == PointerAction.WheelChanged)
         {
             if (s.IsCtrlPressed)
             {
                 float factor = s.WheelDelta > 0 ? 1.12f : 1.0f / 1.12f;
                 return new ArbitratedAction(ArbiterActionKind.ZoomAt, s.ScreenX, s.ScreenY, zoomFactor: factor, timestampUs: s.TimestampUs);
+            }
+            if (s.IsHorizontalWheel || s.IsShiftPressed)
+            {
+                return new ArbitratedAction(ArbiterActionKind.PanDelta, deltaX: -s.WheelDelta * 0.45f, deltaY: 0, timestampUs: s.TimestampUs);
             }
             return new ArbitratedAction(ArbiterActionKind.PanDelta, deltaX: 0, deltaY: s.WheelDelta * 0.45f, timestampUs: s.TimestampUs);
         }
@@ -106,6 +111,10 @@ public sealed class GestureArbiter
         if (s.DeviceKind == InputDeviceKind.Pen)
         {
             _lastPenActivityMs = nowMs;
+            if (IsReadOnly)
+            {
+                return ProcessReadOnlyDrag(in s);
+            }
             bool erase = IsPenToolEraser || s.IsEraserTail || s.IsBarrelButtonPressed;
             return ProcessInkOrErasePointer(in s, erase);
         }
@@ -113,7 +122,7 @@ public sealed class GestureArbiter
         // Mouse
         if (s.DeviceKind == InputDeviceKind.Mouse)
         {
-            bool wantsPan = s.IsMiddleButtonPressed || s.IsSpacePressed || IsSpaceHeld;
+            bool wantsPan = IsReadOnly || s.IsMiddleButtonPressed || s.IsSpacePressed || IsSpaceHeld;
             if (s.Action == PointerAction.Pressed && wantsPan)
             {
                 _activeMousePanPointerId = s.PointerId;
@@ -138,9 +147,38 @@ public sealed class GestureArbiter
                 }
             }
 
+            if (IsReadOnly) return default;
             return ProcessInkOrErasePointer(in s, IsPenToolEraser);
         }
 
+        return default;
+    }
+
+    private ArbitratedAction ProcessReadOnlyDrag(in RawInputSample s)
+    {
+        if (s.Action == PointerAction.Pressed)
+        {
+            _activeMousePanPointerId = s.PointerId;
+            _lastPanX = s.ScreenX;
+            _lastPanY = s.ScreenY;
+            return default;
+        }
+        if (_activeMousePanPointerId == s.PointerId)
+        {
+            if (s.Action == PointerAction.Moved)
+            {
+                float dx = s.ScreenX - _lastPanX;
+                float dy = s.ScreenY - _lastPanY;
+                _lastPanX = s.ScreenX;
+                _lastPanY = s.ScreenY;
+                return new ArbitratedAction(ArbiterActionKind.PanDelta, deltaX: dx, deltaY: dy, timestampUs: s.TimestampUs);
+            }
+            if (s.Action == PointerAction.Released)
+            {
+                _activeMousePanPointerId = null;
+                return default;
+            }
+        }
         return default;
     }
 
@@ -240,6 +278,7 @@ public sealed class GestureArbiter
 
         if (s.Action == PointerAction.Moved && _activeTouches.ContainsKey(s.PointerId))
         {
+            var prev = _activeTouches[s.PointerId];
             _activeTouches[s.PointerId] = (s.ScreenX, s.ScreenY);
             if (_inTwoFingerGesture && _activeTouches.Count == 2)
             {
@@ -257,6 +296,12 @@ public sealed class GestureArbiter
                     return new ArbitratedAction(ArbiterActionKind.ZoomAt, midX, midY, dx, dy, zoomFactor: zoomFactor, timestampUs: s.TimestampUs);
                 }
                 return new ArbitratedAction(ArbiterActionKind.PanDelta, midX, midY, dx, dy, timestampUs: s.TimestampUs);
+            }
+            if (IsReadOnly && _activeTouches.Count == 1)
+            {
+                float dx = s.ScreenX - prev.X;
+                float dy = s.ScreenY - prev.Y;
+                return new ArbitratedAction(ArbiterActionKind.PanDelta, s.ScreenX, s.ScreenY, dx, dy, timestampUs: s.TimestampUs);
             }
         }
 

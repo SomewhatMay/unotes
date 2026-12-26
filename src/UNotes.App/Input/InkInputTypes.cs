@@ -34,6 +34,8 @@ public readonly struct RawInputSample
     public readonly bool IsSpacePressed;
     public readonly int WheelDelta;
     public readonly long TimestampUs;
+    public readonly bool IsHorizontalWheel;
+    public readonly bool IsShiftPressed;
 
     public RawInputSample(
         uint pointerId,
@@ -50,7 +52,9 @@ public readonly struct RawInputSample
         bool isCtrlPressed,
         bool isSpacePressed,
         int wheelDelta,
-        long timestampUs)
+        long timestampUs,
+        bool isHorizontalWheel = false,
+        bool isShiftPressed = false)
     {
         PointerId = pointerId;
         DeviceKind = deviceKind;
@@ -67,6 +71,8 @@ public readonly struct RawInputSample
         IsSpacePressed = isSpacePressed;
         WheelDelta = wheelDelta;
         TimestampUs = timestampUs;
+        IsHorizontalWheel = isHorizontalWheel;
+        IsShiftPressed = isShiftPressed;
     }
 }
 
