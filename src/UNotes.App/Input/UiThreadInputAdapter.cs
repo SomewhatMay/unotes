@@ -105,6 +105,7 @@ public sealed class UiThreadInputAdapter : IInkInputAdapter
 
     private void OnPointerWheelChanged(object sender, PointerRoutedEventArgs e)
     {
+        e.Handled = true;
         EmitPoint(e.GetCurrentPoint(_panel), PointerAction.WheelChanged, e.KeyModifiers);
     }
 
@@ -136,7 +137,9 @@ public sealed class UiThreadInputAdapter : IInkInputAdapter
             modifiers.HasFlag(VirtualKeyModifiers.Control),
             _isSpaceHeld(),
             props.MouseWheelDelta,
-            tsUs));
+            tsUs,
+            props.IsHorizontalMouseWheel,
+            modifiers.HasFlag(VirtualKeyModifiers.Shift)));
     }
 
     public void Dispose()

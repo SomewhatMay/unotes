@@ -3,99 +3,32 @@
     x:Class="UNotes.App.MainWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:canvas="using:Microsoft.Graphics.Canvas.UI.Xaml"
-    Title="uNotes — Phase 1 Hardware Ink Engine Spike">
+    xmlns:views="using:UNotes.App.Views"
+    Title="uNotes">
 
-    <Grid Background="#F0F2F6">
-        <!-- Full-bleed hardware-accelerated tiled ink canvas -->
-        <canvas:CanvasSwapChainPanel
-            x:Name="MainCanvasPanel"
-            AutomationProperties.AutomationId="MainCanvasPanel"
+    <Grid Background="#F4F6FA" RequestedTheme="Light">
+        <TabView
+            x:Name="MainTabView"
+            AutomationProperties.AutomationId="MainTabView"
             HorizontalAlignment="Stretch"
-            VerticalAlignment="Stretch" />
-
-        <!-- Floating Acrylic GoodNotes-style Toolbar (top center) -->
-        <Border
-            x:Name="FloatingToolbar"
-            AutomationProperties.AutomationId="FloatingToolbar"
-            HorizontalAlignment="Center"
-            VerticalAlignment="Top"
-            Margin="0,12,0,0"
-            Padding="10,6"
-            CornerRadius="12"
-            Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}"
-            BorderBrush="#33000000"
-            BorderThickness="1">
-            <StackPanel Orientation="Horizontal" Spacing="6">
-                <Button x:Name="BtnPen" AutomationProperties.AutomationId="ToolPen" Content="Pen" Click="OnToolPenClick" />
-                <Button x:Name="BtnHighlighter" AutomationProperties.AutomationId="ToolHighlighter" Content="Highlighter" Click="OnToolHighlighterClick" />
-                <Button x:Name="BtnStrokeEraser" AutomationProperties.AutomationId="ToolStrokeEraser" Content="Stroke Erase" Click="OnToolStrokeEraserClick" />
-                <Button x:Name="BtnPrecisionEraser" AutomationProperties.AutomationId="ToolPrecisionEraser" Content="Precision Erase" Click="OnToolPrecisionEraserClick" />
-                <ToggleButton x:Name="TglHighlighterOnly" AutomationProperties.AutomationId="ToggleHighlighterOnly" Content="HL Only" Click="OnToggleHighlighterOnlyClick" />
-                <AppBarSeparator />
-                <ToggleButton x:Name="TglCanvasMode" AutomationProperties.AutomationId="ToggleCanvasMode" Content="Infinite" Click="OnToggleCanvasModeClick" />
-                <Button x:Name="BtnOpenPdf" AutomationProperties.AutomationId="BtnOpenPdf" Content="Open PDF" Click="OnOpenPdfClick" />
-                <Button x:Name="BtnLoad10k" AutomationProperties.AutomationId="BtnLoad10k" Content="10k Stress" Click="OnLoad10kClick" />
-                <Button x:Name="BtnClearPage" AutomationProperties.AutomationId="BtnClearPage" Content="Clear" Click="OnClearPageClick" />
-                <Button x:Name="BtnExportPdf" AutomationProperties.AutomationId="BtnExportPdf" Content="Export PDF" Click="OnExportPdfClick" />
-                <AppBarSeparator />
-                <ToggleButton x:Name="TglIndependentInput" AutomationProperties.AutomationId="ToggleIndependentInput" Content="Indep. Input" IsChecked="True" Click="OnToggleIndependentInputClick" />
-                <ToggleButton x:Name="TglZoomWindow" AutomationProperties.AutomationId="ToggleZoomWindow" Content="Zoom Win" Click="OnToggleZoomWindowClick" />
-            </StackPanel>
-        </Border>
-
-        <!-- Zoom Window (second camera into the same tiled renderer, XAML chrome for controls only) -->
-        <Border
-            x:Name="ZoomWindowHost"
-            AutomationProperties.AutomationId="ZoomWindowHost"
-            Visibility="Collapsed"
-            HorizontalAlignment="Right"
-            VerticalAlignment="Bottom"
-            Margin="0,0,16,16"
-            Width="436"
-            Height="246"
-            CornerRadius="12"
-            Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}"
-            BorderBrush="#552563EB"
-            BorderThickness="2">
-            <Grid>
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="36" />
-                    <RowDefinition Height="*" />
-                </Grid.RowDefinitions>
-                <Grid Grid.Row="0" Padding="10,4">
-                    <TextBlock Text="Zoom Window (2.5x)" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="12" />
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="4">
-                        <Button AutomationProperties.AutomationId="BtnZoomAdvance" Content="Next →" Padding="8,2" FontSize="11" Click="OnZoomAdvanceClick" />
-                        <Button AutomationProperties.AutomationId="BtnZoomClose" Content="✕" Padding="8,2" FontSize="11" Click="OnZoomCloseClick" />
-                    </StackPanel>
-                </Grid>
-                <canvas:CanvasSwapChainPanel
-                    x:Name="ZoomCanvasPanel"
-                    AutomationProperties.AutomationId="ZoomCanvasPanel"
-                    Grid.Row="1"
-                    Margin="6,0,6,6" />
-            </Grid>
-        </Border>
-
-        <!-- Live Telemetry HUD (bottom left) -->
-        <Border
-            x:Name="TelemetryHud"
-            AutomationProperties.AutomationId="TelemetryHud"
-            HorizontalAlignment="Left"
-            VerticalAlignment="Bottom"
-            Margin="16,0,0,16"
-            Padding="12,8"
-            CornerRadius="10"
-            Background="#D9111827"
-            IsHitTestVisible="False">
-            <TextBlock
-                x:Name="TelemetryText"
-                AutomationProperties.AutomationId="TelemetryText"
-                Foreground="#F9FAFB"
-                FontFamily="Cascadia Mono, Consolas"
-                FontSize="11.5"
-                Text="Initializing hardware ink engine..." />
-        </Border>
+            VerticalAlignment="Stretch"
+            VerticalContentAlignment="Stretch"
+            IsAddTabButtonVisible="True"
+            AddTabButtonClick="OnAddTabButtonClick"
+            TabCloseRequested="OnTabCloseRequested"
+            SelectionChanged="OnTabSelectionChanged">
+            <TabView.TabItems>
+                <TabViewItem
+                    x:Name="LibraryTabItem"
+                    AutomationProperties.AutomationId="LibraryTab"
+                    Header="Library"
+                    IsClosable="False">
+                    <TabViewItem.IconSource>
+                        <SymbolIconSource Symbol="Library" />
+                    </TabViewItem.IconSource>
+                    <views:LibraryView x:Name="LibraryViewControl" />
+                </TabViewItem>
+            </TabView.TabItems>
+        </TabView>
     </Grid>
 </Window>

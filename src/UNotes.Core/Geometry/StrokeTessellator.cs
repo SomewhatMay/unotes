@@ -5,21 +5,52 @@ using UNotes.Core.Model;
 namespace UNotes.Core.Geometry;
 
 /// <summary>
-/// Zero-allocation-friendly variable-width ribbon tessellator for Fountain Pen, Ball Pen, and Highlighter.
+/// Zero-allocation-friendly variable-width ribbon tessellator for Fountain Pen, Ball Pen,
+/// Brush Pen, Pencil, and Highlighter.
 /// Produces closed polygon outline vertices in camera-relative float32 coordinates.
 /// </summary>
 public static class StrokeTessellator
 {
     public static float ComputeHalfWidth(StrokeTool tool, float baseWidth, float tipSharpness, float pressure)
+        => ComputeHalfWidth(tool, baseWidth, tipSharpness, pressure, 0f, 0f);
+
+    public static float ComputeHalfWidth(
+        StrokeTool tool,
+        float baseWidth,
+        float tipSharpness,
+        float pressure,
+        float tiltX,
+        float tiltY)
     {
         float p = Math.Clamp(pressure, 0.05f, 1.0f);
+        float tiltMag = Math.Clamp(MathF.Sqrt(tiltX * tiltX + tiltY * tiltY), 0f, 1f);
+
         return tool switch
         {
             StrokeTool.FountainPen => baseWidth * 0.5f * (0.25f + 0.95f * MathF.Pow(p, 1.0f + tipSharpness * 0.6f)),
             StrokeTool.BallPen => baseWidth * 0.5f * (0.65f + 0.45f * p),
+            StrokeTool.BrushPen => baseWidth * 0.5f * (0.14f + 1.48f * MathF.Pow(p, 0.85f) + 0.55f * tiltMag),
+            StrokeTool.Pencil => baseWidth * 0.5f * (0.45f + 0.68f * p + 0.42f * tiltMag),
             StrokeTool.Highlighter => baseWidth * 0.5f,
             _ => baseWidth * 0.5f
         };
+    }
+
+    /// <summary>
+    /// Computes an alpha multiplier for tools with pressure-dependent opacity (e.g., Pencil graphite shading).
+    /// </summary>
+    public static float ComputeAlphaMultiplier(Stroke stroke)
+    {
+        if (stroke.Tool != StrokeTool.Pencil || stroke.Points.Length == 0)
+            return 1.0f;
+
+        float sum = 0f;
+        for (int i = 0; i < stroke.Points.Length; i++)
+        {
+            sum += Math.Clamp(stroke.Points[i].Pressure, 0.05f, 1.0f);
+        }
+        float avgP = sum / stroke.Points.Length;
+        return Math.Clamp(0.28f + 0.68f * avgP, 0.25f, 0.96f);
     }
 
     /// <summary>
@@ -43,12 +74,11 @@ public static class StrokeTessellator
 
         if (n == 1)
         {
-            // Single dot: emit octagon
             const int segs = 8;
             if (destination.Length < segs) return 0;
             float cx = (float)((relOriginX + pts[0].X) * scale);
             float cy = (float)((relOriginY + pts[0].Y) * scale);
-            float r = Math.Max(0.5f, ComputeHalfWidth(stroke.Tool, stroke.BaseWidth, stroke.TipSharpness, pts[0].Pressure) * scale);
+            float r = Math.Max(0.5f, ComputeHalfWidth(stroke.Tool, stroke.BaseWidth, stroke.TipSharpness, pts[0].Pressure, pts[0].TiltX, pts[0].TiltY) * scale);
             for (int i = 0; i < segs; i++)
             {
                 float a = (MathF.Tau * i) / segs;
@@ -102,7 +132,7 @@ public static class StrokeTessellator
                     normal = lastNormal;
                 }
 
-                float hw = Math.Max(0.35f, ComputeHalfWidth(stroke.Tool, stroke.BaseWidth, stroke.TipSharpness, pts[i].Pressure) * scale);
+                float hw = Math.Max(0.35f, ComputeHalfWidth(stroke.Tool, stroke.BaseWidth, stroke.TipSharpness, pts[i].Pressure, pts[i].TiltX, pts[i].TiltY) * scale);
                 destination[i] = centers[i] + normal * hw;
                 destination[required - 1 - i] = centers[i] - normal * hw;
             }

@@ -29,6 +29,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .agents/skills/verify-unotes
 Feature verification guides live in `features/`:
 - [Ink, Erase & Infinite Canvas](features/ink-and-erase.md) — 10k-stroke Stroke/Precision/Highlighter-Only erase benchmarks, dirty tile localization, infinite canvas ±50k precision, bounded LRU VRAM cache.
 - [PDF & SQLite Storage](features/pdf-and-storage.md) — 300-page PDF lazy load, on-demand BGRA rasterization, `FPDFText` extraction, vector PDF export, SQLite WAL incremental persistence, undo/redo, crash recovery, FTS5 search.
+- [Library, Tabs & Workspace Toolbar](features/library-and-workspace.md) — Nested folders, notebooks, QuickNote, Favorites, Trash, multi-doc `TabView`, multi-page sidebar, Brush/Pencil/Straight-Line Highlighter, Read-Only mode, Zoom Window Auto-Advance.
 - [App Smoke, Overlay & Device-Lost](features/app-smoke.md) — Unpackaged `UNotes.App.exe` launch, `CanvasSwapChainPanel`, independent input, floating Acrylic toolbar `AutomationId`s, Zoom Window, `--simulate-device-lost` recovery, diagnostics JSON.
 
 ## Cleanup
