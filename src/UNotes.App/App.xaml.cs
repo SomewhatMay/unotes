@@ -1,0 +1,56 @@
+using Microsoft.UI.Xaml;
+
+namespace UNotes.App;
+
+public sealed record AppLaunchOptions(
+    bool Stress10k,
+    string? OpenPdfPath,
+    bool Benchmark,
+    bool SimulateDeviceLost,
+    string? DiagnosticsOutPath,
+    bool ExitAfterDiagnostics)
+{
+    public static AppLaunchOptions Parse(string[] args)
+    {
+        bool stress10k = false;
+        string? openPdf = null;
+        bool benchmark = false;
+        bool simDeviceLost = false;
+        string? diagOut = null;
+        bool exitAfter = false;
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            string a = args[i];
+            if (a.Equals("--stress-10k", StringComparison.OrdinalIgnoreCase)) stress10k = true;
+            else if (a.Equals("--benchmark", StringComparison.OrdinalIgnoreCase)) benchmark = true;
+            else if (a.Equals("--simulate-device-lost", StringComparison.OrdinalIgnoreCase)) simDeviceLost = true;
+            else if (a.Equals("--exit-after-diagnostics", StringComparison.OrdinalIgnoreCase)) exitAfter = true;
+            else if (a.Equals("--open-pdf", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) openPdf = args[++i];
+            else if ((a.Equals("--diagnostics-out", StringComparison.OrdinalIgnoreCase) ||
+                      a.Equals("--headless-report", StringComparison.OrdinalIgnoreCase)) && i + 1 < args.Length)
+            {
+                diagOut = args[++i];
+            }
+        }
+
+        return new AppLaunchOptions(stress10k, openPdf, benchmark, simDeviceLost, diagOut, exitAfter);
+    }
+}
+
+public partial class App : Application
+{
+    private MainWindow? _window;
+
+    public App()
+    {
+        InitializeComponent();
+    }
+
+    protected override void OnLaunched(LaunchActivatedEventArgs args)
+    {
+        var options = AppLaunchOptions.Parse(Environment.GetCommandLineArgs());
+        _window = new MainWindow(options);
+        _window.Activate();
+    }
+}
