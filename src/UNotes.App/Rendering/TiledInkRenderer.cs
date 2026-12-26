@@ -534,7 +534,8 @@ public sealed class TiledInkRenderer : IDisposable
             var visibleWorld = camera.GetVisibleWorldRect();
             double dpiScale = swapChain.Dpi / 96.0;
             bool isOneToOne = Math.Abs(camera.Zoom / lod - 1.0) < 1e-4;
-            var tileSrcRect = new Rect(0, 0, TileSize, TileSize);
+            double halfPxDip = 0.5 / Math.Max(0.5, dpiScale);
+            var safeTileSrcRect = new Rect(halfPxDip, halfPxDip, TileSize - 2.0 * halfPxDip, TileSize - 2.0 * halfPxDip);
 
             foreach (var tileKey in TileKey.EnumerateIntersectingTiles(0, visibleWorld, lod))
             {
@@ -545,27 +546,19 @@ public sealed class TiledInkRenderer : IDisposable
                 }
 
                 var tileWorld = tileKey.GetWorldRect();
-                double leftDip = (tileWorld.MinX - camera.WorldX) * camera.Zoom;
-                double topDip = (tileWorld.MinY - camera.WorldY) * camera.Zoom;
+                var dest = TileLayoutMath.ComputeContiguousTileDestRect(
+                    tileWorld, camera.WorldX, camera.WorldY, camera.Zoom, dpiScale);
 
                 if (isOneToOne)
                 {
-                    float snappedX = (float)(Math.Round(leftDip * dpiScale) / dpiScale);
-                    float snappedY = (float)(Math.Round(topDip * dpiScale) / dpiScale);
-                    ds.DrawImage(layers.CompositeLayer, new Vector2(snappedX, snappedY));
+                    ds.DrawImage(layers.CompositeLayer, new Vector2((float)dest.X, (float)dest.Y));
                 }
                 else
                 {
-                    double rightDip = (tileWorld.MaxX - camera.WorldX) * camera.Zoom;
-                    double bottomDip = (tileWorld.MaxY - camera.WorldY) * camera.Zoom;
-
-                    double x0 = Math.Floor(leftDip * dpiScale) / dpiScale;
-                    double y0 = Math.Floor(topDip * dpiScale) / dpiScale;
-                    double x1 = Math.Ceiling(rightDip * dpiScale) / dpiScale;
-                    double y1 = Math.Ceiling(bottomDip * dpiScale) / dpiScale;
-
-                    var destRect = new Rect(x0, y0, Math.Max(1.0 / dpiScale, x1 - x0), Math.Max(1.0 / dpiScale, y1 - y0));
-                    ds.DrawImage(layers.CompositeLayer, destRect, tileSrcRect, 1.0f, CanvasImageInterpolation.HighQualityCubic);
+                    // Contiguous Math.Round physical-pixel edges + Linear interpolation with 0.5px inset
+                    // eliminates 1px vertical/horizontal tile seams at 512-DIP boundaries across all DPIs/zooms.
+                    var destRect = new Rect(dest.X, dest.Y, dest.Width, dest.Height);
+                    ds.DrawImage(layers.CompositeLayer, destRect, safeTileSrcRect, 1.0f, CanvasImageInterpolation.Linear);
                 }
             }
 
@@ -998,6 +991,218 @@ public sealed class TiledInkRenderer : IDisposable
                 {
                     ds.DrawLine(cSx, topY, cSx, botY, marginColor, 1.5f);
                 }
+            }
+        }
+        else if (template is PaperTemplate.NarrowRuled or PaperTemplate.WideRuled)
+        {
+            double spacing = template == PaperTemplate.NarrowRuled ? 22.0 : 42.0;
+            double originY = mode == CanvasMode.FixedPages ? pageWorldRect.MinY : 0.0;
+            double firstY = originY + Math.Floor((tileWorldRect.MinY - originY) / spacing) * spacing;
+            for (double y = firstY; y <= tileWorldRect.MaxY; y += spacing)
+            {
+                if (mode == CanvasMode.FixedPages && y < pageWorldRect.MinY + 48.0) continue;
+                float sy = (float)((y - tileWorldRect.MinY) * scale);
+                ds.DrawLine(0, sy, TileSize, sy, lineColor, 1.0f);
+            }
+            if (mode == CanvasMode.FixedPages)
+            {
+                float marginX = (float)((pageWorldRect.MinX + 64.0 - tileWorldRect.MinX) * scale);
+                if (marginX >= 0 && marginX <= TileSize)
+                {
+                    ds.DrawLine(marginX, 0, marginX, TileSize, marginColor, 1.0f);
+                }
+            }
+        }
+        else if (template == PaperTemplate.IsometricGrid)
+        {
+            const double step = 32.0;
+            double dx = step * Math.Cos(Math.PI / 6.0); // sqrt(3)/2 * step
+            double tan30 = Math.Tan(Math.PI / 6.0);     // 1 / sqrt(3)
+            double ox = mode == CanvasMode.FixedPages ? pageWorldRect.MinX : 0.0;
+            double oy = mode == CanvasMode.FixedPages ? pageWorldRect.MinY : 0.0;
+
+            // Vertical lines
+            double firstX = ox + Math.Floor((tileWorldRect.MinX - ox) / dx) * dx;
+            for (double x = firstX; x <= tileWorldRect.MaxX; x += dx)
+            {
+                float sx = (float)((x - tileWorldRect.MinX) * scale);
+                ds.DrawLine(sx, 0, sx, TileSize, lineColor, 0.9f);
+            }
+
+            // +30 deg and -30 deg diagonals
+            double spanX = tileWorldRect.Width;
+            double extraY = spanX * tan30 + step * 2.0;
+            double firstY = oy + Math.Floor((tileWorldRect.MinY - extraY - oy) / step) * step;
+            double maxY = tileWorldRect.MaxY + extraY;
+
+            for (double y = firstY; y <= maxY; y += step)
+            {
+                // Rising right (+30 deg)
+                double yAtLeft = y + (tileWorldRect.MinX - ox) * tan30;
+                double yAtRight = yAtLeft + spanX * tan30;
+                ds.DrawLine(
+                    0, (float)((yAtLeft - tileWorldRect.MinY) * scale),
+                    TileSize, (float)((yAtRight - tileWorldRect.MinY) * scale),
+                    lineColor, 0.9f);
+
+                // Falling right (-30 deg)
+                double yAtLeftNeg = y - (tileWorldRect.MinX - ox) * tan30;
+                double yAtRightNeg = yAtLeftNeg - spanX * tan30;
+                ds.DrawLine(
+                    0, (float)((yAtLeftNeg - tileWorldRect.MinY) * scale),
+                    TileSize, (float)((yAtRightNeg - tileWorldRect.MinY) * scale),
+                    lineColor, 0.9f);
+            }
+        }
+        else if (template == PaperTemplate.MusicStaff)
+        {
+            const double staffLineGap = 8.0;
+            const double staffPitch = 88.0; // 4*8 = 32px staff height + 56px gap
+            double startY = (mode == CanvasMode.FixedPages ? pageWorldRect.MinY : 0.0) + 64.0;
+            double leftX = mode == CanvasMode.FixedPages ? pageWorldRect.MinX + 44.0 : tileWorldRect.MinX;
+            double rightX = mode == CanvasMode.FixedPages ? pageWorldRect.MaxX - 44.0 : tileWorldRect.MaxX;
+            float sx0 = Math.Clamp((float)((leftX - tileWorldRect.MinX) * scale), 0, TileSize);
+            float sx1 = Math.Clamp((float)((rightX - tileWorldRect.MinX) * scale), 0, TileSize);
+            if (sx1 <= sx0) return;
+
+            var staffColor = paperColor == PaperColor.Dark
+                ? Color.FromArgb(255, 100, 116, 139)
+                : Color.FromArgb(255, 148, 163, 184);
+
+            int firstStaff = (int)Math.Floor((tileWorldRect.MinY - startY - 40.0) / staffPitch);
+            if (mode == CanvasMode.FixedPages && firstStaff < 0) firstStaff = 0;
+
+            for (int st = firstStaff; ; st++)
+            {
+                double baseY = startY + st * staffPitch;
+                if (baseY > tileWorldRect.MaxY) break;
+                if (mode == CanvasMode.FixedPages && baseY + 32.0 > pageWorldRect.MaxY - 40.0) break;
+
+                for (int l = 0; l < 5; l++)
+                {
+                    double ly = baseY + l * staffLineGap;
+                    if (ly < tileWorldRect.MinY || ly > tileWorldRect.MaxY) continue;
+                    float sy = (float)((ly - tileWorldRect.MinY) * scale);
+                    ds.DrawLine(sx0, sy, sx1, sy, staffColor, 1.0f);
+                }
+            }
+        }
+        else if (template == PaperTemplate.Checklist)
+        {
+            const double spacing = 36.0;
+            double originY = mode == CanvasMode.FixedPages ? pageWorldRect.MinY : 0.0;
+            double firstY = originY + Math.Floor((tileWorldRect.MinY - originY) / spacing) * spacing;
+            double boxX = (mode == CanvasMode.FixedPages ? pageWorldRect.MinX : 0.0) + 46.0;
+            var boxStroke = paperColor == PaperColor.Dark
+                ? Color.FromArgb(255, 100, 116, 139)
+                : Color.FromArgb(255, 148, 163, 184);
+
+            for (double y = firstY; y <= tileWorldRect.MaxY; y += spacing)
+            {
+                if (mode == CanvasMode.FixedPages && y < pageWorldRect.MinY + 56.0) continue;
+                float sy = (float)((y - tileWorldRect.MinY) * scale);
+                ds.DrawLine(0, sy, TileSize, sy, lineColor, 1.0f);
+
+                float bx = (float)((boxX - tileWorldRect.MinX) * scale);
+                float bs = 14.0f * scale;
+                float by = sy - bs - 5.0f * scale;
+                if (bx + bs >= 0 && bx <= TileSize)
+                {
+                    ds.DrawRoundedRectangle(new Rect(bx, by, bs, bs), 3.0f * scale, 3.0f * scale, boxStroke, 1.2f);
+                }
+            }
+        }
+        else if (template == PaperTemplate.DailyPlanner)
+        {
+            double headerY = pageWorldRect.MinY + 76.0;
+            double splitX = pageWorldRect.MinX + pageWorldRect.Width * 0.56;
+            double midRightY = headerY + (pageWorldRect.MaxY - headerY) * 0.45;
+            var accentColor = paperColor == PaperColor.Dark
+                ? Color.FromArgb(180, 96, 165, 250)
+                : Color.FromArgb(180, 37, 99, 235);
+
+            // Header divider
+            float hSy = (float)((headerY - tileWorldRect.MinY) * scale);
+            if (hSy >= 0 && hSy <= TileSize)
+            {
+                ds.DrawLine(0, hSy, TileSize, hSy, accentColor, 1.5f);
+            }
+
+            // Center vertical divider
+            float splitSx = (float)((splitX - tileWorldRect.MinX) * scale);
+            if (splitSx >= 0 && splitSx <= TileSize)
+            {
+                float topY = Math.Clamp(hSy, 0, TileSize);
+                ds.DrawLine(splitSx, topY, splitSx, TileSize, accentColor, 1.2f);
+            }
+
+            // Left column: hourly schedule lines (44 DIP spacing)
+            float leftEnd = Math.Clamp(splitSx, 0, TileSize);
+            if (leftEnd > 0)
+            {
+                const double hourStep = 44.0;
+                double firstY = headerY + Math.Max(1, Math.Floor((tileWorldRect.MinY - headerY) / hourStep)) * hourStep;
+                for (double y = firstY; y <= tileWorldRect.MaxY; y += hourStep)
+                {
+                    float sy = (float)((y - tileWorldRect.MinY) * scale);
+                    ds.DrawLine(0, sy, leftEnd, sy, lineColor, 1.0f);
+                }
+            }
+
+            // Right column: priorities checklist (top) + notes (bottom)
+            float rightStart = Math.Clamp(splitSx, 0, TileSize);
+            if (rightStart < TileSize)
+            {
+                float midSy = (float)((midRightY - tileWorldRect.MinY) * scale);
+                if (midSy >= 0 && midSy <= TileSize)
+                {
+                    ds.DrawLine(rightStart, midSy, TileSize, midSy, accentColor, 1.2f);
+                }
+
+                const double rightStep = 32.0;
+                double firstY = headerY + Math.Max(1, Math.Floor((tileWorldRect.MinY - headerY) / rightStep)) * rightStep;
+                double boxX = splitX + 18.0;
+                for (double y = firstY; y <= tileWorldRect.MaxY; y += rightStep)
+                {
+                    float sy = (float)((y - tileWorldRect.MinY) * scale);
+                    ds.DrawLine(rightStart, sy, TileSize, sy, lineColor, 1.0f);
+                    if (y < midRightY - 4.0)
+                    {
+                        float bx = (float)((boxX - tileWorldRect.MinX) * scale);
+                        float bs = 12.0f * scale;
+                        if (bx + bs >= 0 && bx <= TileSize)
+                        {
+                            ds.DrawRoundedRectangle(new Rect(bx, sy - bs - 4f * scale, bs, bs), 2.5f * scale, 2.5f * scale, accentColor, 1.1f);
+                        }
+                    }
+                }
+            }
+        }
+        else if (template == PaperTemplate.TwoColumn)
+        {
+            double headerY = pageWorldRect.MinY + 64.0;
+            double midX = pageWorldRect.MinX + pageWorldRect.Width * 0.5;
+            const double spacing = 30.0;
+
+            double firstY = headerY + Math.Max(0, Math.Floor((tileWorldRect.MinY - headerY) / spacing)) * spacing;
+            for (double y = firstY; y <= tileWorldRect.MaxY; y += spacing)
+            {
+                if (y <= headerY + 1.0) continue;
+                float sy = (float)((y - tileWorldRect.MinY) * scale);
+                ds.DrawLine(0, sy, TileSize, sy, lineColor, 1.0f);
+            }
+
+            float hSy = (float)((headerY - tileWorldRect.MinY) * scale);
+            if (hSy >= 0 && hSy <= TileSize)
+            {
+                ds.DrawLine(0, hSy, TileSize, hSy, marginColor, 1.5f);
+            }
+
+            float mSx = (float)((midX - tileWorldRect.MinX) * scale);
+            if (mSx >= 0 && mSx <= TileSize)
+            {
+                float topY = Math.Clamp(hSy, 0, TileSize);
+                ds.DrawLine(mSx, topY, mSx, TileSize, marginColor, 1.5f);
             }
         }
     }

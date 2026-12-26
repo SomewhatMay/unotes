@@ -8,6 +8,7 @@ using UNotes.Core.Benchmarks;
 using UNotes.Core.Camera;
 using UNotes.Core.Geometry;
 using UNotes.Core.Model;
+using UNotes.Core.Settings;
 
 namespace UNotes.App.Rendering;
 
@@ -100,6 +101,7 @@ public sealed class RenderThread : IDisposable
     private double _lassoPivotY;
     private double _lassoStartAngleRad;
     private double _lassoStartDist;
+    private bool _lassoTransformMoved;
 
     // Tape drawing state
     private bool _isDrawingTape;
@@ -109,10 +111,16 @@ public sealed class RenderThread : IDisposable
     private float _tapeStartScreenY;
     private CanvasObject? _tapePreview;
 
-    // Laser pointer state
+    // Laser pointer state (GoodNotes-style: 100% solid while pressed, 900ms fade only after release)
     private bool _laserDotActive;
     private (double X, double Y) _laserDotWorld;
-    private readonly List<(double X, double Y, long Ticks)> _laserTrail = new(128);
+    private readonly LaserTrailState _laserTrailState = new(fadeDurationMs: 900.0);
+
+    // Select/Move empty-canvas pan state
+    private bool _isSelectMovePanning;
+    private float _selectMoveLastScreenX;
+    private float _selectMoveLastScreenY;
+    private bool _activePenOverrideHighlighter;
 
     // Multi-page PDF streaming & Read-Only PDF text selection/links
     private bool _hasPdfDocument;
@@ -251,19 +259,11 @@ public sealed class RenderThread : IDisposable
                     }
                 }
 
-                // Laser trail decay tick (stops ticking automatically once faded -> zero idle burn)
-                if (_laserTrail.Count > 0)
+                // Laser trail decay tick (100% solid while held; fades 900ms after release, zero idle burn)
+                long nowMs = Environment.TickCount64;
+                if (_laserTrailState.IsActive)
                 {
-                    long cutoff = nowTicks - Stopwatch.Frequency; // 1.0 second
-                    int removeCount = 0;
-                    while (removeCount < _laserTrail.Count && _laserTrail[removeCount].Ticks < cutoff)
-                    {
-                        removeCount++;
-                    }
-                    if (removeCount > 0)
-                    {
-                        _laserTrail.RemoveRange(0, removeCount);
-                    }
+                    _laserTrailState.Tick(nowMs);
                     dirty = true;
                 }
 
@@ -281,7 +281,7 @@ public sealed class RenderThread : IDisposable
                     RectD? zoomBox = _zoomWindowEnabled ? _zoomCamera.GetVisibleWorldRect() : null;
 
                     var lassoOverlay = BuildLassoOverlayState();
-                    var laserOverlay = BuildLaserOverlayState(nowTicks, ticksToMs);
+                    var laserOverlay = BuildLaserOverlayState(nowMs);
                     var renderObjects = _tapePreview != null
                         ? _canvasObjects.Append(_tapePreview).ToList()
                         : _canvasObjects;
@@ -304,7 +304,7 @@ public sealed class RenderThread : IDisposable
                     _frameTimeIdx = (_frameTimeIdx + 1) % _frameTimesMs.Length;
                     if (_frameTimeCount < _frameTimesMs.Length) _frameTimeCount++;
                     _framesRendered++;
-                    dirty = _laserTrail.Count > 0;
+                    dirty = _laserTrailState.IsActive && !_laserTrailState.IsPointerDown;
 
                     RequestMissingVisiblePdfPages();
                     UpdateTelemetrySnapshot();
@@ -312,7 +312,7 @@ public sealed class RenderThread : IDisposable
 
                 if (!processedAny)
                 {
-                    Thread.Sleep(_laserTrail.Count > 0 ? 14 : 2);
+                    Thread.Sleep(_laserTrailState.IsActive && !_laserTrailState.IsPointerDown ? 14 : 2);
                 }
             }
         }
@@ -367,18 +367,21 @@ public sealed class RenderThread : IDisposable
             hasSel ? _lassoSelection!.Bounds : null);
     }
 
-    private LaserOverlayState? BuildLaserOverlayState(long nowTicks, double ticksToMs)
+    private LaserOverlayState? BuildLaserOverlayState(long nowMs)
     {
-        if (!_laserDotActive && _laserTrail.Count == 0) return null;
+        if (!_laserDotActive && !_laserTrailState.IsActive) return null;
         List<(double X, double Y, float Alpha)>? trail = null;
-        if (_laserTrail.Count >= 2)
+        var pts = _laserTrailState.Points;
+        if (pts.Count >= 2)
         {
-            trail = new List<(double X, double Y, float Alpha)>(_laserTrail.Count);
-            for (int i = 0; i < _laserTrail.Count; i++)
+            float alpha = _laserTrailState.ComputeAlpha(nowMs);
+            if (alpha > 0.005f)
             {
-                double ageMs = (nowTicks - _laserTrail[i].Ticks) * ticksToMs;
-                float alpha = (float)Math.Clamp(1.0 - ageMs / 1000.0, 0.0, 1.0);
-                trail.Add((_laserTrail[i].X, _laserTrail[i].Y, alpha));
+                trail = new List<(double X, double Y, float Alpha)>(pts.Count);
+                for (int i = 0; i < pts.Count; i++)
+                {
+                    trail.Add((pts[i].X, pts[i].Y, alpha));
+                }
             }
         }
         return new LaserOverlayState(_laserMode, _laserDotActive ? _laserDotWorld : null, trail);
@@ -418,11 +421,13 @@ public sealed class RenderThread : IDisposable
             case SetInteractionModeCmd im:
                 _interactionMode = im.Mode;
                 _arbiter.IsPenToolEraser = im.Mode == ActiveInteractionMode.Eraser;
-                if (im.Mode != ActiveInteractionMode.Lasso) ClearLassoSelectionInternal();
+                _isSelectMovePanning = false;
+                if (im.Mode is not (ActiveInteractionMode.Lasso or ActiveInteractionMode.SelectMove))
+                    ClearLassoSelectionInternal();
                 if (im.Mode != ActiveInteractionMode.Laser)
                 {
                     _laserDotActive = false;
-                    _laserTrail.Clear();
+                    _laserTrailState.Clear();
                 }
                 break;
 
@@ -436,7 +441,7 @@ public sealed class RenderThread : IDisposable
 
             case SetLaserModeCmd lm:
                 _laserMode = lm.Mode;
-                if (lm.Mode == LaserMode.Dot) _laserTrail.Clear();
+                if (lm.Mode == LaserMode.Dot) _laserTrailState.Clear();
                 break;
 
             case SetEraserModeCmd em:
@@ -493,7 +498,7 @@ public sealed class RenderThread : IDisposable
                     _mainCamera.WorldX = viewportWorldWidth >= rect.Width
                         ? rect.MinX + (rect.Width - viewportWorldWidth) * 0.5
                         : rect.MinX - (16.0 / _mainCamera.Zoom);
-                    _mainCamera.WorldY = rect.MinY - (84.0 / _mainCamera.Zoom);
+                    _mainCamera.WorldY = rect.MinY - (108.0 / _mainCamera.Zoom);
                 }
                 break;
 
@@ -806,6 +811,46 @@ public sealed class RenderThread : IDisposable
                 _zoomCamera.WorldY += adv.DeltaWorldY;
                 break;
 
+            case SetPenButtonMappingsCmd pbm:
+                _arbiter.PenButton1Action = pbm.Button1;
+                _arbiter.PenButton2Action = pbm.Button2;
+                break;
+
+            case SetStabilizationCmd stab:
+            {
+                var tmp = new AppSettings { StabilizationStrength = stab.Strength };
+                var (minCutoff, beta, enabled) = tmp.GetStabilizerParams();
+                _stabilizer.Configure(minCutoff, beta, enabled);
+                break;
+            }
+
+            case SetCameraZoomCmd cz:
+            {
+                double targetZoom = cz.Zoom;
+                if (cz.FitToWidth && _mainCamera.Mode == CanvasMode.FixedPages && _pageLayout.Layouts.Count > 0)
+                {
+                    double cx = _mainCamera.WorldX + (_mainCamera.ViewportWidthDip * 0.5) / _mainCamera.Zoom;
+                    double cy = _mainCamera.WorldY + (_mainCamera.ViewportHeightDip * 0.5) / _mainCamera.Zoom;
+                    int pIdx = _pageLayout.WorldToPage(cx, cy);
+                    var rect = _pageLayout.GetPageRect(pIdx);
+                    targetZoom = Math.Clamp((_mainCamera.ViewportWidthDip - 48.0) / Math.Max(100.0, rect.Width), 0.25, 4.0);
+                    _mainCamera.SetZoomDirect(targetZoom);
+                    double vw = _mainCamera.ViewportWidthDip / _mainCamera.Zoom;
+                    _mainCamera.WorldX = rect.MinX + (rect.Width - vw) * 0.5;
+                }
+                else
+                {
+                    _mainCamera.SetZoom(targetZoom, _mainCamera.ViewportWidthDip * 0.5, _mainCamera.ViewportHeightDip * 0.5);
+                }
+                if (_lassoSelection != null && !_lassoSelection.IsEmpty) NotifyLassoSelectionChanged();
+                break;
+            }
+
+            case ZoomByFactorCmd zf:
+                _mainCamera.SetZoom(_mainCamera.Zoom * zf.Factor, _mainCamera.ViewportWidthDip * 0.5, _mainCamera.ViewportHeightDip * 0.5);
+                if (_lassoSelection != null && !_lassoSelection.IsEmpty) NotifyLassoSelectionChanged();
+                break;
+
             case FocusLostCmd:
                 var cancelAction = _arbiter.ResetOnFocusLoss();
                 ApplyArbitratedAction(in cancelAction);
@@ -932,23 +977,37 @@ public sealed class RenderThread : IDisposable
 
     private void ApplyArbitratedAction(in ArbitratedAction action)
     {
-        // Route non-Ink / non-Eraser interactive tools when Draw* actions arrive
+        // Route temporary Pen Button 2 overrides (e.g. OneNote-style Lasso while held) & non-Ink tools
         if (action.Kind is ArbiterActionKind.DrawStart or ArbiterActionKind.DrawMove or ArbiterActionKind.DrawEnd or ArbiterActionKind.DrawCancel)
         {
-            switch (_interactionMode)
+            if (action.PenOverride == PenButtonAction.Lasso)
             {
-                case ActiveInteractionMode.Lasso:
-                    HandleLassoAction(in action);
-                    return;
-                case ActiveInteractionMode.TextBox:
-                    HandleTextBoxAction(in action);
-                    return;
-                case ActiveInteractionMode.Tape:
-                    HandleTapeAction(in action);
-                    return;
-                case ActiveInteractionMode.Laser:
-                    HandleLaserAction(in action);
-                    return;
+                HandleLassoAction(in action);
+                return;
+            }
+
+            _activePenOverrideHighlighter = action.PenOverride == PenButtonAction.Highlighter;
+
+            if (action.PenOverride != PenButtonAction.Highlighter)
+            {
+                switch (_interactionMode)
+                {
+                    case ActiveInteractionMode.Lasso:
+                        HandleLassoAction(in action);
+                        return;
+                    case ActiveInteractionMode.SelectMove:
+                        HandleSelectMoveAction(in action);
+                        return;
+                    case ActiveInteractionMode.TextBox:
+                        HandleTextBoxAction(in action);
+                        return;
+                    case ActiveInteractionMode.Tape:
+                        HandleTapeAction(in action);
+                        return;
+                    case ActiveInteractionMode.Laser:
+                        HandleLaserAction(in action);
+                        return;
+                }
             }
         }
 
@@ -1245,6 +1304,13 @@ public sealed class RenderThread : IDisposable
                         rotDeg = (curAngle - _lassoStartAngleRad) * 180.0 / Math.PI;
                     }
 
+                    bool moved = Math.Abs(tx) > 1e-3 || Math.Abs(ty) > 1e-3 ||
+                                 Math.Abs(sx - 1.0) > 1e-3 || Math.Abs(sy - 1.0) > 1e-3 ||
+                                 Math.Abs(rotDeg) > 1e-3;
+                    if (!moved && !_lassoTransformMoved)
+                        break;
+
+                    _lassoTransformMoved = true;
                     var (newStrokes, newObjects) = LassoEngine.TransformSelection(
                         _lassoDragStartSnapshot, tx, ty, sx, sy, rotDeg, _lassoPivotX, _lassoPivotY);
                     ApplyInMemorySelectionUpdate(newStrokes, newObjects);
@@ -1265,16 +1331,20 @@ public sealed class RenderThread : IDisposable
                 else if (_lassoDragStartSnapshot != null && _lassoSelection != null &&
                          _lassoDragMode is LassoDragMode.Moving or LassoDragMode.Scaling or LassoDragMode.Rotating)
                 {
-                    OnSelectionTransformed?.Invoke(
-                        _lassoDragStartSnapshot.Strokes.Select(s => s.Clone()).ToList(),
-                        _lassoSelection.Strokes.Select(s => s.Clone()).ToList(),
-                        _lassoDragStartSnapshot.Objects.Select(o => o.Clone()).ToList(),
-                        _lassoSelection.Objects.Select(o => o.Clone()).ToList());
+                    if (_lassoTransformMoved)
+                    {
+                        OnSelectionTransformed?.Invoke(
+                            _lassoDragStartSnapshot.Strokes.Select(s => s.Clone()).ToList(),
+                            _lassoSelection.Strokes.Select(s => s.Clone()).ToList(),
+                            _lassoDragStartSnapshot.Objects.Select(o => o.Clone()).ToList(),
+                            _lassoSelection.Objects.Select(o => o.Clone()).ToList());
+                    }
                     NotifyLassoSelectionChanged();
                 }
 
                 _lassoDragMode = LassoDragMode.None;
                 _lassoDragStartSnapshot = null;
+                _lassoTransformMoved = false;
                 break;
             }
 
@@ -1298,6 +1368,7 @@ public sealed class RenderThread : IDisposable
                 _lassoLoop.Clear();
                 _lassoDragMode = LassoDragMode.None;
                 _lassoDragStartSnapshot = null;
+                _lassoTransformMoved = false;
                 break;
         }
     }
@@ -1305,6 +1376,7 @@ public sealed class RenderThread : IDisposable
     private void BeginLassoTransform(LassoDragMode mode, double wx, double wy)
     {
         _lassoDragMode = mode;
+        _lassoTransformMoved = false;
         _lassoDragStartSnapshot = new LassoSelection();
         foreach (var s in _lassoSelection!.Strokes) _lassoDragStartSnapshot.Strokes.Add(s.Clone());
         foreach (var o in _lassoSelection.Objects) _lassoDragStartSnapshot.Objects.Add(o.Clone());
@@ -1384,6 +1456,7 @@ public sealed class RenderThread : IDisposable
         _lassoLoop.Clear();
         _lassoDragMode = LassoDragMode.None;
         _lassoDragStartSnapshot = null;
+        _lassoTransformMoved = false;
         if (had) NotifyLassoSelectionChanged();
     }
 
@@ -1544,23 +1617,210 @@ public sealed class RenderThread : IDisposable
         return true;
     }
 
+    private void HandleSelectMoveAction(in ArbitratedAction action)
+    {
+        var (wx, wy) = _mainCamera.ScreenToWorld(action.ScreenX, action.ScreenY);
+
+        switch (action.Kind)
+        {
+            case ArbiterActionKind.DrawStart:
+            {
+                _isSelectMovePanning = false;
+
+                // Double-click on a TextBox opens live editor
+                if (CheckDoubleTapTextBox(action.ScreenX, action.ScreenY))
+                    return;
+
+                // If we already have a selection, check its rotation/scale handles or interior first
+                if (_lassoSelection != null && !_lassoSelection.IsEmpty)
+                {
+                    var b = _lassoSelection.Bounds;
+                    var tl = _mainCamera.WorldToScreen(b.MinX, b.MinY);
+                    var br = _mainCamera.WorldToScreen(b.MaxX, b.MaxY);
+                    float w = Math.Max(8, br.X - tl.X);
+                    float h = Math.Max(8, br.Y - tl.Y);
+                    var rotHandle = new Vector2(tl.X + w * 0.5f, tl.Y - 24f);
+                    var corners = new[]
+                    {
+                        new Vector2(tl.X, tl.Y),
+                        new Vector2(tl.X + w, tl.Y),
+                        new Vector2(tl.X + w, tl.Y + h),
+                        new Vector2(tl.X, tl.Y + h)
+                    };
+                    var pt = new Vector2(action.ScreenX, action.ScreenY);
+
+                    _lassoPivotX = (b.MinX + b.MaxX) * 0.5;
+                    _lassoPivotY = (b.MinY + b.MaxY) * 0.5;
+                    _lassoDragStartWorldX = wx;
+                    _lassoDragStartWorldY = wy;
+
+                    if (Vector2.Distance(pt, rotHandle) <= 16f)
+                    {
+                        BeginLassoTransform(LassoDragMode.Rotating, wx, wy);
+                        return;
+                    }
+                    for (int i = 0; i < corners.Length; i++)
+                    {
+                        if (Vector2.Distance(pt, corners[i]) <= 14f)
+                        {
+                            BeginLassoTransform(LassoDragMode.Scaling, wx, wy);
+                            return;
+                        }
+                    }
+                    if (b.Contains(wx, wy))
+                    {
+                        BeginLassoTransform(LassoDragMode.Moving, wx, wy);
+                        return;
+                    }
+                }
+
+                // Direct hit-test: top CanvasObject first (Image, TextBox, Tape)
+                CanvasObject? hitObj = FindAnyTopObjectAt(wx, wy);
+                if (hitObj != null)
+                {
+                    var sel = new LassoSelection();
+                    sel.Objects.Add(hitObj);
+                    sel.RecomputeBounds();
+                    _lassoSelection = sel;
+                    _lassoPivotX = (sel.Bounds.MinX + sel.Bounds.MaxX) * 0.5;
+                    _lassoPivotY = (sel.Bounds.MinY + sel.Bounds.MaxY) * 0.5;
+                    _lassoDragStartWorldX = wx;
+                    _lassoDragStartWorldY = wy;
+                    NotifyLassoSelectionChanged();
+                    BeginLassoTransform(LassoDragMode.Moving, wx, wy);
+                    return;
+                }
+
+                // Direct hit-test: nearest Stroke within 10 screen DIPs
+                Stroke? hitStroke = FindTopStrokeAt(wx, wy, 10.0 / Math.Max(0.5, _mainCamera.Zoom));
+                if (hitStroke != null)
+                {
+                    var sel = new LassoSelection();
+                    sel.Strokes.Add(hitStroke);
+                    sel.RecomputeBounds();
+                    _lassoSelection = sel;
+                    _lassoPivotX = (sel.Bounds.MinX + sel.Bounds.MaxX) * 0.5;
+                    _lassoPivotY = (sel.Bounds.MinY + sel.Bounds.MaxY) * 0.5;
+                    _lassoDragStartWorldX = wx;
+                    _lassoDragStartWorldY = wy;
+                    NotifyLassoSelectionChanged();
+                    BeginLassoTransform(LassoDragMode.Moving, wx, wy);
+                    return;
+                }
+
+                // Clicked empty canvas: clear selection and smoothly pan!
+                ClearLassoSelectionInternal();
+                _isSelectMovePanning = true;
+                _selectMoveLastScreenX = action.ScreenX;
+                _selectMoveLastScreenY = action.ScreenY;
+                break;
+            }
+
+            case ArbiterActionKind.DrawMove:
+                if (_isSelectMovePanning)
+                {
+                    float dx = action.ScreenX - _selectMoveLastScreenX;
+                    float dy = action.ScreenY - _selectMoveLastScreenY;
+                    _selectMoveLastScreenX = action.ScreenX;
+                    _selectMoveLastScreenY = action.ScreenY;
+                    _mainCamera.PanByScreenDelta(dx, dy);
+                }
+                else
+                {
+                    HandleLassoAction(in action);
+                }
+                break;
+
+            case ArbiterActionKind.DrawEnd:
+            case ArbiterActionKind.DrawCancel:
+                if (_isSelectMovePanning)
+                {
+                    _isSelectMovePanning = false;
+                }
+                else
+                {
+                    HandleLassoAction(in action);
+                }
+                break;
+        }
+    }
+
+    private CanvasObject? FindAnyTopObjectAt(double wx, double wy)
+    {
+        for (int i = _canvasObjects.Count - 1; i >= 0; i--)
+        {
+            var o = _canvasObjects[i];
+            if (!o.IsDeleted && o.Kind != CanvasObjectKind.PdfHighlight && o.GetBounds().Contains(wx, wy))
+                return o;
+        }
+        return null;
+    }
+
+    private Stroke? FindTopStrokeAt(double wx, double wy, double hitRadius)
+    {
+        var queryRect = new RectD(wx - hitRadius, wy - hitRadius, hitRadius * 2.0, hitRadius * 2.0);
+        var candidates = new List<RTreeIndex.IndexedStroke>(32);
+        _spatialIndex.Query(in queryRect, candidates);
+
+        Stroke? best = null;
+        long bestZ = long.MinValue;
+        double r2 = hitRadius * hitRadius;
+
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            var s = candidates[i].Stroke;
+            if (s.IsDeleted || s.ZOrder < bestZ) continue;
+            double rad = Math.Max(hitRadius, s.BaseWidth * 0.6);
+            double tol2 = rad * rad;
+            var pts = s.Points;
+            for (int p = 0; p < pts.Length; p++)
+            {
+                double px = s.OriginX + pts[p].X;
+                double py = s.OriginY + pts[p].Y;
+                double dx = px - wx;
+                double dy = py - wy;
+                if (dx * dx + dy * dy <= Math.Max(r2, tol2))
+                {
+                    best = s;
+                    bestZ = s.ZOrder;
+                    break;
+                }
+            }
+        }
+        return best;
+    }
+
     private void HandleLaserAction(in ArbitratedAction action)
     {
         var (wx, wy) = _mainCamera.ScreenToWorld(action.ScreenX, action.ScreenY);
         switch (action.Kind)
         {
             case ArbiterActionKind.DrawStart:
+                _laserDotActive = true;
+                _laserDotWorld = (wx, wy);
+                if (_laserMode == LaserMode.Trail)
+                {
+                    _laserTrailState.OnPointerDown(wx, wy);
+                }
+                break;
             case ArbiterActionKind.DrawMove:
                 _laserDotActive = true;
                 _laserDotWorld = (wx, wy);
                 if (_laserMode == LaserMode.Trail)
                 {
-                    _laserTrail.Add((wx, wy, Stopwatch.GetTimestamp()));
+                    _laserTrailState.OnPointerMove(wx, wy);
                 }
                 break;
             case ArbiterActionKind.DrawEnd:
+                _laserDotActive = false;
+                if (_laserMode == LaserMode.Trail)
+                {
+                    _laserTrailState.OnPointerUp(Environment.TickCount64);
+                }
+                break;
             case ArbiterActionKind.DrawCancel:
                 _laserDotActive = false;
+                _laserTrailState.Clear();
                 break;
         }
     }
@@ -1635,8 +1895,10 @@ public sealed class RenderThread : IDisposable
 
     private Stroke BuildStrokeFromWetPoints()
     {
-        bool isHl = _activeTool == StrokeTool.Highlighter && _interactionMode != ActiveInteractionMode.Shapes;
-        var tool = _interactionMode == ActiveInteractionMode.Shapes ? StrokeTool.BallPen : _activeTool;
+        bool isHl = _activePenOverrideHighlighter || (_activeTool == StrokeTool.Highlighter && _interactionMode != ActiveInteractionMode.Shapes);
+        var tool = _activePenOverrideHighlighter
+            ? StrokeTool.Highlighter
+            : (_interactionMode == ActiveInteractionMode.Shapes ? StrokeTool.BallPen : _activeTool);
         uint color = isHl ? _highlighterColorArgb : _penColorArgb;
         float width = isHl ? _highlighterBaseWidth : _penBaseWidth;
         float sharp = tool == StrokeTool.FountainPen ? _penTipSharpness : 0.55f;
@@ -1683,8 +1945,17 @@ public sealed class RenderThread : IDisposable
                 ActiveInteractionMode.TextBox => "Text Box",
                 ActiveInteractionMode.Tape => "Tape",
                 ActiveInteractionMode.Laser => $"Laser ({_laserMode})",
+                ActiveInteractionMode.SelectMove => "Select / Move",
                 _ => _activeTool.ToString()
             };
+
+        int activePage = 0;
+        if (_mainCamera.Mode == CanvasMode.FixedPages && _pageLayout.Layouts.Count > 0)
+        {
+            double cx = _mainCamera.WorldX + (_mainCamera.ViewportWidthDip * 0.5) / _mainCamera.Zoom;
+            double cy = _mainCamera.WorldY + (_mainCamera.ViewportHeightDip * 0.5) / _mainCamera.Zoom;
+            activePage = _pageLayout.WorldToPage(cx, cy);
+        }
 
         _latestTelemetry = new TelemetrySnapshot(
             Math.Round(_currentInputHz, 1),
@@ -1701,7 +1972,9 @@ public sealed class RenderThread : IDisposable
             _deviceLostRecovered,
             Math.Round(_deviceLostRecoveryMs, 2),
             _mainCamera.Mode,
-            toolLabel);
+            toolLabel,
+            Math.Round(_mainCamera.Zoom, 3),
+            activePage);
     }
 
     public void Dispose()

@@ -1,0 +1,96 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using UNotes.Core.Model;
+using UNotes.Core.Settings;
+
+namespace UNotes.App.Views;
+
+public sealed partial class SettingsDialog : ContentDialog
+{
+    private static readonly PenButtonAction[] PenActions = Enum.GetValues<PenButtonAction>();
+    private static readonly PaperTemplate[] PaperTemplates = Enum.GetValues<PaperTemplate>();
+    private static readonly PaperColor[] PaperColors = Enum.GetValues<PaperColor>();
+    private static readonly PageSize[] PageSizes = Enum.GetValues<PageSize>();
+
+    private readonly AppSettings _workingCopy;
+
+    public AppSettings ResultSettings => _workingCopy;
+
+    public SettingsDialog(AppSettings current)
+    {
+        _workingCopy = current.Clone();
+        InitializeComponent();
+
+        TxtAppVersion.Text = $"v{AppSettings.AppVersion}";
+
+        foreach (var act in PenActions)
+        {
+            string label = act switch
+            {
+                PenButtonAction.None => "None (Disabled)",
+                PenButtonAction.Eraser => "Eraser (Hold to Erase)",
+                PenButtonAction.Lasso => "Temporary Lasso (OneNote-style)",
+                PenButtonAction.Highlighter => "Temporary Highlighter",
+                PenButtonAction.Pan => "Pan Canvas",
+                _ => act.ToString()
+            };
+            CmbPenButton1.Items.Add(label);
+            CmbPenButton2.Items.Add(label);
+        }
+        CmbPenButton1.SelectedIndex = Array.IndexOf(PenActions, _workingCopy.PenButton1Action);
+        CmbPenButton2.SelectedIndex = Array.IndexOf(PenActions, _workingCopy.PenButton2Action);
+
+        SldStabilization.Value = Math.Round(_workingCopy.StabilizationStrength * 100.0);
+        UpdateStabilizationLabel(SldStabilization.Value);
+
+        foreach (var tpl in PaperTemplates)
+        {
+            CmbDefaultTemplate.Items.Add(tpl.GetDisplayName());
+        }
+        CmbDefaultTemplate.SelectedIndex = Math.Max(0, Array.IndexOf(PaperTemplates, _workingCopy.DefaultPaperTemplate));
+
+        foreach (var pc in PaperColors) CmbDefaultPaperColor.Items.Add(pc.ToString());
+        CmbDefaultPaperColor.SelectedIndex = Math.Max(0, Array.IndexOf(PaperColors, _workingCopy.DefaultPaperColor));
+
+        foreach (var ps in PageSizes) CmbDefaultPageSize.Items.Add(ps.ToString());
+        CmbDefaultPageSize.SelectedIndex = Math.Max(0, Array.IndexOf(PageSizes, _workingCopy.DefaultPageSize));
+
+        CmbDefaultCanvasMode.Items.Add("Fixed Pages");
+        CmbDefaultCanvasMode.Items.Add("Infinite Canvas");
+        CmbDefaultCanvasMode.SelectedIndex = _workingCopy.DefaultCanvasMode == CanvasMode.InfiniteCanvas ? 1 : 0;
+
+        TglDefaultZoomAutoAdvance.IsOn = _workingCopy.DefaultZoomAutoAdvance;
+        TglShowTelemetryByDefault.IsOn = _workingCopy.ShowTelemetryHudByDefault;
+
+        PrimaryButtonClick += OnPrimaryButtonClick;
+    }
+
+    private void OnStabilizationSliderChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        UpdateStabilizationLabel(e.NewValue);
+    }
+
+    private void UpdateStabilizationLabel(double pct)
+    {
+        if (TxtStabilizationValue == null) return;
+        string tier = pct <= 2 ? "Off"
+            : pct <= 35 ? "Low"
+            : pct <= 70 ? "Medium"
+            : "High";
+        TxtStabilizationValue.Text = $"{(int)Math.Round(pct)}% ({tier})";
+    }
+
+    private void OnPrimaryButtonClick(ContentDialog sender, ContentDialogButtonClickEventArgs args)
+    {
+        _workingCopy.PenButton1Action = PenActions[Math.Clamp(CmbPenButton1.SelectedIndex, 0, PenActions.Length - 1)];
+        _workingCopy.PenButton2Action = PenActions[Math.Clamp(CmbPenButton2.SelectedIndex, 0, PenActions.Length - 1)];
+        _workingCopy.StabilizationStrength = Math.Clamp(SldStabilization.Value / 100.0, 0.0, 1.0);
+        _workingCopy.DefaultPaperTemplate = PaperTemplates[Math.Clamp(CmbDefaultTemplate.SelectedIndex, 0, PaperTemplates.Length - 1)];
+        _workingCopy.DefaultPaperColor = PaperColors[Math.Clamp(CmbDefaultPaperColor.SelectedIndex, 0, PaperColors.Length - 1)];
+        _workingCopy.DefaultPageSize = PageSizes[Math.Clamp(CmbDefaultPageSize.SelectedIndex, 0, PageSizes.Length - 1)];
+        _workingCopy.DefaultCanvasMode = CmbDefaultCanvasMode.SelectedIndex == 1 ? CanvasMode.InfiniteCanvas : CanvasMode.FixedPages;
+        _workingCopy.DefaultZoomAutoAdvance = TglDefaultZoomAutoAdvance.IsOn;
+        _workingCopy.ShowTelemetryHudByDefault = TglShowTelemetryByDefault.IsOn;
+    }
+}

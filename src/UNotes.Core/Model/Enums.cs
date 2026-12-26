@@ -28,7 +28,34 @@ public enum PaperTemplate : byte
     Ruled = 1,
     Grid = 2,
     Dotted = 3,
-    Cornell = 4
+    Cornell = 4,
+    NarrowRuled = 5,
+    WideRuled = 6,
+    IsometricGrid = 7,
+    MusicStaff = 8,
+    Checklist = 9,
+    DailyPlanner = 10,
+    TwoColumn = 11
+}
+
+public static class PaperTemplateExtensions
+{
+    public static string GetDisplayName(this PaperTemplate template) => template switch
+    {
+        PaperTemplate.Blank => "Blank",
+        PaperTemplate.Ruled => "Ruled",
+        PaperTemplate.Grid => "Grid",
+        PaperTemplate.Dotted => "Dotted",
+        PaperTemplate.Cornell => "Cornell Notes",
+        PaperTemplate.NarrowRuled => "Narrow Ruled",
+        PaperTemplate.WideRuled => "Wide Ruled",
+        PaperTemplate.IsometricGrid => "Isometric Grid",
+        PaperTemplate.MusicStaff => "Music Staff",
+        PaperTemplate.Checklist => "Checklist",
+        PaperTemplate.DailyPlanner => "Daily Planner",
+        PaperTemplate.TwoColumn => "Two-Column Notes",
+        _ => template.ToString()
+    };
 }
 
 public enum PaperColor : byte

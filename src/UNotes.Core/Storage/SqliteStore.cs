@@ -1126,6 +1126,28 @@ public sealed class SqliteStore : IDisposable
         }
     }
 
+    public void SetNotebookPaperTemplate(Guid notebookId, PaperTemplate template)
+    {
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        ExecuteInTransaction(() =>
+        {
+            using (var nbCmd = CreateCommand("UPDATE notebooks SET paper_template = $tpl, updated_at_ms = $ts WHERE id = $id;"))
+            {
+                nbCmd.Parameters.AddWithValue("$tpl", (int)template);
+                nbCmd.Parameters.AddWithValue("$ts", now);
+                nbCmd.Parameters.AddWithValue("$id", notebookId.ToString("D"));
+                nbCmd.ExecuteNonQuery();
+            }
+
+            using (var pgCmd = CreateCommand("UPDATE pages SET paper_template = $tpl WHERE notebook_id = $id AND deleted_at_ms IS NULL;"))
+            {
+                pgCmd.Parameters.AddWithValue("$tpl", (int)template);
+                pgCmd.Parameters.AddWithValue("$id", notebookId.ToString("D"));
+                pgCmd.ExecuteNonQuery();
+            }
+        });
+    }
+
     public void SetNotebookScrollDirection(Guid notebookId, ScrollDirection scrollDirection)
     {
         ExecuteInTransaction(() =>
