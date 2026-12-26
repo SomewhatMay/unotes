@@ -1,4 +1,5 @@
 using Microsoft.UI.Xaml;
+using UNotes.App.Services;
 
 namespace UNotes.App;
 
@@ -54,5 +55,10 @@ public partial class App : Application
         _window = new MainWindow(options);
         MainWindowInstance = _window;
         _window.Activate();
+
+        if (!options.ExitAfterDiagnostics && !options.Benchmark)
+        {
+            AppUpdateService.CheckInBackgroundFireAndForget();
+        }
     }
 }

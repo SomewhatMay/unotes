@@ -18,14 +18,38 @@
                 BorderThickness="1"
                 CornerRadius="12"
                 Padding="14,10">
-                <StackPanel Spacing="3">
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <TextBlock Text="uNotes" FontSize="15" FontWeight="SemiBold" Foreground="{ThemeResource AppTextPrimaryBrush}" />
-                        <Border Background="{ThemeResource AppAccentSoftBgBrush}" CornerRadius="6" Padding="7,1" VerticalAlignment="Center">
-                            <TextBlock x:Name="TxtAppVersion" Text="v1.0.0-beta" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource AppAccentTextBrush}" />
-                        </Border>
-                    </StackPanel>
-                    <TextBlock Text="Hardware-accelerated WinUI 3 + Win2D ink &amp; PDF workspace." FontSize="12" Foreground="{ThemeResource AppTextSecondaryBrush}" />
+                <StackPanel Spacing="6">
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Spacing="3">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <TextBlock Text="uNotes" FontSize="15" FontWeight="SemiBold" Foreground="{ThemeResource AppTextPrimaryBrush}" />
+                                <Border Background="{ThemeResource AppAccentSoftBgBrush}" CornerRadius="6" Padding="7,1" VerticalAlignment="Center">
+                                    <TextBlock x:Name="TxtAppVersion" Text="v1.0.0" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource AppAccentTextBrush}" />
+                                </Border>
+                            </StackPanel>
+                            <TextBlock Text="Hardware-accelerated WinUI 3 + Win2D ink &amp; PDF workspace." FontSize="12" Foreground="{ThemeResource AppTextSecondaryBrush}" />
+                        </StackPanel>
+                        <Button
+                            x:Name="BtnCheckUpdates"
+                            Grid.Column="1"
+                            AutomationProperties.AutomationId="BtnCheckUpdates"
+                            Content="Check for Updates"
+                            CornerRadius="8"
+                            Padding="10,5"
+                            FontSize="12"
+                            VerticalAlignment="Center"
+                            Click="OnCheckUpdatesClick" />
+                    </Grid>
+                    <TextBlock
+                        x:Name="TxtUpdateStatus"
+                        FontSize="11.5"
+                        Foreground="{ThemeResource AppAccentTextBrush}"
+                        Visibility="Collapsed"
+                        TextWrapping="Wrap" />
                 </StackPanel>
             </Border>
 

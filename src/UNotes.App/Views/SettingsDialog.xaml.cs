@@ -1,8 +1,10 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using UNotes.App.Services;
 using UNotes.Core.Model;
 using UNotes.Core.Settings;
+using Velopack;
 
 namespace UNotes.App.Views;
 
@@ -15,6 +17,7 @@ public sealed partial class SettingsDialog : ContentDialog
     private static readonly PageSize[] PageSizes = Enum.GetValues<PageSize>();
 
     private readonly AppSettings _workingCopy;
+    private UpdateInfo? _pendingUpdate;
 
     public AppSettings ResultSettings => _workingCopy;
 
@@ -23,7 +26,15 @@ public sealed partial class SettingsDialog : ContentDialog
         _workingCopy = current.Clone();
         InitializeComponent();
 
-        TxtAppVersion.Text = $"v{AppSettings.AppVersion}";
+        TxtAppVersion.Text = $"v{AppUpdateService.CurrentVersionDisplay}";
+        _pendingUpdate = AppUpdateService.CachedUpdate;
+        if (_pendingUpdate != null)
+        {
+            string ver = _pendingUpdate.TargetFullRelease.Version.ToString();
+            BtnCheckUpdates.Content = $"Update to v{ver}";
+            TxtUpdateStatus.Text = $"Update v{ver} is ready to install.";
+            TxtUpdateStatus.Visibility = Visibility.Visible;
+        }
 
         foreach (var tm in ThemeModes)
         {
@@ -118,6 +129,47 @@ public sealed partial class SettingsDialog : ContentDialog
             : pct <= 70 ? "Medium"
             : "High";
         TxtStabilizationValue.Text = $"{(int)Math.Round(pct)}% ({tier})";
+    }
+
+    private async void OnCheckUpdatesClick(object sender, RoutedEventArgs e)
+    {
+        BtnCheckUpdates.IsEnabled = false;
+        TxtUpdateStatus.Visibility = Visibility.Visible;
+
+        try
+        {
+            if (_pendingUpdate != null)
+            {
+                string ver = _pendingUpdate.TargetFullRelease.Version.ToString();
+                TxtUpdateStatus.Text = $"Downloading v{ver}...";
+                await AppUpdateService.DownloadAndRestartAsync(_pendingUpdate, pct =>
+                {
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        TxtUpdateStatus.Text = $"Downloading v{ver}... {pct}%";
+                    });
+                });
+                return;
+            }
+
+            TxtUpdateStatus.Text = "Checking GitHub Releases...";
+            var result = await AppUpdateService.CheckForUpdatesAsync();
+            TxtUpdateStatus.Text = result.StatusMessage;
+
+            if (result.UpdateAvailable && result.UpdateInfo != null)
+            {
+                _pendingUpdate = result.UpdateInfo;
+                BtnCheckUpdates.Content = $"Update to v{result.TargetVersion}";
+            }
+        }
+        catch (Exception ex)
+        {
+            TxtUpdateStatus.Text = $"Update failed: {ex.Message}";
+        }
+        finally
+        {
+            BtnCheckUpdates.IsEnabled = true;
+        }
     }
 
     private void OnPrimaryButtonClick(ContentDialog sender, ContentDialogButtonClickEventArgs args)
