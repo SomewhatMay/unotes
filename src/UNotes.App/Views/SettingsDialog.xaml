@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ContentDialog
+    x:Class="UNotes.App.Views.SettingsDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Settings"
+    PrimaryButtonText="Save"
+    CloseButtonText="Cancel"
+    DefaultButton="Primary">
+
+    <ScrollViewer MaxHeight="480" VerticalScrollBarVisibility="Auto" Padding="0,0,12,0">
+        <StackPanel Spacing="16" MinWidth="380">
+            <!-- About / Version Banner -->
+            <Border
+                Background="#F1F5F9"
+                BorderBrush="#E2E8F0"
+                BorderThickness="1"
+                CornerRadius="10"
+                Padding="14,10">
+                <StackPanel Spacing="2">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <TextBlock Text="uNotes" FontSize="15" FontWeight="SemiBold" Foreground="#0F172A" />
+                        <Border Background="#DBEAFE" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
+                            <TextBlock x:Name="TxtAppVersion" Text="v1.0.0-beta" FontSize="11" FontWeight="SemiBold" Foreground="#1D4ED8" />
+                        </Border>
+                    </StackPanel>
+                    <TextBlock Text="Hardware-accelerated WinUI 3 + Win2D ink &amp; PDF workspace." FontSize="12" Foreground="#475569" />
+                </StackPanel>
+            </Border>
+
+            <!-- Stylus / HP Active Pen G3 Two-Button Mapping -->
+            <StackPanel Spacing="8">
+                <TextBlock Text="Stylus Buttons (HP Active Pen G3)" FontSize="13.5" FontWeight="SemiBold" Foreground="#0F172A" />
+                <ComboBox x:Name="CmbPenButton1" Header="Button 1 (Lower / Barrel Button)" HorizontalAlignment="Stretch" />
+                <ComboBox x:Name="CmbPenButton2" Header="Button 2 (Upper / Secondary Button)" HorizontalAlignment="Stretch" />
+                <TextBlock
+                    Text="Hold Button 2 while circling strokes to activate temporary Lasso (OneNote-style), returning to your previous tool on release."
+                    FontSize="11.5"
+                    Foreground="#64748B"
+                    TextWrapping="Wrap" />
+            </StackPanel>
+
+            <!-- Ink Engine Stabilization -->
+            <StackPanel Spacing="4">
+                <TextBlock Text="Ink Engine" FontSize="13.5" FontWeight="SemiBold" Foreground="#0F172A" />
+                <Grid>
+                    <TextBlock Text="Stroke Stabilization" FontSize="12.5" VerticalAlignment="Center" />
+                    <TextBlock x:Name="TxtStabilizationValue" Text="35% (Low)" FontSize="12" Foreground="#2563EB" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                </Grid>
+                <Slider
+                    x:Name="SldStabilization"
+                    Minimum="0"
+                    Maximum="100"
+                    StepFrequency="5"
+                    Value="35"
+                    ValueChanged="OnStabilizationSliderChanged" />
+            </StackPanel>
+
+            <!-- New Notebook & QuickNote Defaults -->
+            <StackPanel Spacing="8">
+                <TextBlock Text="New Notebook Defaults" FontSize="13.5" FontWeight="SemiBold" Foreground="#0F172A" />
+                <ComboBox x:Name="CmbDefaultTemplate" Header="Default Paper Template" HorizontalAlignment="Stretch" />
+                <ComboBox x:Name="CmbDefaultPaperColor" Header="Default Paper Color" HorizontalAlignment="Stretch" />
+                <ComboBox x:Name="CmbDefaultPageSize" Header="Default Page Size" HorizontalAlignment="Stretch" />
+                <ComboBox x:Name="CmbDefaultCanvasMode" Header="Default Canvas Mode" HorizontalAlignment="Stretch" />
+            </StackPanel>
+
+            <!-- Workspace Preferences -->
+            <StackPanel Spacing="8">
+                <TextBlock Text="Workspace" FontSize="13.5" FontWeight="SemiBold" Foreground="#0F172A" />
+                <ToggleSwitch
+                    x:Name="TglDefaultZoomAutoAdvance"
+                    Header="Zoom Window Auto-Advance"
+                    OnContent="Enabled"
+                    OffContent="Manual" />
+                <ToggleSwitch
+                    x:Name="TglShowTelemetryByDefault"
+                    Header="Show Performance Telemetry HUD by Default"
+                    OnContent="Shown"
+                    OffContent="Hidden" />
+            </StackPanel>
+        </StackPanel>
+    </ScrollViewer>
+</ContentDialog>

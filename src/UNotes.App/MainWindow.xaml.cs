@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using UNotes.App.Views;
 using UNotes.Core.Model;
+using UNotes.Core.Settings;
 using UNotes.Core.Storage;
 using Windows.System;
 
@@ -15,6 +16,7 @@ public sealed partial class MainWindow : Window
     private readonly SqliteStore _store;
     private readonly string? _ephemeralDbPath;
     private readonly Dictionary<Guid, TabViewItem> _openTabs = new();
+    private AppSettings _settings;
     private bool _diagnosticsStarted;
 
     private bool IsAutomatedDiagnosticsLaunch =>
@@ -43,9 +45,12 @@ public sealed partial class MainWindow : Window
             _store = new SqliteStore(appData, synchronousFull: true);
         }
 
-        LibraryViewControl.Initialize(_store, this);
+        _settings = IsAutomatedDiagnosticsLaunch ? new AppSettings() : AppSettings.Load();
+
+        LibraryViewControl.Initialize(_store, this, _settings);
         LibraryViewControl.OpenNotebookRequested += OpenNotebookInTab;
         LibraryViewControl.NotebookTrashed += CloseTabIfOpen;
+        LibraryViewControl.SettingsRequested += OpenSettingsDialogAsync;
 
         MainTabView.Loaded += OnMainTabViewLoaded;
         Activated += OnWindowActivated;
@@ -88,14 +93,52 @@ public sealed partial class MainWindow : Window
 
     private void OnAddTabButtonClick(TabView sender, object args)
     {
-        var doc = _store.CreateQuickNote();
+        CreateAndOpenQuickNote();
+    }
+
+    private void CreateAndOpenQuickNote()
+    {
+        var nb = new NotebookModel
+        {
+            Title = $"QuickNote {DateTime.Now:MMM d, HH:mm}",
+            PaperTemplate = _settings.DefaultPaperTemplate,
+            PaperColor = _settings.DefaultPaperColor,
+            PageSize = _settings.DefaultPageSize,
+            CanvasMode = _settings.DefaultCanvasMode
+        };
+        var doc = _store.CreateNotebook(nb, initialPageCount: 1);
         LibraryViewControl.Refresh();
         OpenNotebookInTab(doc.Id);
     }
 
+    private async void OpenSettingsDialogAsync()
+    {
+        if (Content?.XamlRoot == null) return;
+        var dlg = new SettingsDialog(_settings)
+        {
+            XamlRoot = Content.XamlRoot
+        };
+        if (await dlg.ShowAsync() == ContentDialogResult.Primary)
+        {
+            _settings = dlg.ResultSettings;
+            if (!IsAutomatedDiagnosticsLaunch)
+            {
+                _settings.Save();
+            }
+            LibraryViewControl.UpdateSettings(_settings);
+            foreach (var tab in _openTabs.Values)
+            {
+                if (tab.Content is WorkspaceView ws)
+                {
+                    ws.ApplySettings(_settings);
+                }
+            }
+        }
+    }
+
     private void OpenNotebookInTab(Guid documentId)
     {
-        _ = OpenNotebookInTabAndReturn(documentId, showHudByDefault: false);
+        _ = OpenNotebookInTabAndReturn(documentId, showHudByDefault: _settings.ShowTelemetryHudByDefault);
     }
 
     private WorkspaceView OpenNotebookInTabAndReturn(Guid documentId, bool showHudByDefault)
@@ -107,7 +150,8 @@ public sealed partial class MainWindow : Window
         }
 
         var doc = _store.LoadDocument(documentId) ?? DocumentModel.CreateDefault();
-        var workspace = new WorkspaceView(_store, doc, showHudByDefault);
+        var workspace = new WorkspaceView(_store, doc, showHudByDefault, _settings);
+        workspace.SettingsRequested += OpenSettingsDialogAsync;
 
         var tab = new TabViewItem
         {
@@ -118,10 +162,81 @@ public sealed partial class MainWindow : Window
             Tag = documentId
         };
 
+        // Right-click context menu on Document Tabs
+        var tabMenu = new MenuFlyout();
+        var closeTabItem = new MenuFlyoutItem { Text = "Close Tab" };
+        closeTabItem.Click += (_, _) => CloseTabInternal(tab);
+        tabMenu.Items.Add(closeTabItem);
+
+        var closeOthersItem = new MenuFlyoutItem { Text = "Close Other Tabs" };
+        closeOthersItem.Click += (_, _) => CloseOtherTabs(tab);
+        tabMenu.Items.Add(closeOthersItem);
+
+        var closeRightItem = new MenuFlyoutItem { Text = "Close Tabs to Right" };
+        closeRightItem.Click += (_, _) => CloseTabsToRight(tab);
+        tabMenu.Items.Add(closeRightItem);
+
+        tabMenu.Items.Add(new MenuFlyoutSeparator());
+
+        var renameItem = new MenuFlyoutItem { Text = "Rename Notebook..." };
+        renameItem.Click += async (_, _) => await PromptRenameTabNotebookAsync(tab, documentId, workspace);
+        tabMenu.Items.Add(renameItem);
+
+        var exportItem = new MenuFlyoutItem { Text = "Export PDF" };
+        exportItem.Click += (_, _) => workspace.TriggerExportPdf();
+        tabMenu.Items.Add(exportItem);
+
+        tab.ContextFlyout = tabMenu;
+
         _openTabs[documentId] = tab;
         MainTabView.TabItems.Add(tab);
         MainTabView.SelectedItem = tab;
         return workspace;
+    }
+
+    private void CloseOtherTabs(TabViewItem keepTab)
+    {
+        var toClose = MainTabView.TabItems
+            .OfType<TabViewItem>()
+            .Where(t => t != LibraryTabItem && t != keepTab)
+            .ToList();
+        foreach (var t in toClose) CloseTabInternal(t);
+    }
+
+    private void CloseTabsToRight(TabViewItem pivotTab)
+    {
+        int idx = MainTabView.TabItems.IndexOf(pivotTab);
+        if (idx < 0) return;
+        var toClose = MainTabView.TabItems
+            .OfType<TabViewItem>()
+            .Skip(idx + 1)
+            .Where(t => t != LibraryTabItem)
+            .ToList();
+        foreach (var t in toClose) CloseTabInternal(t);
+    }
+
+    private async Task PromptRenameTabNotebookAsync(TabViewItem tab, Guid docId, WorkspaceView workspace)
+    {
+        if (Content?.XamlRoot == null) return;
+        var box = new TextBox { Header = "New Notebook Name", Text = workspace.DocumentTitle };
+        box.Loaded += (_, _) => { box.Focus(FocusState.Programmatic); box.SelectAll(); };
+        var dlg = new ContentDialog
+        {
+            Title = "Rename Notebook",
+            Content = box,
+            PrimaryButtonText = "Save",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = Content.XamlRoot
+        };
+        if (await dlg.ShowAsync() == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(box.Text))
+        {
+            string trimmed = box.Text.Trim();
+            _store.RenameNotebook(docId, trimmed);
+            tab.Header = trimmed;
+            workspace.UpdateTitle(trimmed);
+            LibraryViewControl.Refresh();
+        }
     }
 
     private void CloseTabIfOpen(Guid documentId)
@@ -177,6 +292,20 @@ public sealed partial class MainWindow : Window
         var shiftState = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift);
         bool ctrl = (ctrlState & Windows.UI.Core.CoreVirtualKeyStates.Down) == Windows.UI.Core.CoreVirtualKeyStates.Down;
         bool shift = (shiftState & Windows.UI.Core.CoreVirtualKeyStates.Down) == Windows.UI.Core.CoreVirtualKeyStates.Down;
+
+        if (ctrl && e.Key == VirtualKey.W && MainTabView.SelectedItem is TabViewItem activeTab && activeTab != LibraryTabItem)
+        {
+            CloseTabInternal(activeTab);
+            e.Handled = true;
+            return;
+        }
+        if (ctrl && e.Key == VirtualKey.N)
+        {
+            CreateAndOpenQuickNote();
+            e.Handled = true;
+            return;
+        }
+
         ActiveWorkspace?.HandleKeyDown(e.Key, ctrl, shift);
     }
 

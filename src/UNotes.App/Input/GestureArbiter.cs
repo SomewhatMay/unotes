@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using UNotes.Core.Settings;
 
 namespace UNotes.App.Input;
 
@@ -28,6 +29,7 @@ public readonly struct ArbitratedAction
     public readonly float TiltY;
     public readonly float ZoomFactor;
     public readonly long TimestampUs;
+    public readonly PenButtonAction PenOverride;
 
     public ArbitratedAction(
         ArbiterActionKind kind,
@@ -39,7 +41,8 @@ public readonly struct ArbitratedAction
         float tiltX = 0,
         float tiltY = 0,
         float zoomFactor = 1.0f,
-        long timestampUs = 0)
+        long timestampUs = 0,
+        PenButtonAction penOverride = PenButtonAction.None)
     {
         Kind = kind;
         ScreenX = screenX;
@@ -51,6 +54,7 @@ public readonly struct ArbitratedAction
         TiltY = tiltY;
         ZoomFactor = zoomFactor;
         TimestampUs = timestampUs;
+        PenOverride = penOverride;
     }
 }
 
@@ -62,6 +66,8 @@ public sealed class GestureArbiter
 {
     private uint? _activeInkPointerId;
     private bool _activeInkIsEraser;
+    private PenButtonAction _activePenOverride;
+    private bool _activePenPanning;
     private uint? _activeMousePanPointerId;
     private float _lastPanX;
     private float _lastPanY;
@@ -77,6 +83,8 @@ public sealed class GestureArbiter
     public bool IsPenToolEraser { get; set; }
     public bool IsSpaceHeld { get; set; }
     public bool IsReadOnly { get; set; }
+    public PenButtonAction PenButton1Action { get; set; } = PenButtonAction.Eraser;
+    public PenButtonAction PenButton2Action { get; set; } = PenButtonAction.Lasso;
 
     public ArbitratedAction Process(in RawInputSample s)
     {
@@ -115,8 +123,48 @@ public sealed class GestureArbiter
             {
                 return ProcessReadOnlyDrag(in s);
             }
-            bool erase = IsPenToolEraser || s.IsEraserTail || s.IsBarrelButtonPressed;
-            return ProcessInkOrErasePointer(in s, erase);
+
+            if (s.Action == PointerAction.Pressed)
+            {
+                PenButtonAction overrideAction = s.IsBarrelButtonPressed
+                    ? PenButton1Action
+                    : (s.IsEraserTail ? PenButton2Action : PenButtonAction.None);
+
+                if (overrideAction == PenButtonAction.Pan)
+                {
+                    _activePenPanning = true;
+                    _activeMousePanPointerId = s.PointerId;
+                    _lastPanX = s.ScreenX;
+                    _lastPanY = s.ScreenY;
+                    return default;
+                }
+
+                _activePenPanning = false;
+                _activePenOverride = overrideAction;
+                bool erase = overrideAction == PenButtonAction.Eraser ||
+                             (overrideAction == PenButtonAction.None && IsPenToolEraser);
+                return ProcessInkOrErasePointer(in s, erase, overrideAction);
+            }
+
+            if (_activePenPanning && _activeMousePanPointerId == s.PointerId)
+            {
+                if (s.Action == PointerAction.Moved)
+                {
+                    float dx = s.ScreenX - _lastPanX;
+                    float dy = s.ScreenY - _lastPanY;
+                    _lastPanX = s.ScreenX;
+                    _lastPanY = s.ScreenY;
+                    return new ArbitratedAction(ArbiterActionKind.PanDelta, deltaX: dx, deltaY: dy, timestampUs: s.TimestampUs);
+                }
+                if (s.Action == PointerAction.Released)
+                {
+                    _activePenPanning = false;
+                    _activeMousePanPointerId = null;
+                    return default;
+                }
+            }
+
+            return ProcessInkOrErasePointer(in s, _activeInkIsEraser, _activePenOverride);
         }
 
         // Mouse
@@ -187,12 +235,15 @@ public sealed class GestureArbiter
         _activeTouches.Clear();
         _inTwoFingerGesture = false;
         _activeMousePanPointerId = null;
+        _activePenPanning = false;
         if (_activeInkPointerId.HasValue)
         {
             bool wasErase = _activeInkIsEraser;
+            var prevOverride = _activePenOverride;
             _activeInkPointerId = null;
             _activeInkIsEraser = false;
-            return new ArbitratedAction(wasErase ? ArbiterActionKind.EraseEnd : ArbiterActionKind.DrawCancel);
+            _activePenOverride = PenButtonAction.None;
+            return new ArbitratedAction(wasErase ? ArbiterActionKind.EraseEnd : ArbiterActionKind.DrawCancel, penOverride: prevOverride);
         }
         return default;
     }
@@ -205,44 +256,50 @@ public sealed class GestureArbiter
         if (_activeMousePanPointerId == pointerId)
         {
             _activeMousePanPointerId = null;
+            _activePenPanning = false;
         }
 
         if (_activeInkPointerId == pointerId)
         {
             bool wasErase = _activeInkIsEraser;
+            var prevOverride = _activePenOverride;
             _activeInkPointerId = null;
             _activeInkIsEraser = false;
-            return new ArbitratedAction(wasErase ? ArbiterActionKind.EraseEnd : ArbiterActionKind.DrawCancel, timestampUs: timestampUs);
+            _activePenOverride = PenButtonAction.None;
+            return new ArbitratedAction(wasErase ? ArbiterActionKind.EraseEnd : ArbiterActionKind.DrawCancel, timestampUs: timestampUs, penOverride: prevOverride);
         }
 
         return default;
     }
 
-    private ArbitratedAction ProcessInkOrErasePointer(in RawInputSample s, bool erase)
+    private ArbitratedAction ProcessInkOrErasePointer(in RawInputSample s, bool erase, PenButtonAction penOverride = PenButtonAction.None)
     {
         switch (s.Action)
         {
             case PointerAction.Pressed:
                 _activeInkPointerId = s.PointerId;
                 _activeInkIsEraser = erase;
+                _activePenOverride = penOverride;
                 return new ArbitratedAction(
                     erase ? ArbiterActionKind.EraseStart : ArbiterActionKind.DrawStart,
-                    s.ScreenX, s.ScreenY, pressure: s.Pressure, tiltX: s.TiltX, tiltY: s.TiltY, timestampUs: s.TimestampUs);
+                    s.ScreenX, s.ScreenY, pressure: s.Pressure, tiltX: s.TiltX, tiltY: s.TiltY, timestampUs: s.TimestampUs, penOverride: penOverride);
 
             case PointerAction.Moved:
                 if (_activeInkPointerId != s.PointerId) return default;
                 return new ArbitratedAction(
                     _activeInkIsEraser ? ArbiterActionKind.EraseMove : ArbiterActionKind.DrawMove,
-                    s.ScreenX, s.ScreenY, pressure: s.Pressure, tiltX: s.TiltX, tiltY: s.TiltY, timestampUs: s.TimestampUs);
+                    s.ScreenX, s.ScreenY, pressure: s.Pressure, tiltX: s.TiltX, tiltY: s.TiltY, timestampUs: s.TimestampUs, penOverride: _activePenOverride);
 
             case PointerAction.Released:
                 if (_activeInkPointerId != s.PointerId) return default;
                 bool wasErase = _activeInkIsEraser;
+                var prevOverride = _activePenOverride;
                 _activeInkPointerId = null;
                 _activeInkIsEraser = false;
+                _activePenOverride = PenButtonAction.None;
                 return new ArbitratedAction(
                     wasErase ? ArbiterActionKind.EraseEnd : ArbiterActionKind.DrawEnd,
-                    s.ScreenX, s.ScreenY, pressure: s.Pressure, tiltX: s.TiltX, tiltY: s.TiltY, timestampUs: s.TimestampUs);
+                    s.ScreenX, s.ScreenY, pressure: s.Pressure, tiltX: s.TiltX, tiltY: s.TiltY, timestampUs: s.TimestampUs, penOverride: prevOverride);
 
             default:
                 return default;

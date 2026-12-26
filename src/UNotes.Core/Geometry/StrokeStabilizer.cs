@@ -8,9 +8,10 @@ namespace UNotes.Core.Geometry;
 /// </summary>
 public sealed class StrokeStabilizer
 {
-    private readonly double _minCutoff;
-    private readonly double _beta;
+    private double _minCutoff;
+    private double _beta;
     private readonly double _dCutoff;
+    private bool _enabled = true;
 
     private bool _hasPrev;
     private double _prevX;
@@ -27,6 +28,13 @@ public sealed class StrokeStabilizer
         _dCutoff = dCutoff;
     }
 
+    public void Configure(double minCutoff, double beta, bool enabled = true)
+    {
+        _minCutoff = Math.Max(0.5, minCutoff);
+        _beta = Math.Max(0.0, beta);
+        _enabled = enabled;
+    }
+
     public void Reset()
     {
         _hasPrev = false;
@@ -36,6 +44,11 @@ public sealed class StrokeStabilizer
 
     public (double X, double Y, float Pressure) Filter(double x, double y, float pressure, long timestampUs)
     {
+        if (!_enabled)
+        {
+            return (x, y, Math.Clamp(pressure, 0f, 1f));
+        }
+
         if (!_hasPrev)
         {
             _hasPrev = true;
