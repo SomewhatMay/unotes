@@ -80,6 +80,10 @@
                         <MenuFlyoutItem x:Name="CtxInsertImage" Text="Insert Image..." Click="OnInsertImageClick" />
                         <MenuFlyoutItem x:Name="CtxAddTextBox" Text="Add Text Box" Click="OnToolTextBoxClick" />
                         <MenuFlyoutItem x:Name="CtxAddPageEnd" Text="Add Page at End" Click="OnAddPageEndClick" />
+                        <MenuFlyoutItem x:Name="CtxDuplicatePage" Text="Duplicate Current Page" Click="OnDuplicateCurrentPageClick" />
+                        <MenuFlyoutItem x:Name="CtxRotatePage" Text="Rotate Page 90°" Click="OnRotateCurrentPageClick" />
+                        <MenuFlyoutItem x:Name="CtxBookmarkPage" Text="Toggle Page Bookmark" Click="OnCtxBookmarkPageClick" />
+                        <MenuFlyoutItem x:Name="CtxDeletePage" Text="Delete Current Page" Foreground="{ThemeResource AppDangerBrush}" Click="OnCtxDeletePageClick" />
                         <MenuFlyoutSeparator />
                         <MenuFlyoutItem Text="Fit to Width" Click="OnFitWidthClick" />
                         <MenuFlyoutItem Text="Reset Zoom (100%)" Click="OnResetZoom100Click" />
@@ -149,35 +153,22 @@
                     </StackPanel>
                 </Border>
 
-                <!-- Physical Page-End Quick Action Bar (anchored 14 DIPs below AnchorPageWorldRect) -->
-                <Border
+                <!-- Compact + Add Page Button in the 24-DIP Crack Between Pages -->
+                <Button
                     x:Name="PageFooterBar"
                     AutomationProperties.AutomationId="PageFooterBar"
                     Visibility="Collapsed"
-                    Padding="8,4"
+                    Width="24"
+                    Height="24"
+                    Padding="0"
                     CornerRadius="12"
-                    Background="{ThemeResource AppSurfaceTranslucentBrush}"
-                    BorderBrush="{ThemeResource AppBorderHairlineBrush}"
-                    BorderThickness="1">
-                    <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                        <Button Padding="9,4" CornerRadius="8" FontSize="12" Background="Transparent" BorderThickness="0" ToolTipService.ToolTip="Add New Page at End" Click="OnAddPageEndClick">
-                            <StackPanel Orientation="Horizontal" Spacing="5">
-                                <FontIcon Glyph="&#xE710;" FontSize="11" Foreground="{ThemeResource AppAccentTextBrush}" />
-                                <TextBlock Text="Add Page" FontWeight="Medium" Foreground="{ThemeResource AppTextPrimaryBrush}" />
-                            </StackPanel>
-                        </Button>
-                        <Border Width="1" Height="16" Background="{ThemeResource AppBorderHairlineBrush}" Margin="2,0" />
-                        <Button Padding="8,4" CornerRadius="8" FontSize="12" Background="Transparent" BorderThickness="0" Foreground="{ThemeResource AppTextSecondaryBrush}" Content="Duplicate" ToolTipService.ToolTip="Duplicate Current Page" Click="OnDuplicateCurrentPageClick" />
-                        <Button Padding="8,4" CornerRadius="8" FontSize="12" Background="Transparent" BorderThickness="0" Foreground="{ThemeResource AppTextSecondaryBrush}" Content="Rotate 90°" ToolTipService.ToolTip="Rotate Current Page 90°" Click="OnRotateCurrentPageClick" />
-                        <Button x:Name="BtnFooterBookmark" Padding="8,4" CornerRadius="8" FontSize="12" Background="Transparent" BorderThickness="0" Foreground="{ThemeResource AppTextSecondaryBrush}" ToolTipService.ToolTip="Bookmark Current Page" Click="OnFooterBookmarkClick">
-                            <StackPanel Orientation="Horizontal" Spacing="4">
-                                <TextBlock x:Name="TxtFooterBookmarkStar" Text="☆" FontSize="12" />
-                                <TextBlock Text="Bookmark" />
-                            </StackPanel>
-                        </Button>
-                        <Button x:Name="BtnFooterDelete" Padding="8,4" CornerRadius="8" FontSize="12" Background="Transparent" BorderThickness="0" Foreground="{ThemeResource AppDangerBrush}" Content="Delete" ToolTipService.ToolTip="Delete Current Page" Click="OnFooterDeletePageClick" />
-                    </StackPanel>
-                </Border>
+                    Background="{ThemeResource AppSurfaceElevatedBrush}"
+                    BorderBrush="{ThemeResource AppBorderStrongBrush}"
+                    BorderThickness="1"
+                    ToolTipService.ToolTip="Add Page After"
+                    Click="OnCrackAddPageClick">
+                    <FontIcon Glyph="&#xE710;" FontSize="11" Foreground="{ThemeResource AppTextPrimaryBrush}" />
+                </Button>
             </Canvas>
 
             <!-- Bidirectional Vertical & Horizontal Canvas ScrollBars (FixedPages mode) -->
@@ -205,7 +196,7 @@
                 LargeChange="240"
                 ValueChanged="OnHorizontalScrollBarValueChanged" />
 
-            <!-- Zone 1: Slim Arc x GoodNotes Top Header Bar (Height 42) -->
+            <!-- Zone 1: Slim Top Header Bar (Height 42) -->
             <Border
                 x:Name="TopHeaderBar"
                 Height="42"
@@ -321,6 +312,18 @@
                         </Button>
 
                         <Button
+                            x:Name="BtnFullScreen"
+                            AutomationProperties.AutomationId="BtnFullScreen"
+                            Padding="7,5"
+                            CornerRadius="8"
+                            BorderThickness="0"
+                            Background="Transparent"
+                            ToolTipService.ToolTip="Full Screen (F11)"
+                            Click="OnFullScreenClick">
+                            <FontIcon x:Name="FullScreenIcon" Glyph="&#xE740;" FontSize="14" Foreground="{ThemeResource AppTextSecondaryBrush}" />
+                        </Button>
+
+                        <Button
                             x:Name="BtnMoreMenu"
                             AutomationProperties.AutomationId="BtnMoreMenu"
                             Padding="7,5"
@@ -401,6 +404,28 @@
                 </Grid>
             </Border>
 
+            <!-- Floating Exit Full Screen Button (top-right, visible only in Full-Screen mode) -->
+            <Button
+                x:Name="BtnExitFullScreen"
+                AutomationProperties.AutomationId="BtnExitFullScreen"
+                Visibility="Collapsed"
+                HorizontalAlignment="Right"
+                VerticalAlignment="Top"
+                Margin="0,14,16,0"
+                Height="32"
+                Padding="10,0"
+                CornerRadius="10"
+                Background="{ThemeResource AppSurfaceTranslucentBrush}"
+                BorderBrush="{ThemeResource AppBorderHairlineBrush}"
+                BorderThickness="1"
+                ToolTipService.ToolTip="Exit Full Screen (F11 or Esc)"
+                Click="OnExitFullScreenClick">
+                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <FontIcon Glyph="&#xE73F;" FontSize="13" Foreground="{ThemeResource AppTextPrimaryBrush}" />
+                    <TextBlock Text="Exit Full Screen" FontSize="12" FontWeight="Medium" Foreground="{ThemeResource AppTextPrimaryBrush}" />
+                </StackPanel>
+            </Button>
+
             <!-- Zone 2: Minimalist Centered Floating Tool Dock (Daily Essentials Only) -->
             <Border
                 x:Name="FloatingToolbar"
@@ -418,12 +443,13 @@
                     HorizontalScrollBarVisibility="Hidden"
                     VerticalScrollMode="Disabled"
                     VerticalScrollBarVisibility="Disabled">
-                    <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                         <!-- Undo / Redo -->
                         <Button
                             x:Name="BtnUndo"
                             AutomationProperties.AutomationId="BtnUndo"
-                            Padding="6,5"
+                            Height="32"
+                            Padding="8,0"
                             CornerRadius="8"
                             Background="Transparent"
                             BorderThickness="0"
@@ -435,7 +461,8 @@
                         <Button
                             x:Name="BtnRedo"
                             AutomationProperties.AutomationId="BtnRedo"
-                            Padding="6,5"
+                            Height="32"
+                            Padding="8,0"
                             CornerRadius="8"
                             Background="Transparent"
                             BorderThickness="0"
@@ -446,14 +473,15 @@
                         </Button>
 
                         <!-- Primary Editing Tools Group (hidden in Read-Only mode) -->
-                        <StackPanel x:Name="EditingToolsPanel" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
-                            <Border Width="1" Height="20" Background="{ThemeResource AppBorderHairlineBrush}" Margin="4,0" />
+                        <StackPanel x:Name="EditingToolsPanel" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                            <Border Width="1" Height="18" Background="{ThemeResource AppBorderHairlineBrush}" Margin="4,0" VerticalAlignment="Center" />
 
                             <!-- Pen Selector with Brush Suite Popover -->
                             <SplitButton
                                 x:Name="BtnPen"
                                 AutomationProperties.AutomationId="ToolPen"
-                                Padding="6,5"
+                                Height="32"
+                                Padding="6,0"
                                 CornerRadius="8"
                                 ToolTipService.ToolTip="Pen (Fountain, Ball, Brush, Pencil — Hold ~450ms to snap shapes)"
                                 Click="OnToolPenClick">
@@ -472,7 +500,8 @@
                             <SplitButton
                                 x:Name="BtnHighlighter"
                                 AutomationProperties.AutomationId="ToolHighlighter"
-                                Padding="6,5"
+                                Height="32"
+                                Padding="6,0"
                                 CornerRadius="8"
                                 ToolTipService.ToolTip="Highlighter (click chevron for Straight-Line Snap)"
                                 Click="OnToolHighlighterClick">
@@ -497,7 +526,8 @@
                             <SplitButton
                                 x:Name="BtnStrokeEraser"
                                 AutomationProperties.AutomationId="ToolStrokeEraser"
-                                Padding="6,5"
+                                Height="32"
+                                Padding="6,0"
                                 CornerRadius="8"
                                 ToolTipService.ToolTip="Eraser (Stroke / Precision / Highlighter Only)"
                                 Click="OnToolStrokeEraserSplitClick">
@@ -542,7 +572,8 @@
                             <SplitButton
                                 x:Name="BtnLasso"
                                 AutomationProperties.AutomationId="ToolLasso"
-                                Padding="6,5"
+                                Height="32"
+                                Padding="6,0"
                                 CornerRadius="8"
                                 ToolTipService.ToolTip="Freehand Lasso (Move, Resize, Rotate, Recolor, Copy/Paste)"
                                 Click="OnToolLassoClick">
@@ -565,7 +596,8 @@
                             <Button
                                 x:Name="BtnSelectMove"
                                 AutomationProperties.AutomationId="ToolSelectMove"
-                                Padding="6,5"
+                                Height="32"
+                                Padding="8,0"
                                 CornerRadius="8"
                                 Background="Transparent"
                                 BorderThickness="0"
@@ -574,7 +606,7 @@
                                 <FontIcon Glyph="&#xE7C2;" FontSize="14" />
                             </Button>
 
-                            <Border Width="1" Height="20" Background="{ThemeResource AppBorderHairlineBrush}" Margin="4,0" />
+                            <Border Width="1" Height="18" Background="{ThemeResource AppBorderHairlineBrush}" Margin="4,0" VerticalAlignment="Center" />
 
                             <!-- 3 Quick-Access Color Preset Dots + ColorPicker/HEX -->
                             <Button
@@ -582,6 +614,7 @@
                                 AutomationProperties.AutomationId="ColorPreset0"
                                 Width="28" Height="28" Padding="0" CornerRadius="14"
                                 Background="Transparent" BorderThickness="0"
+                                VerticalAlignment="Center"
                                 ToolTipService.ToolTip="Color Preset 1"
                                 Click="OnColorPreset0Click">
                                 <Border x:Name="ColorRing0" Width="24" Height="24" CornerRadius="12" BorderThickness="2" BorderBrush="{ThemeResource AppAccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -593,6 +626,7 @@
                                 AutomationProperties.AutomationId="ColorPreset1"
                                 Width="28" Height="28" Padding="0" CornerRadius="14"
                                 Background="Transparent" BorderThickness="0"
+                                VerticalAlignment="Center"
                                 ToolTipService.ToolTip="Color Preset 2"
                                 Click="OnColorPreset1Click">
                                 <Border x:Name="ColorRing1" Width="24" Height="24" CornerRadius="12" BorderThickness="2" BorderBrush="Transparent" HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -604,6 +638,7 @@
                                 AutomationProperties.AutomationId="ColorPreset2"
                                 Width="28" Height="28" Padding="0" CornerRadius="14"
                                 Background="Transparent" BorderThickness="0"
+                                VerticalAlignment="Center"
                                 ToolTipService.ToolTip="Color Preset 3"
                                 Click="OnColorPreset2Click">
                                 <Border x:Name="ColorRing2" Width="24" Height="24" CornerRadius="12" BorderThickness="2" BorderBrush="Transparent" HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -613,8 +648,9 @@
                             <Button
                                 x:Name="BtnColorPicker"
                                 AutomationProperties.AutomationId="BtnColorPicker"
-                                Width="26" Height="26" Padding="0" CornerRadius="13"
+                                Width="28" Height="28" Padding="0" CornerRadius="8"
                                 Background="Transparent" BorderThickness="0"
+                                VerticalAlignment="Center"
                                 ToolTipService.ToolTip="Custom Color / HEX">
                                 <FontIcon Glyph="&#xE790;" FontSize="12" />
                                 <Button.Flyout>
@@ -633,25 +669,25 @@
                                 </Button.Flyout>
                             </Button>
 
-                            <Border Width="1" Height="20" Background="{ThemeResource AppBorderHairlineBrush}" Margin="4,0" />
+                            <Border Width="1" Height="18" Background="{ThemeResource AppBorderHairlineBrush}" Margin="4,0" VerticalAlignment="Center" />
 
                             <!-- 3 Quick-Access Thickness Presets + Slider -->
-                            <Button x:Name="BtnThickness0" AutomationProperties.AutomationId="ThicknessPreset0" Width="28" Height="28" Padding="0" CornerRadius="8" Background="Transparent" BorderThickness="0" ToolTipService.ToolTip="Thin" Click="OnThickness0Click">
+                            <Button x:Name="BtnThickness0" AutomationProperties.AutomationId="ThicknessPreset0" Width="28" Height="28" Padding="0" CornerRadius="8" Background="Transparent" BorderThickness="0" VerticalAlignment="Center" ToolTipService.ToolTip="Thin" Click="OnThickness0Click">
                                 <Border x:Name="ThicknessRing0" Width="24" Height="24" CornerRadius="7" BorderThickness="2" BorderBrush="Transparent" HorizontalAlignment="Center" VerticalAlignment="Center">
                                     <Ellipse Width="5" Height="5" Fill="{ThemeResource AppTextPrimaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                 </Border>
                             </Button>
-                            <Button x:Name="BtnThickness1" AutomationProperties.AutomationId="ThicknessPreset1" Width="28" Height="28" Padding="0" CornerRadius="8" Background="Transparent" BorderThickness="0" ToolTipService.ToolTip="Medium" Click="OnThickness1Click">
+                            <Button x:Name="BtnThickness1" AutomationProperties.AutomationId="ThicknessPreset1" Width="28" Height="28" Padding="0" CornerRadius="8" Background="Transparent" BorderThickness="0" VerticalAlignment="Center" ToolTipService.ToolTip="Medium" Click="OnThickness1Click">
                                 <Border x:Name="ThicknessRing1" Width="24" Height="24" CornerRadius="7" BorderThickness="2" BorderBrush="{ThemeResource AppAccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center">
                                     <Ellipse Width="8" Height="8" Fill="{ThemeResource AppTextPrimaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                 </Border>
                             </Button>
-                            <Button x:Name="BtnThickness2" AutomationProperties.AutomationId="ThicknessPreset2" Width="28" Height="28" Padding="0" CornerRadius="8" Background="Transparent" BorderThickness="0" ToolTipService.ToolTip="Thick" Click="OnThickness2Click">
+                            <Button x:Name="BtnThickness2" AutomationProperties.AutomationId="ThicknessPreset2" Width="28" Height="28" Padding="0" CornerRadius="8" Background="Transparent" BorderThickness="0" VerticalAlignment="Center" ToolTipService.ToolTip="Thick" Click="OnThickness2Click">
                                 <Border x:Name="ThicknessRing2" Width="24" Height="24" CornerRadius="7" BorderThickness="2" BorderBrush="Transparent" HorizontalAlignment="Center" VerticalAlignment="Center">
                                     <Ellipse Width="12" Height="12" Fill="{ThemeResource AppTextPrimaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                 </Border>
                             </Button>
-                            <Button Padding="5,5" CornerRadius="8" Background="Transparent" BorderThickness="0" ToolTipService.ToolTip="Adjust Thickness">
+                            <Button Width="28" Height="28" Padding="0" CornerRadius="8" Background="Transparent" BorderThickness="0" VerticalAlignment="Center" ToolTipService.ToolTip="Adjust Thickness">
                                 <FontIcon Glyph="&#xE9E9;" FontSize="12" />
                                 <Button.Flyout>
                                     <Flyout FlyoutPresenterStyle="{StaticResource UnifiedFlyoutPresenterStyle}">
@@ -664,13 +700,14 @@
                             </Button>
                         </StackPanel>
 
-                        <Border Width="1" Height="20" Background="{ThemeResource AppBorderHairlineBrush}" Margin="4,0" />
+                        <Border Width="1" Height="18" Background="{ThemeResource AppBorderHairlineBrush}" Margin="4,0" VerticalAlignment="Center" />
 
                         <!-- Expand / Collapse Secondary Tool Shelf -->
                         <ToggleButton
                             x:Name="TglExpandTools"
                             AutomationProperties.AutomationId="ToggleExpandTools"
-                            Padding="7,5"
+                            Height="32"
+                            Padding="8,0"
                             CornerRadius="8"
                             Background="Transparent"
                             BorderThickness="0"
@@ -696,19 +733,26 @@
                 BorderThickness="1">
                 <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                     <StackPanel x:Name="SecondaryEditingToolsPanel" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                        <!-- Shapes Tool (+ Fill Color toggle popover) -->
+                        <!-- Shapes Tool (Direct Shapes + Auto-Snap + Fill Color toggle popover) -->
                         <SplitButton
                             x:Name="BtnShapes"
                             AutomationProperties.AutomationId="ToolShapes"
-                            Padding="6,5"
+                            Height="32"
+                            Padding="6,0"
                             CornerRadius="8"
-                            ToolTipService.ToolTip="Shapes (Line, Circle, Ellipse, Triangle, Rectangle)"
+                            ToolTipService.ToolTip="Shapes (Auto-Snap, Line, Rectangle, Circle, Triangle)"
                             Click="OnToolShapesClick">
                             <FontIcon Glyph="&#xF158;" FontSize="14" />
                             <SplitButton.Flyout>
                                 <Flyout FlyoutPresenterStyle="{StaticResource UnifiedFlyoutPresenterStyle}">
-                                    <StackPanel Spacing="8" Width="210">
-                                        <TextBlock Text="Shapes Options" FontWeight="SemiBold" FontSize="13" Foreground="{ThemeResource AppTextPrimaryBrush}" />
+                                    <StackPanel Spacing="6" Width="220">
+                                        <TextBlock Text="Shape Mode" FontWeight="SemiBold" FontSize="13" Foreground="{ThemeResource AppTextPrimaryBrush}" />
+                                        <Button x:Name="BtnShapeAutoSnap" Content="Auto-Snap (Freehand)" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" CornerRadius="8" Click="OnSelectShapeAutoSnapClick" />
+                                        <Button x:Name="BtnShapeLine" Content="Line" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" CornerRadius="8" Click="OnSelectShapeLineClick" />
+                                        <Button x:Name="BtnShapeRect" Content="Rectangle / Square" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" CornerRadius="8" Click="OnSelectShapeRectClick" />
+                                        <Button x:Name="BtnShapeCircle" Content="Circle / Ellipse" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" CornerRadius="8" Click="OnSelectShapeCircleClick" />
+                                        <Button x:Name="BtnShapeTriangle" Content="Triangle" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" CornerRadius="8" Click="OnSelectShapeTriangleClick" />
+                                        <Border Height="1" Background="{ThemeResource AppBorderHairlineBrush}" Margin="0,2" />
                                         <ToggleSwitch
                                             x:Name="TglShapeFill"
                                             Header="Fill Closed Shapes"
@@ -724,7 +768,8 @@
                         <Button
                             x:Name="BtnTextBox"
                             AutomationProperties.AutomationId="ToolTextBox"
-                            Padding="6,5"
+                            Height="32"
+                            Padding="8,0"
                             CornerRadius="8"
                             Background="Transparent"
                             BorderThickness="0"
@@ -737,7 +782,8 @@
                         <Button
                             x:Name="BtnInsertImage"
                             AutomationProperties.AutomationId="BtnInsertImage"
-                            Padding="6,5"
+                            Height="32"
+                            Padding="8,0"
                             CornerRadius="8"
                             Background="Transparent"
                             BorderThickness="0"
@@ -750,7 +796,8 @@
                         <Button
                             x:Name="BtnTape"
                             AutomationProperties.AutomationId="ToolTape"
-                            Padding="6,5"
+                            Height="32"
+                            Padding="8,0"
                             CornerRadius="8"
                             Background="Transparent"
                             BorderThickness="0"
@@ -766,7 +813,8 @@
                         <SplitButton
                             x:Name="BtnLaser"
                             AutomationProperties.AutomationId="ToolLaser"
-                            Padding="6,5"
+                            Height="32"
+                            Padding="6,0"
                             CornerRadius="8"
                             ToolTipService.ToolTip="Laser Pointer (Dot or Smooth Glowing Trail)"
                             Click="OnToolLaserClick">
@@ -779,11 +827,12 @@
                             </SplitButton.Flyout>
                         </SplitButton>
 
-                        <!-- On-Screen Ruler & Protractor Toggle (Pixlr-style global angle guide) -->
+                        <!-- On-Screen Ruler & Protractor Toggle (Global angle guide) -->
                         <ToggleButton
                             x:Name="TglRuler"
                             AutomationProperties.AutomationId="ToolRuler"
-                            Padding="6,5"
+                            Height="32"
+                            Padding="8,0"
                             CornerRadius="8"
                             Background="Transparent"
                             BorderThickness="0"
@@ -796,7 +845,8 @@
                         <Button
                             x:Name="BtnElements"
                             AutomationProperties.AutomationId="ToolElements"
-                            Padding="6,5"
+                            Height="32"
+                            Padding="8,0"
                             CornerRadius="8"
                             Background="Transparent"
                             BorderThickness="0"
@@ -817,50 +867,51 @@
                             </Button.Flyout>
                         </Button>
 
-                        <Border Width="1" Height="20" Background="{ThemeResource AppBorderHairlineBrush}" Margin="2,0" />
+                        <Border Width="1" Height="18" Background="{ThemeResource AppBorderHairlineBrush}" Margin="4,0" VerticalAlignment="Center" />
 
                         <!-- Compact 1-Tap Favorite Pen Slots -->
-                        <StackPanel Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                             <Button
                                 x:Name="BtnFavoritePenSlot0"
                                 AutomationProperties.AutomationId="FavoritePenSlot0"
-                                Height="24"
-                                MinWidth="24"
-                                Padding="5,0"
-                                CornerRadius="12"
+                                Height="28"
+                                MinWidth="28"
+                                Padding="7,0"
+                                CornerRadius="14"
                                 Background="{ThemeResource AppSurfaceSubtleBrush}"
                                 BorderBrush="{ThemeResource AppBorderHairlineBrush}"
                                 BorderThickness="1"
                                 ToolTipService.ToolTip="Favorite Pen 1 (right-click to replace/remove)"
                                 Click="OnFavoritePenSlot0Click">
-                                <StackPanel Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                                     <Ellipse x:Name="FavDot0" Width="10" Height="10" Fill="#1A1A2E" Stroke="{ThemeResource AppBorderStrongBrush}" StrokeThickness="1" />
-                                    <TextBlock x:Name="FavLabel0" Text="F" FontSize="10" FontWeight="SemiBold" Foreground="{ThemeResource AppTextPrimaryBrush}" />
+                                    <TextBlock x:Name="FavLabel0" Text="F" FontSize="10.5" FontWeight="SemiBold" Foreground="{ThemeResource AppTextPrimaryBrush}" />
                                 </StackPanel>
                             </Button>
-                            <StackPanel x:Name="FavoritePenExtraSlotsHost" Orientation="Horizontal" Spacing="3" VerticalAlignment="Center" />
+                            <StackPanel x:Name="FavoritePenExtraSlotsHost" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" />
                             <Button
                                 x:Name="BtnPinFavoritePen"
-                                Width="22"
-                                Height="22"
+                                Width="28"
+                                Height="28"
                                 Padding="0"
-                                CornerRadius="11"
+                                CornerRadius="14"
                                 Background="Transparent"
                                 BorderThickness="0"
                                 ToolTipService.ToolTip="Pin Current Pen + Color + Width as Favorite (max 5)"
                                 Click="OnPinFavoritePenClick">
-                                <FontIcon Glyph="&#xE710;" FontSize="10" />
+                                <FontIcon Glyph="&#xE710;" FontSize="11" />
                             </Button>
                         </StackPanel>
 
-                        <Border Width="1" Height="20" Background="{ThemeResource AppBorderHairlineBrush}" Margin="2,0" />
+                        <Border Width="1" Height="18" Background="{ThemeResource AppBorderHairlineBrush}" Margin="4,0" VerticalAlignment="Center" />
                     </StackPanel>
 
                     <!-- Zoom Window Toggle -->
                     <ToggleButton
                         x:Name="TglZoomWindow"
                         AutomationProperties.AutomationId="ToggleZoomWindow"
-                        Padding="6,5"
+                        Height="32"
+                        Padding="8,0"
                         CornerRadius="8"
                         Background="Transparent"
                         BorderThickness="0"

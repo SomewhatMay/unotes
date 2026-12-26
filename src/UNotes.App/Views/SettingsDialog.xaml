@@ -51,7 +51,7 @@
                 <ComboBox x:Name="CmbPenButton1" Header="Button 1 (Upper / Barrel Button)" HorizontalAlignment="Stretch" />
                 <ComboBox x:Name="CmbPenButton2" Header="Button 2 (Closer-to-Tip / Secondary Button)" HorizontalAlignment="Stretch" />
                 <TextBlock
-                    Text="Defaults: closer-to-tip button erases, upper button activates temporary Lasso (OneNote-style), returning to your previous tool on release."
+                    Text="Defaults: closer-to-tip button erases, upper button activates temporary Lasso, returning to your previous tool on release."
                     FontSize="11.5"
                     Foreground="{ThemeResource AppTextMutedBrush}"
                     TextWrapping="Wrap" />

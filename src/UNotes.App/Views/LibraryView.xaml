@@ -10,7 +10,7 @@
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
 
-        <!-- Arc x GoodNotes Left Sidebar -->
+        <!-- Left Navigation Sidebar -->
         <Border
             Grid.Column="0"
             Background="{ThemeResource AppSidebarBgBrush}"

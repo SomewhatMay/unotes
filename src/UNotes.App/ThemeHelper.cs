@@ -53,19 +53,18 @@ public static class ThemeHelper
             var tb = appWindow.TitleBar;
             if (dark)
             {
-                var bg = Color.FromArgb(255, 17, 19, 26);         // #11131A
                 var fg = Color.FromArgb(255, 241, 245, 249);      // #F1F5F9
                 var muted = Color.FromArgb(255, 123, 136, 158);
                 var hoverBg = Color.FromArgb(255, 38, 43, 59);
                 var pressBg = Color.FromArgb(255, 50, 56, 76);
 
-                tb.BackgroundColor = bg;
+                tb.BackgroundColor = Colors.Transparent;
                 tb.ForegroundColor = fg;
-                tb.InactiveBackgroundColor = bg;
+                tb.InactiveBackgroundColor = Colors.Transparent;
                 tb.InactiveForegroundColor = muted;
-                tb.ButtonBackgroundColor = bg;
+                tb.ButtonBackgroundColor = Colors.Transparent;
                 tb.ButtonForegroundColor = fg;
-                tb.ButtonInactiveBackgroundColor = bg;
+                tb.ButtonInactiveBackgroundColor = Colors.Transparent;
                 tb.ButtonInactiveForegroundColor = muted;
                 tb.ButtonHoverBackgroundColor = hoverBg;
                 tb.ButtonHoverForegroundColor = fg;
@@ -74,19 +73,18 @@ public static class ThemeHelper
             }
             else
             {
-                var bg = Color.FromArgb(255, 243, 245, 250);      // #F3F5FA
                 var fg = Color.FromArgb(255, 15, 23, 42);         // #0F172A
                 var muted = Color.FromArgb(255, 100, 116, 139);
                 var hoverBg = Color.FromArgb(255, 226, 232, 240);
                 var pressBg = Color.FromArgb(255, 203, 213, 225);
 
-                tb.BackgroundColor = bg;
+                tb.BackgroundColor = Colors.Transparent;
                 tb.ForegroundColor = fg;
-                tb.InactiveBackgroundColor = bg;
+                tb.InactiveBackgroundColor = Colors.Transparent;
                 tb.InactiveForegroundColor = muted;
-                tb.ButtonBackgroundColor = bg;
+                tb.ButtonBackgroundColor = Colors.Transparent;
                 tb.ButtonForegroundColor = fg;
-                tb.ButtonInactiveBackgroundColor = bg;
+                tb.ButtonInactiveBackgroundColor = Colors.Transparent;
                 tb.ButtonInactiveForegroundColor = muted;
                 tb.ButtonHoverBackgroundColor = hoverBg;
                 tb.ButtonHoverForegroundColor = fg;

@@ -543,9 +543,11 @@ public sealed class TiledInkRenderer : IDisposable
             var visibleWorld = camera.GetVisibleWorldRect();
             double dpiScale = swapChain.Dpi / 96.0;
             bool isOneToOne = Math.Abs(camera.Zoom / lod - 1.0) < 1e-4;
-            double halfPxDip = 0.5 / Math.Max(0.5, dpiScale);
-            var safeTileSrcRect = new Rect(halfPxDip, halfPxDip, TileSize - 2.0 * halfPxDip, TileSize - 2.0 * halfPxDip);
+            var fullTileSrcRect = new Rect(0, 0, TileSize, TileSize);
 
+            // Disable per-primitive antialiasing while blitting contiguous physical-pixel-snapped tiles
+            // to prevent Direct2D edge-conflation dark seams at 512-DIP tile boundaries.
+            ds.Antialiasing = CanvasAntialiasing.Aliased;
             foreach (var tileKey in TileKey.EnumerateIntersectingTiles(0, visibleWorld, lod))
             {
                 if (!_tileCache.TryGet(tileKey, out var layers))
@@ -558,18 +560,13 @@ public sealed class TiledInkRenderer : IDisposable
                 var dest = TileLayoutMath.ComputeContiguousTileDestRect(
                     tileWorld, camera.WorldX, camera.WorldY, camera.Zoom, dpiScale);
 
-                if (isOneToOne)
-                {
-                    ds.DrawImage(layers.CompositeLayer, new Vector2((float)dest.X, (float)dest.Y));
-                }
-                else
-                {
-                    // Contiguous Math.Round physical-pixel edges + Linear interpolation with 0.5px inset
-                    // eliminates 1px vertical/horizontal tile seams at 512-DIP boundaries across all DPIs/zooms.
-                    var destRect = new Rect(dest.X, dest.Y, dest.Width, dest.Height);
-                    ds.DrawImage(layers.CompositeLayer, destRect, safeTileSrcRect, 1.0f, CanvasImageInterpolation.Linear);
-                }
+                var destRect = new Rect(dest.X, dest.Y, dest.Width, dest.Height);
+                var interp = isOneToOne
+                    ? CanvasImageInterpolation.NearestNeighbor
+                    : CanvasImageInterpolation.Linear;
+                ds.DrawImage(layers.CompositeLayer, destRect, fullTileSrcRect, 1.0f, interp);
             }
+            ds.Antialiasing = CanvasAntialiasing.Antialiased;
 
             // Hot Vector Ring: identical analytical vector path to wet ink (0-pixel-diff on pen-up)
             for (int i = 0; i < _hotStrokes.Count; i++)

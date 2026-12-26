@@ -1,5 +1,6 @@
 using Microsoft.UI.Input;
 using Microsoft.UI.Text;
+using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
@@ -21,6 +22,8 @@ public sealed partial class MainWindow : Window
     private readonly Dictionary<Guid, TabViewItem> _openTabs = new();
     private readonly Dictionary<Guid, TabViewItem> _splitTabs = new();
     private bool _isDraggingSplitter;
+    private bool _isHoveringSplitter;
+    private bool _isFullScreen;
     private AppSettings _settings;
     private bool _diagnosticsStarted;
 
@@ -35,6 +38,18 @@ public sealed partial class MainWindow : Window
     {
         _options = options;
         InitializeComponent();
+
+        // Chrome-style continuous title bar merged with the TabView tab strip
+        ExtendsContentIntoTitleBar = true;
+        try
+        {
+            if (AppWindowTitleBar.IsCustomizationSupported())
+            {
+                AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
+            }
+        }
+        catch { }
+        SetTitleBar(AppTitleBarDragRegion);
 
         if (IsAutomatedDiagnosticsLaunch)
         {
@@ -56,8 +71,11 @@ public sealed partial class MainWindow : Window
         {
             ThemeHelper.SyncTitleBar(this, ThemeHelper.IsDark(RootSplitGrid, _settings.ThemeMode));
             PushCanvasBackdropToAllWorkspaces();
+            UpdateSplitterVisuals();
             if (SplitViewPane.Visibility == Visibility.Visible) RefreshSplitChooserList();
         };
+        RootSplitGrid.Loaded += (_, _) => UpdateTitleBarInsets();
+        RootSplitGrid.SizeChanged += (_, _) => UpdateTitleBarInsets();
 
         LibraryViewControl.Initialize(_store, this, _settings);
         LibraryViewControl.OpenNotebookRequested += OpenNotebookInTab;
@@ -216,7 +234,9 @@ public sealed partial class MainWindow : Window
         var workspace = new WorkspaceView(_store, doc, showHudByDefault, _settings);
         workspace.SettingsRequested += OpenSettingsDialogAsync;
         workspace.SplitViewRequested += ToggleSplitView;
+        workspace.FullScreenRequested += ToggleFullScreen;
         workspace.SettingsChanged += OnWorkspaceSettingsMutated;
+        if (_isFullScreen) workspace.SetFullScreenState(true);
 
         var tab = new TabViewItem
         {
@@ -364,6 +384,9 @@ public sealed partial class MainWindow : Window
         SplitPaneColumn.Width = new GridLength(1, GridUnitType.Star);
         SplitViewSplitter.Visibility = Visibility.Visible;
         SplitViewPane.Visibility = Visibility.Visible;
+        UpdateSplitterVisuals();
+        UpdateTitleBarInsets();
+        SetTabStripVisibility(SplitTabView, !_isFullScreen);
     }
 
     private void OpenDocumentInSplitView(Guid documentId)
@@ -380,7 +403,9 @@ public sealed partial class MainWindow : Window
         var secondary = new WorkspaceView(_store, doc, _settings.ShowTelemetryHudByDefault, _settings);
         secondary.SettingsRequested += OpenSettingsDialogAsync;
         secondary.SplitViewRequested += CloseSplitView;
+        secondary.FullScreenRequested += ToggleFullScreen;
         secondary.SettingsChanged += OnWorkspaceSettingsMutated;
+        if (_isFullScreen) secondary.SetFullScreenState(true);
 
         var tab = new TabViewItem
         {
@@ -552,14 +577,122 @@ public sealed partial class MainWindow : Window
         SplitPaneColumn.MinWidth = 0;
         SplitPaneColumn.Width = new GridLength(0);
         PrimaryPaneColumn.Width = new GridLength(1, GridUnitType.Star);
+        _isHoveringSplitter = false;
+        _isDraggingSplitter = false;
+        UpdateTitleBarInsets();
+    }
+
+    private void UpdateTitleBarInsets()
+    {
+        try
+        {
+            if (!AppWindowTitleBar.IsCustomizationSupported() || AppWindow == null) return;
+            double scale = RootSplitGrid.XamlRoot?.RasterizationScale ?? 1.0;
+            if (scale <= 0.1) scale = 1.0;
+            double leftInset = AppWindow.TitleBar.LeftInset / scale;
+            double rightInset = AppWindow.TitleBar.RightInset / scale;
+            bool splitOpen = SplitViewPane.Visibility == Visibility.Visible;
+
+            if (splitOpen)
+            {
+                AppTitleBarDragRegion.Margin = new Thickness(leftInset, 0, 0, 0);
+                SplitTitleBarFooter.Margin = new Thickness(0, 0, rightInset, 0);
+            }
+            else
+            {
+                AppTitleBarDragRegion.Margin = new Thickness(leftInset, 0, rightInset, 0);
+                SplitTitleBarFooter.Margin = new Thickness(0);
+            }
+        }
+        catch { }
+    }
+
+    private void ToggleFullScreen() => SetFullScreen(!_isFullScreen);
+
+    private void SetFullScreen(bool enable)
+    {
+        if (_isFullScreen == enable) return;
+        _isFullScreen = enable;
+
+        try
+        {
+            AppWindow?.SetPresenter(enable ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Overlapped);
+        }
+        catch { }
+
+        SetTabStripVisibility(MainTabView, !enable);
+        if (SplitViewPane.Visibility == Visibility.Visible)
+        {
+            SetTabStripVisibility(SplitTabView, !enable);
+        }
+
+        foreach (var tab in _openTabs.Values)
+        {
+            if (tab.Content is WorkspaceView ws) ws.SetFullScreenState(enable);
+        }
+        foreach (var tab in _splitTabs.Values)
+        {
+            if (tab.Content is WorkspaceView ws) ws.SetFullScreenState(enable);
+        }
+
+        if (!enable)
+        {
+            UpdateTitleBarInsets();
+        }
+    }
+
+    private static void SetTabStripVisibility(TabView tabView, bool visible)
+    {
+        if (FindDescendantByName(tabView, "TabContainerGrid") is FrameworkElement strip)
+        {
+            strip.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    private static DependencyObject? FindDescendantByName(DependencyObject root, string name)
+    {
+        int count = VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is FrameworkElement fe && fe.Name == name)
+                return fe;
+            var found = FindDescendantByName(child, name);
+            if (found != null)
+                return found;
+        }
+        return null;
     }
 
     private void OnCloseSplitViewClick(object sender, RoutedEventArgs e) => CloseSplitView();
+
+    private void UpdateSplitterVisuals()
+    {
+        if (SplitViewSplitter == null || SplitViewSplitterGrip == null) return;
+        bool active = _isHoveringSplitter || _isDraggingSplitter;
+        SplitViewSplitter.Background = ThemeHelper.GetBrush(RootSplitGrid, active ? "AppAccentSoftBgBrush" : "AppChromeBgBrush");
+        SplitViewSplitterGrip.Width = active ? 4.0 : 3.0;
+        SplitViewSplitterGrip.Height = active ? 56.0 : 32.0;
+        SplitViewSplitterGrip.Background = ThemeHelper.GetBrush(RootSplitGrid, active ? "AppAccentBrush" : "AppTextMutedBrush");
+    }
+
+    private void OnSplitterPointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        _isHoveringSplitter = true;
+        UpdateSplitterVisuals();
+    }
+
+    private void OnSplitterPointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        _isHoveringSplitter = false;
+        UpdateSplitterVisuals();
+    }
 
     private void OnSplitterPointerPressed(object sender, PointerRoutedEventArgs e)
     {
         _isDraggingSplitter = true;
         SplitViewSplitter.CapturePointer(e.Pointer);
+        UpdateSplitterVisuals();
         e.Handled = true;
     }
 
@@ -581,12 +714,14 @@ public sealed partial class MainWindow : Window
         if (!_isDraggingSplitter) return;
         _isDraggingSplitter = false;
         SplitViewSplitter.ReleasePointerCapture(e.Pointer);
+        UpdateSplitterVisuals();
         e.Handled = true;
     }
 
     private void OnSplitterPointerCaptureLost(object sender, PointerRoutedEventArgs e)
     {
         _isDraggingSplitter = false;
+        UpdateSplitterVisuals();
     }
 
     private void OnTabCloseRequested(TabView sender, TabViewTabCloseRequestedEventArgs args)
@@ -639,6 +774,18 @@ public sealed partial class MainWindow : Window
         bool ctrl = (ctrlState & Windows.UI.Core.CoreVirtualKeyStates.Down) == Windows.UI.Core.CoreVirtualKeyStates.Down;
         bool shift = (shiftState & Windows.UI.Core.CoreVirtualKeyStates.Down) == Windows.UI.Core.CoreVirtualKeyStates.Down;
 
+        if (e.Key == VirtualKey.F11)
+        {
+            ToggleFullScreen();
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == VirtualKey.Escape && _isFullScreen && ActiveWorkspace?.IsEditingTextBox != true)
+        {
+            SetFullScreen(false);
+            e.Handled = true;
+            return;
+        }
         if (ctrl && e.Key == VirtualKey.W && MainTabView.SelectedItem is TabViewItem activeTab && activeTab != LibraryTabItem)
         {
             CloseTabInternal(activeTab);

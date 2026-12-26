@@ -23,11 +23,21 @@ public enum LaserMode : byte
     Trail = 1
 }
 
+public enum DirectShapeTool : byte
+{
+    AutoSnap = 0,
+    Line = 1,
+    Rectangle = 2,
+    Circle = 3,
+    Triangle = 4
+}
+
 public abstract record RenderCmd;
 
 public sealed record ResizeCmd(float WidthDip, float HeightDip, float Dpi, long Generation, bool IsZoomWindow = false) : RenderCmd;
 public sealed record SetToolCmd(StrokeTool Tool, bool IsEraser) : RenderCmd;
 public sealed record SetInteractionModeCmd(ActiveInteractionMode Mode) : RenderCmd;
+public sealed record SetDirectShapeToolCmd(DirectShapeTool Shape) : RenderCmd;
 public sealed record SetShapeFillCmd(bool Enabled) : RenderCmd;
 public sealed record SetLassoFilterCmd(LassoFilter Filter) : RenderCmd;
 public sealed record SetLaserModeCmd(LaserMode Mode) : RenderCmd;

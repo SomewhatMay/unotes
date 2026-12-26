@@ -55,8 +55,11 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private readonly ConcurrentDictionary<int, Task<IReadOnlyList<PdfLinkItem>>> _pdfLinkCache = new();
 
     private IInkInputAdapter? _inputAdapter;
+    private ActiveInteractionMode _activeInteractionMode = ActiveInteractionMode.Ink;
+    private DirectShapeTool _selectedDirectShape = DirectShapeTool.AutoSnap;
     private StrokeTool _selectedPenTool = StrokeTool.FountainPen;
     private bool _isHighlighterActive;
+    private bool _isFullScreen;
     private int _activePageIndex;
     private SidebarTab _sidebarTab = SidebarTab.Pages;
     private IReadOnlyList<PdfOutlineItem> _pdfOutlines = Array.Empty<PdfOutlineItem>();
@@ -94,10 +97,12 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
     public event Action? SettingsRequested;
     public event Action? SplitViewRequested;
+    public event Action? FullScreenRequested;
     public event Action<AppSettings>? SettingsChanged;
 
     public Guid DocumentId => _document.Id;
     public string DocumentTitle => _document.Title;
+    public bool IsEditingTextBox => TextBoxEditorHost.Visibility == Visibility.Visible;
 
     public WorkspaceView(SqliteStore store, DocumentModel document, bool showHudByDefault = false, AppSettings? settings = null)
     {
@@ -158,6 +163,8 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         };
 
         SyncPresetVisuals();
+        UpdateActiveToolHighlight();
+        UpdateShapeFlyoutHighlights();
         RebuildFavoritePenChips();
         RebuildSidebar();
         UpdateHeaderAndFooterIndicators();
@@ -190,11 +197,24 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _renderThread.Commands.TryWrite(new SetCanvasBackdropColorCmd(argb));
     }
 
+    public void SetFullScreenState(bool isFullScreen)
+    {
+        _isFullScreen = isFullScreen;
+        TopHeaderBar.Visibility = isFullScreen ? Visibility.Collapsed : Visibility.Visible;
+        BtnExitFullScreen.Visibility = isFullScreen ? Visibility.Visible : Visibility.Collapsed;
+        FloatingToolbar.Margin = isFullScreen ? new Thickness(8, 14, 8, 0) : new Thickness(8, 50, 8, 0);
+        SecondaryToolShelf.Margin = isFullScreen ? new Thickness(8, 60, 8, 0) : new Thickness(8, 96, 8, 0);
+        VerticalCanvasScrollBar.Margin = isFullScreen ? new Thickness(0, 0, 0, 14) : new Thickness(0, 42, 0, 14);
+        FullScreenIcon.Glyph = isFullScreen ? "\uE73F" : "\uE740";
+    }
+
     private void OnWorkspaceActualThemeChanged(FrameworkElement sender, object args)
     {
         if (_disposed) return;
         _renderThread.Commands.TryWrite(new SetCanvasBackdropColorCmd(ThemeHelper.GetCanvasBackdropArgb(this, _settings.ThemeMode)));
         SyncPresetVisuals();
+        UpdateActiveToolHighlight();
+        UpdateShapeFlyoutHighlights();
         RebuildFavoritePenChips();
         RebuildSidebar();
         UpdateHeaderAndFooterIndicators();
@@ -697,7 +717,12 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         });
     }
 
-    private void HandleEraserAutoDeselected() => DispatcherQueue.TryEnqueue(SyncPresetVisuals);
+    private void HandleEraserAutoDeselected() => DispatcherQueue.TryEnqueue(() =>
+    {
+        _activeInteractionMode = ActiveInteractionMode.Ink;
+        SyncPresetVisuals();
+        UpdateActiveToolHighlight();
+    });
 
     private void PerformUndo()
     {
@@ -1359,28 +1384,45 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             return;
         }
 
+        const double btnSize = 24.0;
         double pageCenterX = (vp.AnchorPageWorldRect.MinX + vp.AnchorPageWorldRect.MaxX) * 0.5;
         double screenCenterX = (pageCenterX - vp.WorldX) * vp.Zoom;
-        double screenBottomY = (vp.AnchorPageWorldRect.MaxY - vp.WorldY) * vp.Zoom + 14.0;
 
-        double footerW = PageFooterBar.ActualWidth > 10 ? PageFooterBar.ActualWidth : 340.0;
-        double footerH = PageFooterBar.ActualHeight > 10 ? PageFooterBar.ActualHeight : 36.0;
+        bool isLastPage = vp.ActivePageIndex >= _document.Pages.Count - 1;
+        double topY;
+        if (isLastPage)
+        {
+            // 14 DIPs below the last page
+            topY = (vp.AnchorPageWorldRect.MaxY - vp.WorldY) * vp.Zoom + 14.0;
+        }
+        else
+        {
+            // Centered vertically inside the 24-DIP crack between page i and page i+1
+            double crackCenterScreenY = (vp.AnchorPageWorldRect.MaxY + 12.0 - vp.WorldY) * vp.Zoom;
+            topY = crackCenterScreenY - btnSize * 0.5;
+        }
+
+        double leftX = screenCenterX - btnSize * 0.5;
         double canvasW = MainCanvasPanel.ActualWidth;
         double canvasH = MainCanvasPanel.ActualHeight;
+        double topClearance = _isFullScreen ? 8.0 : 46.0;
 
-        double left = screenCenterX - footerW * 0.5;
-        bool inView = screenBottomY >= 46.0 && screenBottomY <= canvasH - 10.0 &&
-                      left + footerW >= 16.0 && left <= canvasW - 16.0;
+        bool inView = topY >= topClearance && topY + btnSize <= canvasH - 8.0 &&
+                      leftX >= 8.0 && leftX + btnSize <= canvasW - 8.0;
         if (!inView)
         {
             PageFooterBar.Visibility = Visibility.Collapsed;
             return;
         }
 
-        double clampedLeft = Math.Clamp(left, 12.0, Math.Max(12.0, canvasW - footerW - 20.0));
-        Canvas.SetLeft(PageFooterBar, clampedLeft);
-        Canvas.SetTop(PageFooterBar, Math.Min(screenBottomY, Math.Max(48.0, canvasH - footerH - 18.0)));
+        Canvas.SetLeft(PageFooterBar, leftX);
+        Canvas.SetTop(PageFooterBar, topY);
         PageFooterBar.Visibility = Visibility.Visible;
+    }
+
+    private void OnCrackAddPageClick(object sender, RoutedEventArgs e)
+    {
+        AddPageAt(_activePageIndex + 1);
     }
 
     private void OnVerticalScrollBarValueChanged(object sender, RangeBaseValueChangedEventArgs e)
@@ -1499,10 +1541,12 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     {
         _selectedPenTool = tool;
         _isHighlighterActive = false;
+        _activeInteractionMode = ActiveInteractionMode.Ink;
         ToolTipService.SetToolTip(BtnPen, $"{label} Pen (Hold ~450ms to snap shapes)");
         _renderThread.Commands.TryWrite(new SetToolCmd(tool, IsEraser: false));
         PushActivePenStyle();
         SyncPresetVisuals();
+        UpdateActiveToolHighlight();
     }
 
     private void OnToolPenClick(SplitButton sender, SplitButtonClickEventArgs args)
@@ -1525,25 +1569,34 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void OnToolHighlighterClick(SplitButton sender, SplitButtonClickEventArgs args)
     {
         _isHighlighterActive = true;
+        _activeInteractionMode = ActiveInteractionMode.Ink;
         _renderThread.Commands.TryWrite(new SetToolCmd(StrokeTool.Highlighter, IsEraser: false));
         PushActivePenStyle();
         SyncPresetVisuals();
+        UpdateActiveToolHighlight();
     }
 
     private void OnHighlighterSnapToggled(object sender, RoutedEventArgs e) =>
         _renderThread.Commands.TryWrite(new SetHighlighterSnapCmd(TglHighlighterSnap.IsOn));
 
+    private void ActivateEraserMode(EraserMode mode)
+    {
+        _activeInteractionMode = ActiveInteractionMode.Eraser;
+        _renderThread.Commands.TryWrite(new SetEraserModeCmd(mode));
+        UpdateActiveToolHighlight();
+    }
+
     private void OnToolStrokeEraserSplitClick(SplitButton sender, SplitButtonClickEventArgs args) =>
-        _renderThread.Commands.TryWrite(new SetEraserModeCmd(EraserMode.Stroke));
+        ActivateEraserMode(EraserMode.Stroke);
 
     private void OnToolStrokeEraserClick(object sender, RoutedEventArgs e) =>
-        _renderThread.Commands.TryWrite(new SetEraserModeCmd(EraserMode.Stroke));
+        ActivateEraserMode(EraserMode.Stroke);
 
     private void OnToolPrecisionEraserClick(object sender, RoutedEventArgs e) =>
-        _renderThread.Commands.TryWrite(new SetEraserModeCmd(EraserMode.Precision));
+        ActivateEraserMode(EraserMode.Precision);
 
     private void OnToolStandardEraserClick(object sender, RoutedEventArgs e) =>
-        _renderThread.Commands.TryWrite(new SetEraserModeCmd(EraserMode.Standard));
+        ActivateEraserMode(EraserMode.Standard);
 
     private void OnToggleHighlighterOnlyClick(object sender, RoutedEventArgs e) =>
         _renderThread.Commands.TryWrite(new SetHighlighterOnlyCmd(TglHighlighterOnly.IsChecked == true));
@@ -1557,20 +1610,116 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _renderThread.Commands.TryWrite(new ClearPageCmd(_activePageIndex));
     }
 
-    private void OnToolShapesClick(SplitButton sender, SplitButtonClickEventArgs args) =>
+    private void SelectDirectShape(DirectShapeTool shape, bool hideFlyout)
+    {
+        _selectedDirectShape = shape;
+        _isHighlighterActive = false;
+        _activeInteractionMode = ActiveInteractionMode.Shapes;
+        _renderThread.Commands.TryWrite(new SetDirectShapeToolCmd(shape));
         _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.Shapes));
+        if (hideFlyout) BtnShapes.Flyout?.Hide();
+        UpdateShapeFlyoutHighlights();
+        UpdateActiveToolHighlight();
+    }
+
+    private void OnToolShapesClick(SplitButton sender, SplitButtonClickEventArgs args) =>
+        SelectDirectShape(_selectedDirectShape, hideFlyout: false);
+
+    private void OnSelectShapeAutoSnapClick(object sender, RoutedEventArgs e) =>
+        SelectDirectShape(DirectShapeTool.AutoSnap, hideFlyout: true);
+
+    private void OnSelectShapeLineClick(object sender, RoutedEventArgs e) =>
+        SelectDirectShape(DirectShapeTool.Line, hideFlyout: true);
+
+    private void OnSelectShapeRectClick(object sender, RoutedEventArgs e) =>
+        SelectDirectShape(DirectShapeTool.Rectangle, hideFlyout: true);
+
+    private void OnSelectShapeCircleClick(object sender, RoutedEventArgs e) =>
+        SelectDirectShape(DirectShapeTool.Circle, hideFlyout: true);
+
+    private void OnSelectShapeTriangleClick(object sender, RoutedEventArgs e) =>
+        SelectDirectShape(DirectShapeTool.Triangle, hideFlyout: true);
 
     private void OnShapeFillToggled(object sender, RoutedEventArgs e)
     {
         _renderThread.Commands.TryWrite(new SetShapeFillCmd(TglShapeFill.IsOn));
-        _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.Shapes));
+        SelectDirectShape(_selectedDirectShape, hideFlyout: false);
     }
 
-    private void OnToolLassoClick(SplitButton sender, SplitButtonClickEventArgs args) =>
-        _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.Lasso));
+    private void UpdateShapeFlyoutHighlights()
+    {
+        var accentSoftBg = ThemeHelper.GetBrush(this, "AppAccentSoftBgBrush");
+        var accentText = ThemeHelper.GetBrush(this, "AppAccentTextBrush");
+        var transparent = new SolidColorBrush(Colors.Transparent);
+        var defaultFg = ThemeHelper.GetBrush(this, "AppTextPrimaryBrush");
 
-    private void OnToolSelectMoveClick(object sender, RoutedEventArgs e) =>
+        void Style(Button btn, DirectShapeTool shape)
+        {
+            bool active = _selectedDirectShape == shape;
+            btn.Background = active ? accentSoftBg : transparent;
+            btn.Foreground = active ? accentText : defaultFg;
+        }
+
+        Style(BtnShapeAutoSnap, DirectShapeTool.AutoSnap);
+        Style(BtnShapeLine, DirectShapeTool.Line);
+        Style(BtnShapeRect, DirectShapeTool.Rectangle);
+        Style(BtnShapeCircle, DirectShapeTool.Circle);
+        Style(BtnShapeTriangle, DirectShapeTool.Triangle);
+    }
+
+    private void OnToolLassoClick(SplitButton sender, SplitButtonClickEventArgs args)
+    {
+        _activeInteractionMode = ActiveInteractionMode.Lasso;
+        _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.Lasso));
+        UpdateActiveToolHighlight();
+    }
+
+    private void OnToolSelectMoveClick(object sender, RoutedEventArgs e)
+    {
+        _activeInteractionMode = ActiveInteractionMode.SelectMove;
         _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.SelectMove));
+        UpdateActiveToolHighlight();
+    }
+
+    private void OnFullScreenClick(object sender, RoutedEventArgs e) =>
+        FullScreenRequested?.Invoke();
+
+    private void OnExitFullScreenClick(object sender, RoutedEventArgs e) =>
+        FullScreenRequested?.Invoke();
+
+    private void UpdateActiveToolHighlight()
+    {
+        var accentSoftBg = ThemeHelper.GetBrush(this, "AppAccentSoftBgBrush");
+        var accentBorder = ThemeHelper.GetBrush(this, "AppAccentBrush");
+        var accentText = ThemeHelper.GetBrush(this, "AppAccentTextBrush");
+        var transparent = new SolidColorBrush(Colors.Transparent);
+        var defaultFg = ThemeHelper.GetBrush(this, "AppTextPrimaryBrush");
+
+        void ApplyToolStyle(Control control, bool isActive)
+        {
+            control.Background = isActive ? accentSoftBg : transparent;
+            control.BorderBrush = isActive ? accentBorder : transparent;
+            control.BorderThickness = isActive ? new Thickness(1.5) : new Thickness(0);
+            control.Foreground = isActive ? accentText : defaultFg;
+        }
+
+        ApplyToolStyle(BtnPen, _activeInteractionMode == ActiveInteractionMode.Ink && !_isHighlighterActive);
+        ApplyToolStyle(BtnHighlighter, _activeInteractionMode == ActiveInteractionMode.Ink && _isHighlighterActive);
+        ApplyToolStyle(BtnStrokeEraser, _activeInteractionMode == ActiveInteractionMode.Eraser);
+        ApplyToolStyle(BtnLasso, _activeInteractionMode == ActiveInteractionMode.Lasso);
+        ApplyToolStyle(BtnSelectMove, _activeInteractionMode == ActiveInteractionMode.SelectMove);
+        ApplyToolStyle(BtnShapes, _activeInteractionMode == ActiveInteractionMode.Shapes);
+        ApplyToolStyle(BtnTextBox, _activeInteractionMode == ActiveInteractionMode.TextBox);
+        ApplyToolStyle(BtnTape, _activeInteractionMode == ActiveInteractionMode.Tape);
+        ApplyToolStyle(BtnLaser, _activeInteractionMode == ActiveInteractionMode.Laser);
+
+        bool isSecondaryToolActive = _activeInteractionMode is
+            ActiveInteractionMode.Shapes or
+            ActiveInteractionMode.TextBox or
+            ActiveInteractionMode.Tape or
+            ActiveInteractionMode.Laser;
+        ApplyToolStyle(TglExpandTools, isSecondaryToolActive);
+    }
 
     private void OnZoomPercentPillClick(SplitButton sender, SplitButtonClickEventArgs args) =>
         _renderThread.Commands.TryWrite(new SetCameraZoomCmd(1.0));
@@ -1655,10 +1804,10 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
             var btn = new Button
             {
-                Height = 24,
-                MinWidth = 24,
-                Padding = new Thickness(5, 0, 5, 0),
-                CornerRadius = new CornerRadius(12),
+                Height = 28,
+                MinWidth = 28,
+                Padding = new Thickness(7, 0, 7, 0),
+                CornerRadius = new CornerRadius(14),
                 Background = ThemeHelper.GetBrush(this, "AppSurfaceSubtleBrush"),
                 BorderBrush = ThemeHelper.GetBrush(this, "AppBorderHairlineBrush"),
                 BorderThickness = new Thickness(1),
@@ -1746,9 +1895,11 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             _renderThread.Commands.TryWrite(new SetToolCmd(slot.Tool, IsEraser: false));
         }
 
+        _activeInteractionMode = ActiveInteractionMode.Ink;
         ThicknessSlider.Value = ActivePreset.ActiveThickness;
         PushActivePenStyle();
         SyncPresetVisuals();
+        UpdateActiveToolHighlight();
     }
 
     private void OnPinFavoritePenClick(object sender, RoutedEventArgs e)
@@ -1904,8 +2055,10 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         var (strokes, objects) = SqliteStore.InstantiateElement(element, cx, cy, cam.ActivePageIndex, pageId);
         if (strokes.Count == 0 && objects.Count == 0) return;
 
+        _activeInteractionMode = ActiveInteractionMode.Lasso;
         _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.Lasso));
         _renderThread.Commands.TryWrite(new LassoPasteCmd(strokes, objects));
+        UpdateActiveToolHighlight();
 
         var op = new SelectionBatchOperation(
             strokes,
@@ -2030,25 +2183,39 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void OnToolTextBoxClick(object sender, RoutedEventArgs e)
     {
         if (TglReadOnly.IsChecked == true) return;
+        _activeInteractionMode = ActiveInteractionMode.TextBox;
         _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.TextBox));
+        UpdateActiveToolHighlight();
     }
 
-    private void OnToolTapeClick(object sender, RoutedEventArgs e) =>
+    private void OnToolTapeClick(object sender, RoutedEventArgs e)
+    {
+        _activeInteractionMode = ActiveInteractionMode.Tape;
         _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.Tape));
+        UpdateActiveToolHighlight();
+    }
 
-    private void OnToolLaserClick(SplitButton sender, SplitButtonClickEventArgs args) =>
+    private void OnToolLaserClick(SplitButton sender, SplitButtonClickEventArgs args)
+    {
+        _activeInteractionMode = ActiveInteractionMode.Laser;
         _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.Laser));
+        UpdateActiveToolHighlight();
+    }
 
     private void OnSelectLaserDotClick(object sender, RoutedEventArgs e)
     {
+        _activeInteractionMode = ActiveInteractionMode.Laser;
         _renderThread.Commands.TryWrite(new SetLaserModeCmd(LaserMode.Dot));
         _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.Laser));
+        UpdateActiveToolHighlight();
     }
 
     private void OnSelectLaserTrailClick(object sender, RoutedEventArgs e)
     {
+        _activeInteractionMode = ActiveInteractionMode.Laser;
         _renderThread.Commands.TryWrite(new SetLaserModeCmd(LaserMode.Trail));
         _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.Laser));
+        UpdateActiveToolHighlight();
     }
 
     private PenPreset ActivePreset => _isHighlighterActive ? _highlighterPreset : _penPreset;
@@ -2157,18 +2324,11 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         int zoomPct = (int)Math.Round(Math.Clamp(t.Zoom, 0.25, 8.0) * 100.0);
         TxtZoomPercent.Text = $"{zoomPct}%";
 
-        var curPage = _document.Pages.ElementAtOrDefault(currentPage);
-        if (curPage != null)
-        {
-            TxtFooterBookmarkStar.Text = curPage.IsBookmarked ? "★" : "☆";
-            TxtFooterBookmarkStar.Foreground = curPage.IsBookmarked
-                ? ThemeHelper.GetBrush(this, "AppStarActiveBrush")
-                : ThemeHelper.GetBrush(this, "AppTextSecondaryBrush");
-        }
-        BtnFooterDelete.IsEnabled = _document.Pages.Count > 1;
+        bool editable = TglReadOnly.IsChecked != true;
+        CtxDeletePage.IsEnabled = editable && _document.Pages.Count > 1;
     }
 
-    private void OnFooterBookmarkClick(object sender, RoutedEventArgs e)
+    private void OnCtxBookmarkPageClick(object sender, RoutedEventArgs e)
     {
         var cur = _document.Pages.ElementAtOrDefault(_activePageIndex);
         if (cur == null) return;
@@ -2178,9 +2338,9 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         RebuildSidebar();
     }
 
-    private void OnFooterDeletePageClick(object sender, RoutedEventArgs e)
+    private void OnCtxDeletePageClick(object sender, RoutedEventArgs e)
     {
-        if (_document.Pages.Count <= 1) return;
+        if (TglReadOnly.IsChecked == true || _document.Pages.Count <= 1) return;
         var cur = _document.Pages.ElementAtOrDefault(_activePageIndex);
         if (cur == null) return;
         FlushPersistence();
@@ -2225,6 +2385,9 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         CtxInsertImage.IsEnabled = editable;
         CtxAddTextBox.IsEnabled = editable;
         CtxAddPageEnd.IsEnabled = editable;
+        CtxDuplicatePage.IsEnabled = editable;
+        CtxRotatePage.IsEnabled = editable;
+        CtxDeletePage.IsEnabled = editable && _document.Pages.Count > 1;
         CtxClearPage.IsEnabled = editable;
         if (readOnly)
         {

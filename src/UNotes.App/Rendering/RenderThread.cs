@@ -62,6 +62,9 @@ public sealed class RenderThread : IDisposable
     private EraserMode _eraserMode = EraserMode.Stroke;
     private bool _highlighterOnly;
     private bool _highlighterSnap;
+    private DirectShapeTool _directShapeTool = DirectShapeTool.AutoSnap;
+    private double _shapeStartWorldX;
+    private double _shapeStartWorldY;
     private bool _shapeFillEnabled;
     private LassoFilter _lassoFilter = LassoFilter.All;
     private LaserMode _laserMode = LaserMode.Trail;
@@ -486,6 +489,14 @@ public sealed class RenderThread : IDisposable
                     _laserDotActive = false;
                     _laserTrailState.Clear();
                 }
+                break;
+
+            case SetDirectShapeToolCmd dst:
+                _directShapeTool = dst.Shape;
+                _interactionMode = ActiveInteractionMode.Shapes;
+                _arbiter.IsPenToolEraser = false;
+                _isSelectMovePanning = false;
+                ClearLassoSelectionInternal();
                 break;
 
             case SetShapeFillCmd sf:
@@ -1235,7 +1246,20 @@ public sealed class RenderThread : IDisposable
                     _activeDrawPageBounds = owningRect;
                 }
 
-                // Pixlr-style global angle-guide ruler: anchor anywhere on the page!
+                _shapeStartWorldX = wx;
+                _shapeStartWorldY = wy;
+
+                if (_interactionMode == ActiveInteractionMode.Shapes && _directShapeTool != DirectShapeTool.AutoSnap)
+                {
+                    _hasRulerAnchor = false;
+                    _wetSnapped = true;
+                    _wetSnappedIsClosed = _directShapeTool != DirectShapeTool.Line;
+                    PopulateDirectShapeWetPoints(_directShapeTool, wx, wy, wx, wy, action.TimestampUs);
+                    RebuildWetPreview();
+                    break;
+                }
+
+                // Global angle-guide ruler: anchor anywhere on the page!
                 if (_ruler.IsVisible)
                 {
                     _rulerAnchorX = wx;
@@ -1255,6 +1279,22 @@ public sealed class RenderThread : IDisposable
             case ArbiterActionKind.DrawMove:
             {
                 if (_wetPoints.Count == 0) return;
+
+                if (_interactionMode == ActiveInteractionMode.Shapes && _directShapeTool != DirectShapeTool.AutoSnap)
+                {
+                    var (swx, swy) = _mainCamera.ScreenToWorld(action.ScreenX, action.ScreenY);
+                    if (_activeDrawPageBounds.HasValue)
+                    {
+                        var pb = _activeDrawPageBounds.Value;
+                        swx = Math.Clamp(swx, pb.MinX, pb.MaxX);
+                        swy = Math.Clamp(swy, pb.MinY, pb.MaxY);
+                    }
+                    _wetSnapped = true;
+                    _wetSnappedIsClosed = _directShapeTool != DirectShapeTool.Line;
+                    PopulateDirectShapeWetPoints(_directShapeTool, _shapeStartWorldX, _shapeStartWorldY, swx, swy, action.TimestampUs);
+                    RebuildWetPreview();
+                    break;
+                }
 
                 float hdx = action.ScreenX - _holdAnchorScreenX;
                 float hdy = action.ScreenY - _holdAnchorScreenY;
@@ -1290,7 +1330,20 @@ public sealed class RenderThread : IDisposable
             {
                 if (_wetPoints.Count > 0)
                 {
-                    if (!_wetSnapped)
+                    if (_interactionMode == ActiveInteractionMode.Shapes && _directShapeTool != DirectShapeTool.AutoSnap)
+                    {
+                        var (swx, swy) = _mainCamera.ScreenToWorld(action.ScreenX, action.ScreenY);
+                        if (_activeDrawPageBounds.HasValue)
+                        {
+                            var pb = _activeDrawPageBounds.Value;
+                            swx = Math.Clamp(swx, pb.MinX, pb.MaxX);
+                            swy = Math.Clamp(swy, pb.MinY, pb.MaxY);
+                        }
+                        _wetSnapped = true;
+                        _wetSnappedIsClosed = _directShapeTool != DirectShapeTool.Line;
+                        PopulateDirectShapeWetPoints(_directShapeTool, _shapeStartWorldX, _shapeStartWorldY, swx, swy, action.TimestampUs);
+                    }
+                    else if (!_wetSnapped)
                     {
                         var (wx, wy) = _mainCamera.ScreenToWorld(action.ScreenX, action.ScreenY);
                         if (_ruler.IsVisible && _hasRulerAnchor)
@@ -1326,10 +1379,10 @@ public sealed class RenderThread : IDisposable
                             break;
                         }
 
-                        // Dedicated Shapes tool snaps automatically on pen-up!
+                        // Dedicated Shapes tool (Auto-Snap) snaps automatically on pen-up!
                         if (_interactionMode == ActiveInteractionMode.Shapes)
                         {
-                            TrySnapWetPointsToShape(minConfidence: 0.55);
+                            TrySnapWetPointsToShape(minConfidence: 0.45);
                         }
                     }
 
@@ -2242,6 +2295,70 @@ public sealed class RenderThread : IDisposable
         _wetStrokePreview = BuildStrokeFromWetPoints();
     }
 
+    private void PopulateDirectShapeWetPoints(DirectShapeTool shape, double x0, double y0, double x1, double y1, long tsUs)
+    {
+        _wetPoints.Clear();
+        const float p = 0.55f;
+
+        void AddSegment(double ax, double ay, double bx, double by, int steps, bool includeStart)
+        {
+            int start = includeStart ? 0 : 1;
+            for (int i = start; i <= steps; i++)
+            {
+                double t = i / (double)steps;
+                _wetPoints.Add((ax + (bx - ax) * t, ay + (by - ay) * t, p, 0f, 0f, tsUs));
+            }
+        }
+
+        switch (shape)
+        {
+            case DirectShapeTool.Line:
+                AddSegment(x0, y0, x1, y1, steps: 12, includeStart: true);
+                break;
+
+            case DirectShapeTool.Rectangle:
+            {
+                double minX = Math.Min(x0, x1);
+                double maxX = Math.Max(x0, x1);
+                double minY = Math.Min(y0, y1);
+                double maxY = Math.Max(y0, y1);
+                AddSegment(minX, minY, maxX, minY, steps: 8, includeStart: true);
+                AddSegment(maxX, minY, maxX, maxY, steps: 8, includeStart: false);
+                AddSegment(maxX, maxY, minX, maxY, steps: 8, includeStart: false);
+                AddSegment(minX, maxY, minX, minY, steps: 8, includeStart: false);
+                break;
+            }
+
+            case DirectShapeTool.Circle:
+            {
+                double cx = (x0 + x1) * 0.5;
+                double cy = (y0 + y1) * 0.5;
+                double rx = Math.Max(1.0, Math.Abs(x1 - x0) * 0.5);
+                double ry = Math.Max(1.0, Math.Abs(y1 - y0) * 0.5);
+                const int segments = 48;
+                for (int i = 0; i <= segments; i++)
+                {
+                    double theta = (2.0 * Math.PI * i) / segments;
+                    _wetPoints.Add((cx + rx * Math.Cos(theta), cy + ry * Math.Sin(theta), p, 0f, 0f, tsUs));
+                }
+                break;
+            }
+
+            case DirectShapeTool.Triangle:
+            {
+                double minX = Math.Min(x0, x1);
+                double maxX = Math.Max(x0, x1);
+                double minY = Math.Min(y0, y1);
+                double maxY = Math.Max(y0, y1);
+                double midX = (minX + maxX) * 0.5;
+                AddSegment(midX, minY, maxX, maxY, steps: 10, includeStart: true);
+                AddSegment(maxX, maxY, minX, maxY, steps: 10, includeStart: false);
+                AddSegment(minX, maxY, midX, minY, steps: 10, includeStart: false);
+                break;
+            }
+        }
+    }
+
     private Stroke BuildStrokeFromWetPoints()
     {
         bool isHl = _activePenOverrideHighlighter || (_activeTool == StrokeTool.Highlighter && _interactionMode != ActiveInteractionMode.Shapes);
@@ -2289,7 +2406,9 @@ public sealed class RenderThread : IDisposable
             : _interactionMode switch
             {
                 ActiveInteractionMode.Eraser => $"Eraser ({_eraserMode}{(_highlighterOnly ? ", HL-only" : "")})",
-                ActiveInteractionMode.Shapes => _shapeFillEnabled ? "Shapes (Fill)" : "Shapes",
+                ActiveInteractionMode.Shapes => _directShapeTool == DirectShapeTool.AutoSnap
+                    ? (_shapeFillEnabled ? "Shapes · Auto (Fill)" : "Shapes · Auto")
+                    : (_shapeFillEnabled ? $"Shapes · {_directShapeTool} (Fill)" : $"Shapes · {_directShapeTool}"),
                 ActiveInteractionMode.Lasso => "Lasso",
                 ActiveInteractionMode.TextBox => "Text Box",
                 ActiveInteractionMode.Tape => "Tape",

@@ -46,7 +46,7 @@ public sealed partial class SettingsDialog : ContentDialog
             {
                 PenButtonAction.None => "None (Disabled)",
                 PenButtonAction.Eraser => "Eraser (Hold to Erase)",
-                PenButtonAction.Lasso => "Temporary Lasso (OneNote-style)",
+                PenButtonAction.Lasso => "Temporary Lasso (Hold to Select)",
                 PenButtonAction.Highlighter => "Temporary Highlighter",
                 PenButtonAction.Pan => "Pan Canvas",
                 _ => act.ToString()
