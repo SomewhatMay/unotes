@@ -153,6 +153,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _renderThread.OnReadOnlyTap = HandleReadOnlyTap;
         _renderThread.OnReadOnlyTextDrag = HandleReadOnlyTextDrag;
         _renderThread.OnBinderTabAction = HandleBinderTabAction;
+        _renderThread.OnBinderTabHoverChanged = HandleBinderTabHoverChanged;
 
         MainCanvasPanel.Loaded += OnMainCanvasLoaded;
         MainCanvasPanel.Unloaded += OnMainCanvasUnloaded;
@@ -1460,6 +1461,48 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void OnCrackAddPageClick(object sender, RoutedEventArgs e)
     {
         AddPageAt(_activePageIndex + 1);
+    }
+
+    private void HandleBinderTabHoverChanged(int pageIndex, BinderTabButton button, double tabScreenX, double btnCenterY)
+    {
+        if (_disposed) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_disposed) return;
+            if (pageIndex < 0 || button == BinderTabButton.None || TglReadOnly.IsChecked == true)
+            {
+                BinderTabTooltip.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            string tip = button switch
+            {
+                BinderTabButton.AddAfter => "Add page below",
+                BinderTabButton.Menu => "Add page with style / Page options",
+                BinderTabButton.MoveUp => pageIndex > 0 ? "Move page up" : "Already first page",
+                BinderTabButton.MoveDown => pageIndex < _document.Pages.Count - 1 ? "Move page down" : "Already last page",
+                _ => string.Empty
+            };
+            if (string.IsNullOrEmpty(tip))
+            {
+                BinderTabTooltip.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            BinderTabTooltipText.Text = tip;
+            BinderTabTooltip.Visibility = Visibility.Visible;
+            BinderTabTooltip.Measure(new Windows.Foundation.Size(260, 40));
+            double tipW = BinderTabTooltip.DesiredSize.Width;
+            double tipH = BinderTabTooltip.DesiredSize.Height;
+
+            // Place cleanly to the left of the vertical tab if room, otherwise to the right
+            double left = tabScreenX - tipW - 8.0;
+            if (left < 8.0) left = tabScreenX + BinderTabLayout.TabWidth + 8.0;
+            double top = Math.Clamp(btnCenterY - tipH * 0.5, 48.0, Math.Max(48.0, MainCanvasPanel.ActualHeight - tipH - 8.0));
+
+            Canvas.SetLeft(BinderTabTooltip, Math.Round(left));
+            Canvas.SetTop(BinderTabTooltip, Math.Round(top));
+        });
     }
 
     private void HandleBinderTabAction(int pageIndex, BinderTabButton action, double screenX, double screenY)

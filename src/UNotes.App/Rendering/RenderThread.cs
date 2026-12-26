@@ -210,6 +210,7 @@ public sealed class RenderThread : IDisposable
     public Action<double, double, int, RectD>? OnReadOnlyTap { get; set; }
     public Action<double, double, double, double, int, RectD, bool>? OnReadOnlyTextDrag { get; set; }
     public Action<int, BinderTabButton, double, double>? OnBinderTabAction { get; set; }
+    public Action<int, BinderTabButton, double, double>? OnBinderTabHoverChanged { get; set; }
 
     public RenderThread(
         Action<CanvasSwapChain?> attachMainSwapChain,
@@ -1073,8 +1074,9 @@ public sealed class RenderThread : IDisposable
                     };
                     if (actionable)
                     {
-                        var (zx, _) = BinderTabLayout.GetZoneHorizontalBounds(tabX, hitBtn);
-                        OnBinderTabAction?.Invoke(hitPage, hitBtn, zx, tabY + BinderTabLayout.TabHeight);
+                        var (zy, zh) = BinderTabLayout.GetZoneVerticalBounds(tabY, hitBtn);
+                        OnBinderTabHoverChanged?.Invoke(-1, BinderTabButton.None, 0, 0);
+                        OnBinderTabAction?.Invoke(hitPage, hitBtn, tabX + BinderTabLayout.TabWidth, zy + zh * 0.5f);
                     }
                     return;
                 }
@@ -1085,15 +1087,26 @@ public sealed class RenderThread : IDisposable
                      !_isDrawingTape && !_isSelectMovePanning &&
                      _rulerDragMode == RulerDragMode.None)
             {
-                if (TryHitTestBinderTabs(sample.ScreenX, sample.ScreenY, out int hovPage, out var hovBtn, out _, out _))
+                int prevPage = _hoveredBinderTabPageIndex;
+                var prevBtn = _hoveredBinderTabButton;
+                if (TryHitTestBinderTabs(sample.ScreenX, sample.ScreenY, out int hovPage, out var hovBtn, out float hovTabX, out float hovTabY))
                 {
                     _hoveredBinderTabPageIndex = hovPage;
                     _hoveredBinderTabButton = hovBtn;
+                    if (prevPage != hovPage || prevBtn != hovBtn)
+                    {
+                        var (zy, zh) = BinderTabLayout.GetZoneVerticalBounds(hovTabY, hovBtn);
+                        OnBinderTabHoverChanged?.Invoke(hovPage, hovBtn, hovTabX, zy + zh * 0.5f);
+                    }
                 }
                 else
                 {
                     _hoveredBinderTabPageIndex = -1;
                     _hoveredBinderTabButton = BinderTabButton.None;
+                    if (prevPage != -1 || prevBtn != BinderTabButton.None)
+                    {
+                        OnBinderTabHoverChanged?.Invoke(-1, BinderTabButton.None, 0, 0);
+                    }
                 }
             }
         }
@@ -1101,6 +1114,7 @@ public sealed class RenderThread : IDisposable
         {
             _hoveredBinderTabPageIndex = -1;
             _hoveredBinderTabButton = BinderTabButton.None;
+            OnBinderTabHoverChanged?.Invoke(-1, BinderTabButton.None, 0, 0);
         }
 
         // Intercept On-Screen Ruler & Protractor manipulation (drag body, rotate handles, wheel over ruler)
@@ -2530,14 +2544,14 @@ public sealed class RenderThread : IDisposable
         {
             var pl = _pageLayout.Layouts[i];
             var bl = _mainCamera.WorldToScreen(pl.WorldRect.MinX, pl.WorldRect.MaxY);
-            float tx = MathF.Round(bl.X);
-            float ty = MathF.Round(bl.Y);
+            float tx = MathF.Round(bl.X) - BinderTabLayout.TabWidth;
+            float ty = MathF.Round(bl.Y) - BinderTabLayout.TabHeight;
 
             if (screenX >= tx && screenX <= tx + BinderTabLayout.TabWidth &&
                 screenY >= ty && screenY <= ty + BinderTabLayout.TabHeight)
             {
                 pageIndex = pl.PageIndex;
-                button = BinderTabLayout.HitTestZone(screenX - tx);
+                button = BinderTabLayout.HitTestZone(screenY - ty);
                 tabX = tx;
                 tabY = ty;
                 return true;

@@ -93,8 +93,22 @@
                 </canvas:CanvasSwapChainPanel.ContextFlyout>
             </canvas:CanvasSwapChainPanel>
 
-            <!-- Live TextBox, Contextual Action Bars & Physical Page-End Footer -->
+            <!-- Live TextBox, Contextual Action Bars & Binder Tab Tooltip -->
             <Canvas x:Name="OverlayCanvas" IsHitTestVisible="True">
+                <Border
+                    x:Name="BinderTabTooltip"
+                    Visibility="Collapsed"
+                    IsHitTestVisible="False"
+                    Background="{ThemeResource AppFlyoutBgBrush}"
+                    BorderBrush="{ThemeResource AppBorderHairlineBrush}"
+                    BorderThickness="1"
+                    CornerRadius="6"
+                    Padding="8,4">
+                    <TextBlock
+                        x:Name="BinderTabTooltipText"
+                        FontSize="11.5"
+                        Foreground="{ThemeResource AppTextPrimaryBrush}" />
+                </Border>
                 <Border
                     x:Name="TextBoxEditorHost"
                     Visibility="Collapsed"

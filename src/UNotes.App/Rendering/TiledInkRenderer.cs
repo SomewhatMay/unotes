@@ -1769,14 +1769,15 @@ public sealed class TiledInkRenderer : IDisposable
 
         const float w = BinderTabLayout.TabWidth;
         const float h = BinderTabLayout.TabHeight;
-        const float r = BinderTabLayout.BottomCornerRadius;
-        const float tagW = BinderTabLayout.TagWidth;
-        const float btnW = BinderTabLayout.ButtonWidth;
+        const float r = BinderTabLayout.LeftCornerRadius;
+        const float tagH = BinderTabLayout.TagHeight;
+        const float btnH = BinderTabLayout.ButtonHeight;
+        const float gapH = BinderTabLayout.GroupGapHeight;
 
         using var tagFmt = new CanvasTextFormat
         {
             FontFamily = "Segoe UI",
-            FontSize = 10.5f,
+            FontSize = 9.5f,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             HorizontalAlignment = CanvasHorizontalAlignment.Center,
             VerticalAlignment = CanvasVerticalAlignment.Center
@@ -1795,30 +1796,32 @@ public sealed class TiledInkRenderer : IDisposable
         {
             var pl = pageLayouts[i];
             var bl = camera.WorldToScreen(pl.WorldRect.MinX, pl.WorldRect.MaxY);
-            float tx = MathF.Round(bl.X);
-            float ty = MathF.Round(bl.Y);
+            // Vertical binder tab anchored flush to the left edge at the bottom of the page
+            float tx = MathF.Round(bl.X) - w;
+            float ty = MathF.Round(bl.Y) - h;
 
             if (tx + w < 0f || tx > camera.ViewportWidthDip || ty + h < 0f || ty > camera.ViewportHeightDip)
                 continue;
 
+            // Rounded left corners (top-left & bottom-left), flush square right edge attaching to the page
             using var pb = new CanvasPathBuilder(_device);
-            pb.BeginFigure(tx, ty);
-            pb.AddLine(tx + w, ty);
-            pb.AddLine(tx + w, ty + h - r);
-            pb.AddArc(new Vector2(tx + w - r, ty + h - r), r, r, 0f, MathF.PI * 0.5f);
+            pb.BeginFigure(tx + w, ty);
+            pb.AddLine(tx + w, ty + h);
             pb.AddLine(tx + r, ty + h);
             pb.AddArc(new Vector2(tx + r, ty + h - r), r, r, MathF.PI * 0.5f, MathF.PI * 0.5f);
+            pb.AddLine(tx, ty + r);
+            pb.AddArc(new Vector2(tx + r, ty + r), r, r, MathF.PI, MathF.PI * 0.5f);
             pb.EndFigure(CanvasFigureLoop.Closed);
             using var tabGeom = CanvasGeometry.CreatePath(pb);
 
-            // Subtle drop shadow + app-themed fill
+            // App-themed surface fill
             ds.FillGeometry(tabGeom, fillCol);
 
             bool isHoveredPage = state.HoveredPageIndex == pl.PageIndex;
             bool canMoveUp = pl.PageIndex > 0;
             bool canMoveDown = pl.PageIndex < totalPages - 1;
 
-            // Hover highlight clipped cleanly to the binder-tab contour
+            // Hover highlight clipped cleanly to the vertical binder-tab contour
             if (isHoveredPage && state.HoveredButton != BinderTabButton.None)
             {
                 bool hoveredEnabled = state.HoveredButton switch
@@ -1829,34 +1832,40 @@ public sealed class TiledInkRenderer : IDisposable
                 };
                 if (hoveredEnabled)
                 {
-                    var (hx, hw) = BinderTabLayout.GetZoneHorizontalBounds(tx, state.HoveredButton);
+                    var (hy, hh) = BinderTabLayout.GetZoneVerticalBounds(ty, state.HoveredButton);
                     using (ds.CreateLayer(1.0f, tabGeom))
                     {
-                        ds.FillRectangle(hx, ty, hw, h, hoverFillCol);
+                        ds.FillRectangle(tx, hy, w, hh, hoverFillCol);
                     }
                 }
             }
 
-            // Crisp border (left, bottom, right, and subtle top seam)
+            // Crisp app-themed border
             ds.DrawGeometry(tabGeom, borderCol, 1.0f);
 
-            // Vertical zone separators
-            float sepTop = ty + 4f;
-            float sepBot = ty + h - 4f;
-            for (int z = 0; z < 4; z++)
-            {
-                float sx = tx + tagW + z * btnW;
-                ds.DrawLine(sx, sepTop, sx, sepBot, sepCol, 1.0f);
-            }
+            float cx = tx + w * 0.5f;
 
-            float cy = ty + h * 0.5f;
+            // Subtle divider below P{n} tag
+            ds.DrawLine(tx + 5f, ty + tagH, tx + w - 5f, ty + tagH, sepCol, 1.0f);
+
+            // Subtle divider between '+' and '⌄'
+            float addBot = ty + tagH + btnH;
+            ds.DrawLine(tx + 7f, addBot, tx + w - 7f, addBot, sepCol, 0.8f);
+
+            // Clear prominent group divider between Add/Style group and Reorder (↑/↓) group
+            float groupDividerY = ty + tagH + btnH * 2f + gapH * 0.5f;
+            ds.DrawLine(tx + 3f, groupDividerY, tx + w - 3f, groupDividerY, borderCol, 1.25f);
+
+            // Subtle divider between '↑' and '↓'
+            float upBot = ty + tagH + btnH * 3f + gapH;
+            ds.DrawLine(tx + 7f, upBot, tx + w - 7f, upBot, sepCol, 0.8f);
 
             // Zone 0: Page tag (P1, P2, ...)
-            ds.DrawText($"P{pl.PageIndex + 1}", new Rect(tx + 1f, ty, tagW - 2f, h), tagCol, tagFmt);
+            ds.DrawText($"P{pl.PageIndex + 1}", new Rect(tx + 1f, ty + 1f, w - 2f, tagH - 1f), tagCol, tagFmt);
 
             // Zone 1: '+' Add page below
             {
-                float cx = tx + tagW + btnW * 0.5f;
+                float cy = ty + tagH + btnH * 0.5f;
                 var c = (isHoveredPage && state.HoveredButton == BinderTabButton.AddAfter) ? hoverIconCol : iconCol;
                 ds.DrawLine(cx - 4.2f, cy, cx + 4.2f, cy, c, 1.5f, iconStrokeStyle);
                 ds.DrawLine(cx, cy - 4.2f, cx, cy + 4.2f, c, 1.5f, iconStrokeStyle);
@@ -1864,7 +1873,7 @@ public sealed class TiledInkRenderer : IDisposable
 
             // Zone 2: '⌄' Page Style & Add Page menu
             {
-                float cx = tx + tagW + btnW * 1.5f;
+                float cy = ty + tagH + btnH * 1.5f;
                 var c = (isHoveredPage && state.HoveredButton == BinderTabButton.Menu) ? hoverIconCol : iconCol;
                 ds.DrawLine(cx - 3.8f, cy - 1.8f, cx, cy + 2.2f, c, 1.5f, iconStrokeStyle);
                 ds.DrawLine(cx, cy + 2.2f, cx + 3.8f, cy - 1.8f, c, 1.5f, iconStrokeStyle);
@@ -1872,7 +1881,7 @@ public sealed class TiledInkRenderer : IDisposable
 
             // Zone 3: '↑' Move page up
             {
-                float cx = tx + tagW + btnW * 2.5f;
+                float cy = ty + tagH + btnH * 2.5f + gapH;
                 var c = !canMoveUp
                     ? disabledCol
                     : ((isHoveredPage && state.HoveredButton == BinderTabButton.MoveUp) ? hoverIconCol : iconCol);
@@ -1883,7 +1892,7 @@ public sealed class TiledInkRenderer : IDisposable
 
             // Zone 4: '↓' Move page down
             {
-                float cx = tx + tagW + btnW * 3.5f;
+                float cy = ty + tagH + btnH * 3.5f + gapH;
                 var c = !canMoveDown
                     ? disabledCol
                     : ((isHoveredPage && state.HoveredButton == BinderTabButton.MoveDown) ? hoverIconCol : iconCol);

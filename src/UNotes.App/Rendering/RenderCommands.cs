@@ -48,34 +48,36 @@ public sealed record BinderTabOverlayState(
 
 public static class BinderTabLayout
 {
-    public const float TabHeight = 24f;
-    public const float TagWidth = 32f;
-    public const float ButtonWidth = 25f;
-    public const float TabWidth = TagWidth + ButtonWidth * 4f; // 132 DIP
-    public const float BottomCornerRadius = 8f;
+    // Vertical binder divider tab anchored flush to the left edge at the bottom of each page
+    public const float TabWidth = 28f;
+    public const float TagHeight = 22f;
+    public const float ButtonHeight = 24f;
+    public const float GroupGapHeight = 10f; // Clear separation between Add/Style group and Reorder group
+    public const float TabHeight = TagHeight + ButtonHeight * 4f + GroupGapHeight; // 128 DIP
+    public const float LeftCornerRadius = 8f;
 
-    public static (float X, float Y) GetZoneHorizontalBounds(float tabX, BinderTabButton button) => button switch
+    public static (float Top, float Height) GetZoneVerticalBounds(float tabY, BinderTabButton button) => button switch
     {
-        BinderTabButton.AddAfter => (tabX + TagWidth, ButtonWidth),
-        BinderTabButton.Menu => (tabX + TagWidth + ButtonWidth, ButtonWidth),
-        BinderTabButton.MoveUp => (tabX + TagWidth + ButtonWidth * 2f, ButtonWidth),
-        BinderTabButton.MoveDown => (tabX + TagWidth + ButtonWidth * 3f, ButtonWidth),
-        _ => (tabX, TagWidth)
+        BinderTabButton.AddAfter => (tabY + TagHeight, ButtonHeight),
+        BinderTabButton.Menu => (tabY + TagHeight + ButtonHeight, ButtonHeight),
+        BinderTabButton.MoveUp => (tabY + TagHeight + ButtonHeight * 2f + GroupGapHeight, ButtonHeight),
+        BinderTabButton.MoveDown => (tabY + TagHeight + ButtonHeight * 3f + GroupGapHeight, ButtonHeight),
+        _ => (tabY, TagHeight)
     };
 
-    public static BinderTabButton HitTestZone(float localX)
+    public static BinderTabButton HitTestZone(float localY)
     {
-        if (localX < 0f || localX > TabWidth) return BinderTabButton.None;
-        if (localX < TagWidth) return BinderTabButton.None;
-        int idx = (int)((localX - TagWidth) / ButtonWidth);
-        return idx switch
-        {
-            0 => BinderTabButton.AddAfter,
-            1 => BinderTabButton.Menu,
-            2 => BinderTabButton.MoveUp,
-            3 => BinderTabButton.MoveDown,
-            _ => BinderTabButton.None
-        };
+        if (localY < TagHeight || localY > TabHeight) return BinderTabButton.None;
+        float y1 = TagHeight + ButtonHeight;
+        float y2 = TagHeight + ButtonHeight * 2f;
+        float y3 = y2 + GroupGapHeight;
+        float y4 = y3 + ButtonHeight;
+
+        if (localY < y1) return BinderTabButton.AddAfter;
+        if (localY < y2) return BinderTabButton.Menu;
+        if (localY < y3) return BinderTabButton.None; // Clear divider gap between Add/Style and Reorder groups
+        if (localY < y4) return BinderTabButton.MoveUp;
+        return BinderTabButton.MoveDown;
     }
 }
 
