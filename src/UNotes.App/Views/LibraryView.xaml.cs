@@ -1,4 +1,5 @@
 using Microsoft.UI;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -407,7 +408,7 @@ public sealed partial class LibraryView : UserControl
             card.Tapped += (_, e) =>
             {
                 e.Handled = true;
-                DispatcherQueue.TryEnqueue(() => OpenNotebookRequested?.Invoke(id));
+                DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => OpenNotebookRequested?.Invoke(id));
             };
         }
 
@@ -501,8 +502,8 @@ public sealed partial class LibraryView : UserControl
         };
         var doc = _store.CreateNotebook(nb, initialPageCount: 1);
         Refresh();
-        var pdfDocId = doc.Id;
-        DispatcherQueue.TryEnqueue(() => OpenNotebookRequested?.Invoke(pdfDocId));
+        var quickNoteDocId = doc.Id;
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => OpenNotebookRequested?.Invoke(quickNoteDocId));
     }
 
     private async void OnNewNotebookClick(object sender, RoutedEventArgs e)
@@ -602,7 +603,7 @@ public sealed partial class LibraryView : UserControl
             var doc = _store.CreateNotebook(nb, initialPageCount: 1);
             Refresh();
             var docId = doc.Id;
-            DispatcherQueue.TryEnqueue(() => OpenNotebookRequested?.Invoke(docId));
+            DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => OpenNotebookRequested?.Invoke(docId));
         }
     }
 
@@ -674,7 +675,7 @@ public sealed partial class LibraryView : UserControl
         }
         Refresh();
         var pdfDocId = doc.Id;
-        DispatcherQueue.TryEnqueue(() => OpenNotebookRequested?.Invoke(pdfDocId));
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => OpenNotebookRequested?.Invoke(pdfDocId));
     }
 
     private async Task PromptRenameNotebookAsync(NotebookModel nb)

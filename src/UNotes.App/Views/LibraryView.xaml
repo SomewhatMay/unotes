@@ -219,43 +219,42 @@
                 Margin="0,0,0,14" />
 
             <!-- Folders & Notebooks Visual Card Grid -->
-            <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
-                <Grid>
-                    <GridView
-                        x:Name="LibraryGrid"
-                        AutomationProperties.AutomationId="LibraryGrid"
-                        SelectionMode="None"
-                        IsItemClickEnabled="False">
-                        <GridView.ItemsPanel>
-                            <ItemsPanelTemplate>
-                                <ItemsWrapGrid Orientation="Horizontal" HorizontalAlignment="Left" />
-                            </ItemsPanelTemplate>
-                        </GridView.ItemsPanel>
-                    </GridView>
+            <GridView
+                x:Name="LibraryGrid"
+                Grid.Row="2"
+                AutomationProperties.AutomationId="LibraryGrid"
+                Padding="24,8,24,24"
+                SelectionMode="None"
+                IsItemClickEnabled="False">
+                <GridView.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <ItemsWrapGrid Orientation="Horizontal" HorizontalAlignment="Left" />
+                    </ItemsPanelTemplate>
+                </GridView.ItemsPanel>
+            </GridView>
 
-                    <StackPanel
-                        x:Name="EmptyStatePanel"
-                        Visibility="Collapsed"
-                        HorizontalAlignment="Center"
-                        VerticalAlignment="Center"
-                        Spacing="8"
-                        Margin="0,60,0,0">
-                        <FontIcon Glyph="&#xE8F1;" FontSize="40" Foreground="{ThemeResource AppTextMutedBrush}" HorizontalAlignment="Center" />
-                        <TextBlock
-                            x:Name="EmptyStateTitle"
-                            Text="No notebooks yet"
-                            FontSize="16"
-                            FontWeight="SemiBold"
-                            Foreground="{ThemeResource AppTextSecondaryBrush}"
-                            HorizontalAlignment="Center" />
-                        <TextBlock
-                            Text="Click QuickNote or New Notebook to start writing."
-                            FontSize="13"
-                            Foreground="{ThemeResource AppTextMutedBrush}"
-                            HorizontalAlignment="Center" />
-                    </StackPanel>
-                </Grid>
-            </ScrollViewer>
+            <StackPanel
+                x:Name="EmptyStatePanel"
+                Grid.Row="2"
+                Visibility="Collapsed"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center"
+                Spacing="8"
+                Margin="0,60,0,0">
+                <FontIcon Glyph="&#xE8F1;" FontSize="40" Foreground="{ThemeResource AppTextMutedBrush}" HorizontalAlignment="Center" />
+                <TextBlock
+                    x:Name="EmptyStateTitle"
+                    Text="No notebooks yet"
+                    FontSize="16"
+                    FontWeight="SemiBold"
+                    Foreground="{ThemeResource AppTextSecondaryBrush}"
+                    HorizontalAlignment="Center" />
+                <TextBlock
+                    Text="Click QuickNote or New Notebook to start writing."
+                    FontSize="13"
+                    Foreground="{ThemeResource AppTextMutedBrush}"
+                    HorizontalAlignment="Center" />
+            </StackPanel>
         </Grid>
         </Grid>
     </Border>

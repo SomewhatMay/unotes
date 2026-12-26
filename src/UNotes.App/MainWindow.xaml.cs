@@ -86,6 +86,8 @@ public sealed partial class MainWindow : Window
         LibraryViewControl.SettingsRequested += OpenSettingsDialogAsync;
 
         MainTabView.Loaded += OnMainTabViewLoaded;
+        MainTabView.BringIntoViewRequested += (_, e) => e.Handled = true;
+        SplitTabView.BringIntoViewRequested += (_, e) => e.Handled = true;
         Activated += OnWindowActivated;
         Closed += OnWindowClosed;
 
@@ -614,7 +616,7 @@ public sealed partial class MainWindow : Window
             }
             else
             {
-                AppTitleBarDragRegion.Margin = new Thickness(leftInset, 0, rightInset, 0);
+                AppTitleBarDragRegion.Margin = new Thickness(0, 0, rightInset, 0);
                 SplitTitleBarFooter.Margin = new Thickness(0);
             }
         }

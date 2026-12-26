@@ -175,7 +175,6 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         UpdateActiveToolHighlight();
         UpdateShapeFlyoutHighlights();
         RebuildFavoritePenChips();
-        RebuildSidebar();
         UpdateHeaderAndFooterIndicators();
     }
 
@@ -399,11 +398,23 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             _renderThread.Commands.TryWrite(new LoadStrokesCmd(existingStrokes, ReplaceExisting: true));
         }
 
-        var existingObjects = _store.LoadCanvasObjects(_document.Id, includeDeleted: false);
-        if (existingObjects.Count > 0)
+        var docId = _document.Id;
+        _ = Task.Run(() =>
         {
-            _renderThread.Commands.TryWrite(new LoadCanvasObjectsCmd(existingObjects, ReplaceExisting: true));
-        }
+            if (_disposed) return;
+            try
+            {
+                var existingObjects = _store.LoadCanvasObjects(docId, includeDeleted: false);
+                if (!_disposed && existingObjects.Count > 0)
+                {
+                    _renderThread.Commands.TryWrite(new LoadCanvasObjectsCmd(existingObjects, ReplaceExisting: true));
+                }
+            }
+            catch
+            {
+                // Ignore if store or workspace is already closing
+            }
+        });
 
         if (!string.IsNullOrWhiteSpace(_document.PdfPath) && File.Exists(_document.PdfPath))
         {
@@ -523,6 +534,18 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         }
 
         var automationIds = CollectPresentAutomationIds();
+
+        if (_inputAdapter is IndependentInputAdapter indepAdapter && !indepAdapter.IsInitialized)
+        {
+            try
+            {
+                await indepAdapter.InitializationTask.WaitAsync(TimeSpan.FromMilliseconds(500));
+            }
+            catch (TimeoutException)
+            {
+                // Proceed with current initialization state
+            }
+        }
 
         var snap = _renderThread.LatestTelemetry;
         var report = new
@@ -1548,22 +1571,31 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void AttachInputAdapter(bool useIndependent)
     {
         _inputAdapter?.Dispose();
+        _inputAdapter = null;
 
         if (useIndependent)
         {
             var indep = new IndependentInputAdapter(MainCanvasPanel, _renderThread.Inputs, () => _isSpaceHeld);
-            indep.Start();
-            if (indep.IsInitialized)
+            _inputAdapter = indep;
+            indep.InitializationCompleted += succeeded =>
             {
-                _inputAdapter = indep;
-                return;
-            }
-            indep.Dispose();
+                if (succeeded || _disposed) return;
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (_disposed || !ReferenceEquals(_inputAdapter, indep)) return;
+                    indep.Dispose();
+                    var fallback = new UiThreadInputAdapter(MainCanvasPanel, _renderThread.Inputs, () => _isSpaceHeld);
+                    fallback.Start();
+                    _inputAdapter = fallback;
+                });
+            };
+            indep.Start();
+            return;
         }
 
-        var fallback = new UiThreadInputAdapter(MainCanvasPanel, _renderThread.Inputs, () => _isSpaceHeld);
-        fallback.Start();
-        _inputAdapter = fallback;
+        var uiFallback = new UiThreadInputAdapter(MainCanvasPanel, _renderThread.Inputs, () => _isSpaceHeld);
+        uiFallback.Start();
+        _inputAdapter = uiFallback;
     }
 
     private void UpdateHudText()

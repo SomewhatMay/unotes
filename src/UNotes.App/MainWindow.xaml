@@ -19,6 +19,7 @@
             Grid.Column="0"
             AutomationProperties.AutomationId="MainTabView"
             Background="{ThemeResource AppTabStripBgBrush}"
+            TabWidthMode="SizeToContent"
             HorizontalAlignment="Stretch"
             VerticalAlignment="Stretch"
             VerticalContentAlignment="Stretch"
@@ -30,7 +31,7 @@
                 <Grid
                     x:Name="AppTitleBarDragRegion"
                     Background="Transparent"
-                    MinWidth="140"
+                    MinWidth="48"
                     HorizontalAlignment="Stretch"
                     VerticalAlignment="Stretch" />
             </TabView.TabStripFooter>
@@ -83,6 +84,7 @@
                 x:Name="SplitTabView"
                 AutomationProperties.AutomationId="SplitTabView"
                 Background="{ThemeResource AppTabStripBgBrush}"
+                TabWidthMode="SizeToContent"
                 HorizontalAlignment="Stretch"
                 VerticalAlignment="Stretch"
                 VerticalContentAlignment="Stretch"

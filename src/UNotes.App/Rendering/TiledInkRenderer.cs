@@ -512,6 +512,8 @@ public sealed class TiledInkRenderer : IDisposable
         RestorePdfBitmaps();
 
         _mainSwapChain = new CanvasSwapChain(_device, _mainWidth, _mainHeight, _mainDpi);
+        using (var ds = _mainSwapChain.CreateDrawingSession(_backdropColor)) { }
+        _mainSwapChain.Present(0);
         _attachMainSwapChain(_mainSwapChain);
 
         if (_zoomWidth > 0 && _zoomHeight > 0)
