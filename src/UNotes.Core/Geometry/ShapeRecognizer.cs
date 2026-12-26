@@ -19,9 +19,9 @@ public sealed record RecognizedShape(
     (double X, double Y)[] Vertices);
 
 /// <summary>
-/// Pure-C# geometric shape recognizer & snapper for Hold-to-Snap and the dedicated Shapes tool.
-/// Classifies raw freehand stroke points into Line, Arc, Circle, Ellipse, Triangle, Rectangle, or Polygon
-/// and emits crisp geometric vertices suitable for stroke tessellation and optional interior fill.
+/// Pure-C# geometric shape recognizer &amp; snapper for Hold-to-Snap and the dedicated Shapes tool.
+/// Classifies raw freehand stroke points strictly into regular shapes ONLY:
+/// Line, Circle, Ellipse, Triangle, or Rectangle (never emits Arc or Polygon).
 /// </summary>
 public static class ShapeRecognizer
 {
@@ -83,91 +83,110 @@ public static class ShapeRecognizer
             }
         }
 
-        // 2. Determine if closed shape
+        // 2. Closed shape check (never emit open Arc)
         double closeDistThreshold = Math.Max(28.0, Math.Max(0.26 * Math.Max(bw, bh), 0.16 * pathLen));
         bool isClosed = chord <= closeDistThreshold && points.Length >= 6 && bw >= 8.0 && bh >= 8.0;
+        if (!isClosed) return false;
 
-        if (!isClosed)
-        {
-            // 3. Open Arc check (3-point circumcircle through start, mid, end)
-            if (points.Length >= 6 && TryFitArc(points, pathLen, out var arcShape) && arcShape.Confidence >= minConfidence)
-            {
-                shape = arcShape;
-                return true;
-            }
-            return false;
-        }
+        // 3. Arc-length resample closed loop to 64 evenly spaced points
+        var resampled = ResampleClosedLoop(points, 64);
+        double scale = Math.Max(1.0, Math.Max(bw, bh));
 
-        // 4. Closed shape classification: compare Ellipse/Circle fit vs Polygon (Triangle / Rectangle / Polygon)
-        double cx = (minX + maxX) * 0.5;
-        double cy = (minY + maxY) * 0.5;
-        double rx = Math.Max(1.0, bw * 0.5);
-        double ry = Math.Max(1.0, bh * 0.5);
-
-        double ellipseRms = ComputeEllipseNormalizedRms(points, cx, cy, rx, ry);
+        // 4. Robust Circle / Ellipse fit (centroid + radialCV + circularity + PCA semi-axes)
+        ComputeCentroid(resampled, out double cx, out double cy);
+        ComputePcaAxes(resampled, cx, cy, out double ux, out double uy, out double rx, out double ry);
+        double ellipseRms = ComputeOrientedEllipseRms(resampled, cx, cy, ux, uy, rx, ry);
         double ellipseConf = Math.Clamp(1.0 - ellipseRms * 3.8, 0.0, 1.0);
+        double radialCV = ComputeRadialCV(resampled, cx, cy);
+        double circularity = ComputeCircularity(resampled);
 
-        // Simplify closed polyline via RDP
-        double rdpEps = Math.Max(6.0, 0.065 * Math.Max(bw, bh));
-        var poly = SimplifyClosedPolygon(points, rdpEps);
-        double polyRms = poly.Count >= 3 ? ComputePolygonNormalizedRms(points, poly, Math.Max(bw, bh)) : 1.0;
-        double polyConf = poly.Count >= 3 ? Math.Clamp(1.0 - polyRms * 5.5, 0.0, 1.0) : 0.0;
+        // 5. Farthest-from-centroid RDP split + iterative corner/short-edge merging + 5->4 divot reduction
+        double rdpEps = Math.Max(6.0, 0.055 * Math.Max(bw, bh));
+        var poly = SimplifyClosedPolygonRobust(resampled, cx, cy, rdpEps);
 
-        // Check Rectangle explicitly (4 corners with near-90 deg angles)
-        bool isRect = false;
-        if (poly.Count == 4 && IsApproximatelyRectangle(poly))
+        if (poly.Count == 5)
         {
-            isRect = true;
+            double rms5 = ComputePolygonNormalizedRms(resampled, poly, scale);
+            List<(double X, double Y)>? best4 = null;
+            double best4Rms = double.PositiveInfinity;
+            for (int drop = 0; drop < 5; drop++)
+            {
+                var cand = new List<(double X, double Y)>(4);
+                for (int k = 0; k < 5; k++)
+                {
+                    if (k != drop) cand.Add(poly[k]);
+                }
+                double rms4 = ComputePolygonNormalizedRms(resampled, cand, scale);
+                if (rms4 < best4Rms)
+                {
+                    best4Rms = rms4;
+                    best4 = cand;
+                }
+            }
+            if (best4 != null && best4Rms <= 1.35 * rms5 && best4Rms <= 0.09)
+            {
+                poly = best4;
+            }
         }
 
-        // Decide between Polygon (Triangle / Rectangle / N-gon) vs Circle / Ellipse
-        if (poly.Count == 3 && polyConf >= minConfidence && (polyRms <= ellipseRms * 1.35 || ellipseRms > 0.10))
+        double polyRms = poly.Count >= 3 ? ComputePolygonNormalizedRms(resampled, poly, scale) : 1.0;
+        double polyConf = poly.Count >= 3 ? Math.Clamp(1.0 - polyRms * 5.2, 0.0, 1.0) : 0.0;
+
+        // 6. Triangle check (angles in [18 deg, 150 deg])
+        if (poly.Count == 3 && IsValidTriangle(poly) && polyConf >= minConfidence &&
+            (polyRms <= ellipseRms * 1.35 || ellipseRms > 0.10))
         {
             var closed = CloseAndInterpolatePolygon(poly, samplesPerEdge: 16);
             shape = new RecognizedShape(ShapeKind.Triangle, IsClosed: true, polyConf, closed);
             return true;
         }
 
-        if (isRect && polyConf >= minConfidence && (polyRms <= ellipseRms * 1.25 || ellipseRms > 0.09))
+        // 7. Exact 90-degree Rectangle/Square check
+        if (poly.Count == 4 && IsApproximatelyRectangle(poly))
         {
-            var rectCorners = SnapToAxisAlignedRectIfNear(poly, minX, minY, maxX, maxY);
-            var closed = CloseAndInterpolatePolygon(rectCorners, samplesPerEdge: 16);
-            shape = new RecognizedShape(ShapeKind.Rectangle, IsClosed: true, polyConf, closed);
-            return true;
+            var exactRect = FitExactRectangle(poly, resampled, minX, minY, maxX, maxY);
+            double rectRms = ComputePolygonNormalizedRms(resampled, exactRect, scale);
+            double rectConf = Math.Clamp(1.0 - rectRms * 5.0, 0.0, 1.0);
+            if (rectConf >= minConfidence && circularity < 0.90 &&
+                (rectRms <= ellipseRms * 1.30 || ellipseRms > 0.085))
+            {
+                var closed = CloseAndInterpolatePolygon(exactRect, samplesPerEdge: 16);
+                shape = new RecognizedShape(ShapeKind.Rectangle, IsClosed: true, rectConf, closed);
+                return true;
+            }
         }
 
-        if (ellipseRms < 0.16 && ellipseConf >= minConfidence && (poly.Count >= 5 || ellipseRms < polyRms))
+        // 8. Circle / Ellipse check (never emit Polygon!)
+        if (ellipseRms < 0.20 && ellipseConf >= minConfidence)
         {
-            double aspectDiff = Math.Abs(rx - ry) / Math.Max(rx, ry);
-            if (aspectDiff < 0.18)
+            double aspectDiff = Math.Abs(rx - ry) / Math.Max(1.0, Math.Max(rx, ry));
+            if (aspectDiff < 0.18 && radialCV < 0.22)
             {
                 double r = (rx + ry) * 0.5;
-                var verts = SampleEllipse(cx, cy, r, r, segments: 48);
+                var verts = SampleOrientedEllipse(cx, cy, 1.0, 0.0, r, r, segments: 48);
                 shape = new RecognizedShape(ShapeKind.Circle, IsClosed: true, ellipseConf, verts);
                 return true;
             }
             else
             {
-                var verts = SampleEllipse(cx, cy, rx, ry, segments: 48);
+                var verts = SampleOrientedEllipse(cx, cy, ux, uy, rx, ry, segments: 48);
                 shape = new RecognizedShape(ShapeKind.Ellipse, IsClosed: true, ellipseConf, verts);
                 return true;
             }
         }
 
-        if (poly.Count is >= 3 and <= 8 && polyConf >= minConfidence)
+        // Fallback: if 4-corner shape fits exact 90-deg rectangle cleanly, emit Rectangle
+        if (poly.Count == 4)
         {
-            var kind = poly.Count switch
+            var exactRect = FitExactRectangle(poly, resampled, minX, minY, maxX, maxY);
+            double rectRms = ComputePolygonNormalizedRms(resampled, exactRect, scale);
+            double rectConf = Math.Clamp(1.0 - rectRms * 5.0, 0.0, 1.0);
+            if (rectConf >= minConfidence && rectRms <= 0.11)
             {
-                3 => ShapeKind.Triangle,
-                4 => isRect ? ShapeKind.Rectangle : ShapeKind.Polygon,
-                _ => ShapeKind.Polygon
-            };
-            var corners = kind == ShapeKind.Rectangle
-                ? SnapToAxisAlignedRectIfNear(poly, minX, minY, maxX, maxY)
-                : poly;
-            var closed = CloseAndInterpolatePolygon(corners, samplesPerEdge: 14);
-            shape = new RecognizedShape(kind, IsClosed: true, polyConf, closed);
-            return true;
+                var closed = CloseAndInterpolatePolygon(exactRect, samplesPerEdge: 16);
+                shape = new RecognizedShape(ShapeKind.Rectangle, IsClosed: true, rectConf, closed);
+                return true;
+            }
         }
 
         return false;
@@ -187,104 +206,420 @@ public static class ShapeRecognizer
         return result;
     }
 
-    private static bool TryFitArc(
-        ReadOnlySpan<(double X, double Y)> points,
-        double pathLen,
-        out RecognizedShape shape)
+    private static (double X, double Y)[] ResampleClosedLoop(ReadOnlySpan<(double X, double Y)> points, int targetCount)
     {
-        shape = new RecognizedShape(ShapeKind.None, false, 0, Array.Empty<(double, double)>());
-        var a = points[0];
-        var b = points[points.Length / 2];
-        var c = points[^1];
+        // Build closed sequence
+        int srcCount = points.Length;
+        bool alreadyClosed = Distance(points[0], points[^1]) < 1.0;
+        int n = alreadyClosed ? srcCount : srcCount + 1;
 
-        if (!TryCircumcircle(a, b, c, out double cx, out double cy, out double r))
-            return false;
-        if (r < 12.0 || r > 5000.0) return false;
-
-        double sumSq = 0;
-        for (int i = 0; i < points.Length; i++)
+        var cum = new double[n];
+        for (int i = 1; i < n; i++)
         {
-            double d = Math.Sqrt((points[i].X - cx) * (points[i].X - cx) + (points[i].Y - cy) * (points[i].Y - cy));
-            double err = (d - r) / r;
-            sumSq += err * err;
-        }
-        double rms = Math.Sqrt(sumSq / points.Length);
-        if (rms > 0.12) return false;
-
-        double angA = Math.Atan2(a.Y - cy, a.X - cx);
-        double angB = Math.Atan2(b.Y - cy, b.X - cx);
-        double angC = Math.Atan2(c.Y - cy, c.X - cx);
-
-        double ccwAC = NormalizePositiveAngle(angC - angA);
-        double ccwAB = NormalizePositiveAngle(angB - angA);
-        double sweep = ccwAB < ccwAC ? ccwAC : -(Math.Tau - ccwAC);
-
-        double absSweepDeg = Math.Abs(sweep) * 180.0 / Math.PI;
-        if (absSweepDeg < 25.0 || absSweepDeg > 325.0) return false;
-
-        double expectedArcLen = r * Math.Abs(sweep);
-        if (Math.Abs(expectedArcLen - pathLen) / Math.Max(1.0, expectedArcLen) > 0.25) return false;
-
-        const int segs = 36;
-        var verts = new (double X, double Y)[segs + 1];
-        for (int i = 0; i <= segs; i++)
-        {
-            double t = i / (double)segs;
-            double ang = angA + sweep * t;
-            verts[i] = (cx + Math.Cos(ang) * r, cy + Math.Sin(ang) * r);
+            var prev = points[i - 1];
+            var cur = i < srcCount ? points[i] : points[0];
+            cum[i] = cum[i - 1] + Distance(prev, cur);
         }
 
-        double conf = Math.Clamp(1.0 - rms * 4.5, 0.0, 1.0);
-        shape = new RecognizedShape(ShapeKind.Arc, IsClosed: false, conf, verts);
-        return true;
-    }
-
-    private static bool TryCircumcircle(
-        (double X, double Y) a,
-        (double X, double Y) b,
-        (double X, double Y) c,
-        out double cx,
-        out double cy,
-        out double r)
-    {
-        double d = 2.0 * (a.X * (b.Y - c.Y) + b.X * (c.Y - a.Y) + c.X * (a.Y - b.Y));
-        if (Math.Abs(d) < 1e-6)
+        double total = cum[^1];
+        var result = new (double X, double Y)[targetCount];
+        if (total < 1e-6)
         {
-            cx = cy = r = 0;
-            return false;
+            for (int i = 0; i < targetCount; i++) result[i] = points[0];
+            return result;
         }
-        double a2 = a.X * a.X + a.Y * a.Y;
-        double b2 = b.X * b.X + b.Y * b.Y;
-        double c2 = c.X * c.X + c.Y * c.Y;
-        cx = (a2 * (b.Y - c.Y) + b2 * (c.Y - a.Y) + c2 * (a.Y - b.Y)) / d;
-        cy = (a2 * (c.X - b.X) + b2 * (a.X - c.X) + c2 * (b.X - a.X)) / d;
-        r = Math.Sqrt((a.X - cx) * (a.X - cx) + (a.Y - cy) * (a.Y - cy));
-        return true;
+
+        int seg = 0;
+        for (int i = 0; i < targetCount; i++)
+        {
+            double targetDist = (total * i) / targetCount;
+            while (seg < n - 2 && cum[seg + 1] < targetDist) seg++;
+            double segLen = Math.Max(1e-9, cum[seg + 1] - cum[seg]);
+            double t = Math.Clamp((targetDist - cum[seg]) / segLen, 0.0, 1.0);
+            var a = points[seg];
+            var b = (seg + 1 < srcCount) ? points[seg + 1] : points[0];
+            result[i] = (a.X + (b.X - a.X) * t, a.Y + (b.Y - a.Y) * t);
+        }
+        return result;
     }
 
-    private static double NormalizePositiveAngle(double rad)
+    private static void ComputeCentroid(ReadOnlySpan<(double X, double Y)> pts, out double cx, out double cy)
     {
-        double v = rad % Math.Tau;
-        return v < 0 ? v + Math.Tau : v;
+        double sx = 0, sy = 0;
+        for (int i = 0; i < pts.Length; i++)
+        {
+            sx += pts[i].X;
+            sy += pts[i].Y;
+        }
+        cx = sx / pts.Length;
+        cy = sy / pts.Length;
     }
 
-    private static double ComputeEllipseNormalizedRms(
-        ReadOnlySpan<(double X, double Y)> points,
+    private static void ComputePcaAxes(
+        ReadOnlySpan<(double X, double Y)> pts,
         double cx,
         double cy,
-        double rx,
-        double ry)
+        out double ux,
+        out double uy,
+        out double rx,
+        out double ry)
     {
-        double sumSq = 0;
-        for (int i = 0; i < points.Length; i++)
+        double cxx = 0, cxy = 0, cyy = 0;
+        for (int i = 0; i < pts.Length; i++)
         {
-            double nx = (points[i].X - cx) / rx;
-            double ny = (points[i].Y - cy) / ry;
-            double radial = Math.Sqrt(nx * nx + ny * ny);
-            double err = radial - 1.0;
+            double dx = pts[i].X - cx;
+            double dy = pts[i].Y - cy;
+            cxx += dx * dx;
+            cxy += dx * dy;
+            cyy += dy * dy;
+        }
+
+        double angle = 0.5 * Math.Atan2(2.0 * cxy, cxx - cyy);
+        // Snap nearly axis-aligned ellipse axes cleanly
+        double deg = Math.Abs(angle * 180.0 / Math.PI) % 90.0;
+        if (deg < 10.0 || deg > 80.0)
+        {
+            angle = Math.Round(angle / (Math.PI * 0.5)) * (Math.PI * 0.5);
+        }
+
+        ux = Math.Cos(angle);
+        uy = Math.Sin(angle);
+        double vx = -uy;
+        double vy = ux;
+
+        double uMin = double.PositiveInfinity, uMax = double.NegativeInfinity;
+        double vMin = double.PositiveInfinity, vMax = double.NegativeInfinity;
+        for (int i = 0; i < pts.Length; i++)
+        {
+            double dx = pts[i].X - cx;
+            double dy = pts[i].Y - cy;
+            double u = dx * ux + dy * uy;
+            double v = dx * vx + dy * vy;
+            if (u < uMin) uMin = u;
+            if (u > uMax) uMax = u;
+            if (v < vMin) vMin = v;
+            if (v > vMax) vMax = v;
+        }
+
+        rx = Math.Max(1.0, (uMax - uMin) * 0.5);
+        ry = Math.Max(1.0, (vMax - vMin) * 0.5);
+    }
+
+    private static double ComputeOrientedEllipseRms(
+        ReadOnlySpan<(double X, double Y)> pts,
+        double cx, double cy,
+        double ux, double uy,
+        double rx, double ry)
+    {
+        double vx = -uy;
+        double vy = ux;
+        double sumSq = 0;
+        for (int i = 0; i < pts.Length; i++)
+        {
+            double dx = pts[i].X - cx;
+            double dy = pts[i].Y - cy;
+            double nx = (dx * ux + dy * uy) / rx;
+            double ny = (dx * vx + dy * vy) / ry;
+            double err = Math.Sqrt(nx * nx + ny * ny) - 1.0;
             sumSq += err * err;
         }
-        return Math.Sqrt(sumSq / points.Length);
+        return Math.Sqrt(sumSq / pts.Length);
+    }
+
+    private static double ComputeRadialCV(ReadOnlySpan<(double X, double Y)> pts, double cx, double cy)
+    {
+        double sum = 0;
+        var radii = new double[pts.Length];
+        for (int i = 0; i < pts.Length; i++)
+        {
+            double dx = pts[i].X - cx;
+            double dy = pts[i].Y - cy;
+            double r = Math.Sqrt(dx * dx + dy * dy);
+            radii[i] = r;
+            sum += r;
+        }
+        double mean = sum / pts.Length;
+        if (mean < 1e-6) return 1.0;
+        double varSum = 0;
+        for (int i = 0; i < pts.Length; i++)
+        {
+            double d = radii[i] - mean;
+            varSum += d * d;
+        }
+        return Math.Sqrt(varSum / pts.Length) / mean;
+    }
+
+    private static double ComputeCircularity(ReadOnlySpan<(double X, double Y)> pts)
+    {
+        double area2 = 0;
+        double perim = 0;
+        for (int i = 0; i < pts.Length; i++)
+        {
+            var a = pts[i];
+            var b = pts[(i + 1) % pts.Length];
+            area2 += a.X * b.Y - b.X * a.Y;
+            perim += Distance(a, b);
+        }
+        double area = Math.Abs(area2) * 0.5;
+        if (perim < 1e-6) return 0;
+        return (4.0 * Math.PI * area) / (perim * perim);
+    }
+
+    private static List<(double X, double Y)> SimplifyClosedPolygonRobust(
+        (double X, double Y)[] resampled,
+        double cx,
+        double cy,
+        double epsilon)
+    {
+        int n = resampled.Length;
+
+        // Split RDP at i0 = farthest vertex from centroid & i1 = farthest from i0
+        int i0 = 0;
+        double maxDistC = -1;
+        for (int i = 0; i < n; i++)
+        {
+            double dx = resampled[i].X - cx;
+            double dy = resampled[i].Y - cy;
+            double d2 = dx * dx + dy * dy;
+            if (d2 > maxDistC)
+            {
+                maxDistC = d2;
+                i0 = i;
+            }
+        }
+
+        // Rotate array so i0 is at index 0
+        var rotated = new (double X, double Y)[n];
+        for (int i = 0; i < n; i++)
+        {
+            rotated[i] = resampled[(i0 + i) % n];
+        }
+
+        int i1 = 1;
+        double maxDist0 = -1;
+        for (int i = 1; i < n; i++)
+        {
+            double d = Distance(rotated[0], rotated[i]);
+            if (d > maxDist0)
+            {
+                maxDist0 = d;
+                i1 = i;
+            }
+        }
+
+        var firstHalf = new List<(double X, double Y)>();
+        RdpRecurse(rotated.AsSpan(0, i1 + 1), epsilon, firstHalf);
+
+        var secondSlice = new (double X, double Y)[n - i1 + 1];
+        for (int i = 0; i < n - i1; i++) secondSlice[i] = rotated[i1 + i];
+        secondSlice[^1] = rotated[0];
+
+        var secondHalf = new List<(double X, double Y)>();
+        RdpRecurse(secondSlice, epsilon, secondHalf);
+
+        var verts = new List<(double X, double Y)>(firstHalf.Count + secondHalf.Count);
+        verts.AddRange(firstHalf);
+        for (int i = 1; i < secondHalf.Count - 1; i++)
+        {
+            verts.Add(secondHalf[i]);
+        }
+
+        // Iterative merge loop while verts.Count > 3
+        bool changed = true;
+        while (changed && verts.Count > 3)
+        {
+            changed = false;
+            double perimeter = ComputeClosedPerimeter(verts);
+            if (perimeter < 1e-3) break;
+
+            // 1. Remove vertex with interior angle > 150 deg (nearly collinear)
+            for (int i = 0; i < verts.Count; i++)
+            {
+                var prev = verts[(i - 1 + verts.Count) % verts.Count];
+                var cur = verts[i];
+                var next = verts[(i + 1) % verts.Count];
+                double angleDeg = InteriorAngleDegrees(prev, cur, next);
+                if (angleDeg > 150.0)
+                {
+                    verts.RemoveAt(i);
+                    changed = true;
+                    break;
+                }
+            }
+            if (changed) continue;
+
+            // 2. Merge short edge < 0.15 * perimeter
+            for (int i = 0; i < verts.Count; i++)
+            {
+                int iNext = (i + 1) % verts.Count;
+                double edgeLen = Distance(verts[i], verts[iNext]);
+                if (edgeLen < 0.15 * perimeter)
+                {
+                    int iPrev = (i - 1 + verts.Count) % verts.Count;
+                    int iNext2 = (i + 2) % verts.Count;
+
+                    var a0 = verts[iPrev];
+                    var a1 = verts[i];
+                    var b0 = verts[iNext];
+                    var b1 = verts[iNext2];
+
+                    double midX = 0.5 * (a1.X + b0.X);
+                    double midY = 0.5 * (a1.Y + b0.Y);
+
+                    if (TryIntersectLines(a0, a1, b0, b1, out var inter, out double lineAngleDeg) &&
+                        lineAngleDeg is >= 35.0 and <= 145.0 &&
+                        Distance(inter, (midX, midY)) <= 0.25 * perimeter)
+                    {
+                        verts[i] = inter;
+                        verts.RemoveAt(iNext);
+                    }
+                    else
+                    {
+                        double angA = InteriorAngleDegrees(a0, a1, b0);
+                        double angB = InteriorAngleDegrees(a1, b0, b1);
+                        verts.RemoveAt(angA >= angB ? i : iNext);
+                    }
+
+                    changed = true;
+                    break;
+                }
+            }
+        }
+
+        return verts;
+    }
+
+    private static bool TryIntersectLines(
+        (double X, double Y) a0, (double X, double Y) a1,
+        (double X, double Y) b0, (double X, double Y) b1,
+        out (double X, double Y) intersection,
+        out double angleDeg)
+    {
+        double dax = a1.X - a0.X, day = a1.Y - a0.Y;
+        double dbx = b1.X - b0.X, dby = b1.Y - b0.Y;
+        double la = Math.Sqrt(dax * dax + day * day);
+        double lb = Math.Sqrt(dbx * dbx + dby * dby);
+        double denom = dax * dby - day * dbx;
+        if (la < 1e-6 || lb < 1e-6 || Math.Abs(denom) < 1e-6)
+        {
+            intersection = default;
+            angleDeg = 0;
+            return false;
+        }
+
+        double cos = Math.Clamp((dax * dbx + day * dby) / (la * lb), -1.0, 1.0);
+        angleDeg = Math.Acos(Math.Abs(cos)) * 180.0 / Math.PI;
+
+        double t = ((b0.X - a0.X) * dby - (b0.Y - a0.Y) * dbx) / denom;
+        intersection = (a0.X + t * dax, a0.Y + t * day);
+        return true;
+    }
+
+    private static double InteriorAngleDegrees(
+        (double X, double Y) prev,
+        (double X, double Y) cur,
+        (double X, double Y) next)
+    {
+        double ax = prev.X - cur.X, ay = prev.Y - cur.Y;
+        double bx = next.X - cur.X, by = next.Y - cur.Y;
+        double la = Math.Sqrt(ax * ax + ay * ay);
+        double lb = Math.Sqrt(bx * bx + by * by);
+        if (la < 1e-6 || lb < 1e-6) return 180.0;
+        double cos = Math.Clamp((ax * bx + ay * by) / (la * lb), -1.0, 1.0);
+        return Math.Acos(cos) * 180.0 / Math.PI;
+    }
+
+    private static double ComputeClosedPerimeter(IReadOnlyList<(double X, double Y)> verts)
+    {
+        double p = 0;
+        for (int i = 0; i < verts.Count; i++)
+        {
+            p += Distance(verts[i], verts[(i + 1) % verts.Count]);
+        }
+        return p;
+    }
+
+    private static bool IsValidTriangle(IReadOnlyList<(double X, double Y)> tri)
+    {
+        if (tri.Count != 3) return false;
+        for (int i = 0; i < 3; i++)
+        {
+            double ang = InteriorAngleDegrees(tri[(i + 2) % 3], tri[i], tri[(i + 1) % 3]);
+            if (ang < 18.0 || ang > 150.0) return false;
+        }
+        return true;
+    }
+
+    private static bool IsApproximatelyRectangle(IReadOnlyList<(double X, double Y)> corners)
+    {
+        if (corners.Count != 4) return false;
+        for (int i = 0; i < 4; i++)
+        {
+            double ang = InteriorAngleDegrees(corners[(i + 3) % 4], corners[i], corners[(i + 1) % 4]);
+            if (ang < 64.0 || ang > 116.0) return false;
+        }
+        return true;
+    }
+
+    private static List<(double X, double Y)> FitExactRectangle(
+        IReadOnlyList<(double X, double Y)> quad,
+        ReadOnlySpan<(double X, double Y)> resampled,
+        double minX, double minY, double maxX, double maxY)
+    {
+        // Find longest edge direction
+        double bestLen = -1;
+        double bestAngle = 0;
+        for (int i = 0; i < quad.Count; i++)
+        {
+            var a = quad[i];
+            var b = quad[(i + 1) % quad.Count];
+            double dx = b.X - a.X;
+            double dy = b.Y - a.Y;
+            double len = Math.Sqrt(dx * dx + dy * dy);
+            if (len > bestLen)
+            {
+                bestLen = len;
+                bestAngle = Math.Atan2(dy, dx);
+            }
+        }
+
+        double degMod90 = Math.Abs(bestAngle * 180.0 / Math.PI) % 90.0;
+        if (degMod90 <= 14.0 || degMod90 >= 76.0)
+        {
+            return new List<(double X, double Y)>
+            {
+                (minX, minY),
+                (maxX, minY),
+                (maxX, maxY),
+                (minX, maxY)
+            };
+        }
+
+        // Exact 90-degree oriented rectangle aligned with longest edge
+        double ux = Math.Cos(bestAngle);
+        double uy = Math.Sin(bestAngle);
+        double vx = -uy;
+        double vy = ux;
+
+        double uMin = double.PositiveInfinity, uMax = double.NegativeInfinity;
+        double vMin = double.PositiveInfinity, vMax = double.NegativeInfinity;
+        for (int i = 0; i < resampled.Length; i++)
+        {
+            double u = resampled[i].X * ux + resampled[i].Y * uy;
+            double v = resampled[i].X * vx + resampled[i].Y * vy;
+            if (u < uMin) uMin = u;
+            if (u > uMax) uMax = u;
+            if (v < vMin) vMin = v;
+            if (v > vMax) vMax = v;
+        }
+
+        return new List<(double X, double Y)>
+        {
+            (uMin * ux + vMin * vx, uMin * uy + vMin * vy),
+            (uMax * ux + vMin * vx, uMax * uy + vMin * vy),
+            (uMax * ux + vMax * vx, uMax * uy + vMax * vy),
+            (uMin * ux + vMax * vx, uMin * uy + vMax * vy)
+        };
     }
 
     private static double ComputePolygonNormalizedRms(
@@ -306,64 +641,6 @@ public static class ShapeRecognizer
             sumSq += err * err;
         }
         return Math.Sqrt(sumSq / points.Length);
-    }
-
-    private static List<(double X, double Y)> SimplifyClosedPolygon(
-        ReadOnlySpan<(double X, double Y)> points,
-        double epsilon)
-    {
-        // Find the point farthest from points[0] to split closed loop cleanly into two halves
-        int n = points.Length;
-        int farIdx = 0;
-        double maxDist = -1;
-        for (int i = 1; i < n; i++)
-        {
-            double d = Distance(points[0], points[i]);
-            if (d > maxDist)
-            {
-                maxDist = d;
-                farIdx = i;
-            }
-        }
-
-        var firstHalf = new List<(double X, double Y)>();
-        RdpRecurse(points.Slice(0, farIdx + 1), epsilon, firstHalf);
-
-        var secondSlice = new (double X, double Y)[n - farIdx + 1];
-        for (int i = 0; i < n - farIdx; i++) secondSlice[i] = points[farIdx + i];
-        secondSlice[^1] = points[0];
-
-        var secondHalf = new List<(double X, double Y)>();
-        RdpRecurse(secondSlice, epsilon, secondHalf);
-
-        var merged = new List<(double X, double Y)>(firstHalf.Count + secondHalf.Count);
-        merged.AddRange(firstHalf);
-        for (int i = 1; i < secondHalf.Count - 1; i++)
-        {
-            merged.Add(secondHalf[i]);
-        }
-
-        // Remove near-duplicate or nearly-collinear vertices
-        double minEdge = epsilon * 1.4;
-        bool changed = true;
-        while (changed && merged.Count > 3)
-        {
-            changed = false;
-            for (int i = 0; i < merged.Count; i++)
-            {
-                var prev = merged[(i - 1 + merged.Count) % merged.Count];
-                var cur = merged[i];
-                var next = merged[(i + 1) % merged.Count];
-                if (Distance(cur, next) < minEdge || PointToSegmentDistance(cur, prev, next) < epsilon * 0.65)
-                {
-                    merged.RemoveAt(i);
-                    changed = true;
-                    break;
-                }
-            }
-        }
-
-        return merged;
     }
 
     private static void RdpRecurse(
@@ -404,48 +681,6 @@ public static class ShapeRecognizer
         }
     }
 
-    private static bool IsApproximatelyRectangle(IReadOnlyList<(double X, double Y)> corners)
-    {
-        if (corners.Count != 4) return false;
-        for (int i = 0; i < 4; i++)
-        {
-            var prev = corners[(i + 3) % 4];
-            var cur = corners[i];
-            var next = corners[(i + 1) % 4];
-            double ax = prev.X - cur.X, ay = prev.Y - cur.Y;
-            double bx = next.X - cur.X, by = next.Y - cur.Y;
-            double la = Math.Sqrt(ax * ax + ay * ay);
-            double lb = Math.Sqrt(bx * bx + by * by);
-            if (la < 1e-3 || lb < 1e-3) return false;
-            double cos = Math.Abs((ax * bx + ay * by) / (la * lb));
-            if (cos > 0.36) return false; // > ~21 degrees off 90 deg
-        }
-        return true;
-    }
-
-    private static List<(double X, double Y)> SnapToAxisAlignedRectIfNear(
-        IReadOnlyList<(double X, double Y)> quad,
-        double minX,
-        double minY,
-        double maxX,
-        double maxY)
-    {
-        double dx = quad[1].X - quad[0].X;
-        double dy = quad[1].Y - quad[0].Y;
-        double angleDeg = Math.Abs(Math.Atan2(dy, dx) * 180.0 / Math.PI) % 90.0;
-        if (angleDeg < 14.0 || angleDeg > 76.0)
-        {
-            return new List<(double X, double Y)>
-            {
-                (minX, minY),
-                (maxX, minY),
-                (maxX, maxY),
-                (minX, maxY)
-            };
-        }
-        return new List<(double X, double Y)>(quad);
-    }
-
     private static (double X, double Y)[] CloseAndInterpolatePolygon(
         IReadOnlyList<(double X, double Y)> corners,
         int samplesPerEdge)
@@ -477,13 +712,21 @@ public static class ShapeRecognizer
         return outPts;
     }
 
-    private static (double X, double Y)[] SampleEllipse(double cx, double cy, double rx, double ry, int segments)
+    private static (double X, double Y)[] SampleOrientedEllipse(
+        double cx, double cy,
+        double ux, double uy,
+        double rx, double ry,
+        int segments)
     {
+        double vx = -uy;
+        double vy = ux;
         var pts = new (double X, double Y)[segments + 1];
         for (int i = 0; i <= segments; i++)
         {
             double a = (Math.Tau * i) / segments;
-            pts[i] = (cx + Math.Cos(a) * rx, cy + Math.Sin(a) * ry);
+            double lu = Math.Cos(a) * rx;
+            double lv = Math.Sin(a) * ry;
+            pts[i] = (cx + lu * ux + lv * vx, cy + lu * uy + lv * vy);
         }
         return pts;
     }

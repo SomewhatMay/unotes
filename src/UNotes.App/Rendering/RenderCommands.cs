@@ -23,12 +23,72 @@ public enum LaserMode : byte
     Trail = 1
 }
 
+public enum DirectShapeTool : byte
+{
+    AutoSnap = 0,
+    Line = 1,
+    Rectangle = 2,
+    Circle = 3,
+    Triangle = 4
+}
+
+public enum BinderTabButton : byte
+{
+    None = 0,
+    AddAfter = 1,
+    Menu = 2,
+    MoveUp = 3,
+    MoveDown = 4
+}
+
+public sealed record BinderTabOverlayState(
+    int HoveredPageIndex,
+    BinderTabButton HoveredButton,
+    int TotalPageCount);
+
+public static class BinderTabLayout
+{
+    // Vertical binder divider tab anchored flush to the left edge at the bottom of each page
+    public const float TabWidth = 28f;
+    public const float TagHeight = 22f;
+    public const float ButtonHeight = 24f;
+    public const float GroupGapHeight = 10f; // Clear separation between Add/Style group and Reorder group
+    public const float TabHeight = TagHeight + ButtonHeight * 4f + GroupGapHeight; // 128 DIP
+    public const float LeftCornerRadius = 8f;
+
+    public static (float Top, float Height) GetZoneVerticalBounds(float tabY, BinderTabButton button) => button switch
+    {
+        BinderTabButton.AddAfter => (tabY + TagHeight, ButtonHeight),
+        BinderTabButton.Menu => (tabY + TagHeight + ButtonHeight, ButtonHeight),
+        BinderTabButton.MoveUp => (tabY + TagHeight + ButtonHeight * 2f + GroupGapHeight, ButtonHeight),
+        BinderTabButton.MoveDown => (tabY + TagHeight + ButtonHeight * 3f + GroupGapHeight, ButtonHeight),
+        _ => (tabY, TagHeight)
+    };
+
+    public static BinderTabButton HitTestZone(float localY)
+    {
+        if (localY < TagHeight || localY > TabHeight) return BinderTabButton.None;
+        float y1 = TagHeight + ButtonHeight;
+        float y2 = TagHeight + ButtonHeight * 2f;
+        float y3 = y2 + GroupGapHeight;
+        float y4 = y3 + ButtonHeight;
+
+        if (localY < y1) return BinderTabButton.AddAfter;
+        if (localY < y2) return BinderTabButton.Menu;
+        if (localY < y3) return BinderTabButton.None; // Clear divider gap between Add/Style and Reorder groups
+        if (localY < y4) return BinderTabButton.MoveUp;
+        return BinderTabButton.MoveDown;
+    }
+}
+
 public abstract record RenderCmd;
 
 public sealed record ResizeCmd(float WidthDip, float HeightDip, float Dpi, long Generation, bool IsZoomWindow = false) : RenderCmd;
 public sealed record SetToolCmd(StrokeTool Tool, bool IsEraser) : RenderCmd;
 public sealed record SetInteractionModeCmd(ActiveInteractionMode Mode) : RenderCmd;
+public sealed record SetDirectShapeToolCmd(DirectShapeTool Shape) : RenderCmd;
 public sealed record SetShapeFillCmd(bool Enabled) : RenderCmd;
+public sealed record SetShapeFillOpacityCmd(float Opacity) : RenderCmd;
 public sealed record SetLassoFilterCmd(LassoFilter Filter) : RenderCmd;
 public sealed record SetLaserModeCmd(LaserMode Mode) : RenderCmd;
 public sealed record SetEraserModeCmd(EraserMode Mode) : RenderCmd;
@@ -68,6 +128,9 @@ public sealed record SetRulerVisibleCmd(bool Visible) : RenderCmd;
 public sealed record QueryLassoSelectionCmd(TaskCompletionSource<(IReadOnlyList<Stroke> Strokes, IReadOnlyList<CanvasObject> Objects)> Completion) : RenderCmd;
 public sealed record SetCameraZoomCmd(double Zoom, bool FitToWidth = false) : RenderCmd;
 public sealed record ZoomByFactorCmd(double Factor) : RenderCmd;
+public sealed record SetCanvasBackdropColorCmd(uint Argb) : RenderCmd;
+public sealed record SetCameraWorldPosCmd(double? WorldX, double? WorldY, long Generation = 0) : RenderCmd;
+public sealed record SetAllowWritingOutsidePageBoundsCmd(bool Allow) : RenderCmd;
 public sealed record FocusLostCmd : RenderCmd;
 public sealed record SimulateDeviceLostCmd(TaskCompletionSource<(bool Succeeded, double ElapsedMs)> Completion) : RenderCmd;
 public sealed record SnapshotDocumentCmd(TaskCompletionSource<IReadOnlyList<Stroke>> Completion) : RenderCmd;
@@ -82,6 +145,18 @@ public sealed record CameraStateSnapshot(
     float ViewportHeightDip,
     int ActivePageIndex,
     RectD ActivePageRect);
+
+public sealed record CameraViewportSnapshot(
+    double WorldX,
+    double WorldY,
+    double Zoom,
+    double ViewportWidthDip,
+    double ViewportHeightDip,
+    RectD TotalWorldBounds,
+    RectD AnchorPageWorldRect,
+    int ActivePageIndex,
+    CanvasMode CanvasMode,
+    long LastCameraPosGeneration = 0);
 
 public sealed record LassoOverlayState(
     IReadOnlyList<(double X, double Y)>? DrawingLoop,

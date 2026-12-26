@@ -62,15 +62,20 @@ public sealed class RenderThread : IDisposable
     private EraserMode _eraserMode = EraserMode.Stroke;
     private bool _highlighterOnly;
     private bool _highlighterSnap;
+    private DirectShapeTool _directShapeTool = DirectShapeTool.AutoSnap;
+    private double _shapeStartWorldX;
+    private double _shapeStartWorldY;
     private bool _shapeFillEnabled;
+    private float _shapeFillOpacity = 0.20f;
     private LassoFilter _lassoFilter = LassoFilter.All;
     private LaserMode _laserMode = LaserMode.Trail;
     private bool _autoDeselectEraser;
     private bool _enableSmartInkGestures = true;
+    private bool _allowWritingOutsidePageBounds;
     private bool _zoomWindowEnabled;
     private bool _zoomAutoAdvance = true;
 
-    // On-screen Ruler & Protractor state
+    // On-screen Ruler & Protractor state (Pixlr-style global angle-guide projection)
     private readonly RulerState _ruler = new();
     private RulerDragMode _rulerDragMode = RulerDragMode.None;
     private uint? _rulerDragPointerId;
@@ -80,6 +85,10 @@ public sealed class RenderThread : IDisposable
     private double _rulerStartCenterY;
     private double _rulerStartAngleDeg;
     private double _rulerStartPointerAngleRad;
+    private double _rulerAnchorX;
+    private double _rulerAnchorY;
+    private bool _hasRulerAnchor;
+    private RectD? _activeDrawPageBounds;
     private PaperTemplate _paperTemplate = PaperTemplate.Ruled;
     private PaperColor _paperColor = PaperColor.White;
 
@@ -92,6 +101,7 @@ public sealed class RenderThread : IDisposable
     private long _nextZOrder = 1;
     private long _latestMainResizeGen;
     private long _latestZoomResizeGen;
+    private long _lastCameraPosGen;
 
     // Wet active stroke & Hold-to-Snap state
     private readonly List<(double X, double Y, float Pressure, float TiltX, float TiltY, long TsUs)> _wetPoints = new(256);
@@ -159,6 +169,11 @@ public sealed class RenderThread : IDisposable
     private float _lastTapScreenX;
     private float _lastTapScreenY;
 
+    // Binder Divider Tab hover & click capture state (zero-lag RenderThread overlay)
+    private int _hoveredBinderTabPageIndex = -1;
+    private BinderTabButton _hoveredBinderTabButton = BinderTabButton.None;
+    private uint? _activeBinderTabPointerId;
+
     // Telemetry ring buffers
     private readonly double[] _frameTimesMs = new double[240];
     private int _frameTimeIdx;
@@ -174,10 +189,12 @@ public sealed class RenderThread : IDisposable
     private volatile bool _running;
 
     private TelemetrySnapshot _latestTelemetry;
+    private CameraViewportSnapshot _latestViewport;
 
     public ChannelWriter<RenderCmd> Commands => _cmdChannel.Writer;
     public ChannelWriter<RawInputSample> Inputs => _inputChannel.Writer;
     public TelemetrySnapshot LatestTelemetry => _latestTelemetry;
+    public CameraViewportSnapshot LatestViewport => _latestViewport;
 
     public Action<Stroke, Guid?>? OnStrokeCommitted { get; set; }
     public Action<IReadOnlyList<Stroke>, IReadOnlyList<Stroke>>? OnEraseCommitted { get; set; }
@@ -192,6 +209,8 @@ public sealed class RenderThread : IDisposable
     public Action<IReadOnlyList<int>>? OnPdfPagesNeeded { get; set; }
     public Action<double, double, int, RectD>? OnReadOnlyTap { get; set; }
     public Action<double, double, double, double, int, RectD, bool>? OnReadOnlyTextDrag { get; set; }
+    public Action<int, BinderTabButton, double, double>? OnBinderTabAction { get; set; }
+    public Action<int, BinderTabButton, double, double>? OnBinderTabHoverChanged { get; set; }
 
     public RenderThread(
         Action<CanvasSwapChain?> attachMainSwapChain,
@@ -207,6 +226,8 @@ public sealed class RenderThread : IDisposable
 
         _latestTelemetry = new TelemetrySnapshot(
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, false, false, 0, CanvasMode.FixedPages, "Fountain Pen");
+        _latestViewport = new CameraViewportSnapshot(
+            0, 0, 1.0, 1280, 800, _pageLayout.TotalBounds, _pageLayout.GetPageRect(0), 0, CanvasMode.FixedPages);
 
         _thread = new Thread(RunLoop)
         {
@@ -331,11 +352,16 @@ public sealed class RenderThread : IDisposable
                         ? _canvasObjects.Append(_tapePreview).ToList()
                         : _canvasObjects;
 
+                    var binderTabOverlay = (!_arbiter.IsReadOnly && _mainCamera.Mode == CanvasMode.FixedPages && _pageLayout.Layouts.Count > 0)
+                        ? new BinderTabOverlayState(_hoveredBinderTabPageIndex, _hoveredBinderTabButton, _pages.Count)
+                        : null;
+
                     _renderer.RenderMainFrame(
                         _mainCamera, _spatialIndex, _wetStrokePreview, _paperTemplate, zoomBox,
                         _paperColor, _pageLayout.Layouts, _pages, renderObjects,
                         lassoOverlay, _pdfTextSelectionRects, laserOverlay,
-                        _ruler.IsVisible ? _ruler : null);
+                        _ruler.IsVisible ? _ruler : null,
+                        binderTabOverlay);
 
                     if (_zoomWindowEnabled)
                     {
@@ -452,6 +478,7 @@ public sealed class RenderThread : IDisposable
                     _latestMainResizeGen = r.Generation;
                     _mainCamera.ViewportWidthDip = r.WidthDip;
                     _mainCamera.ViewportHeightDip = r.HeightDip;
+                    ClampMainCameraIfFixedPages();
                     _renderer.ResizeMain(r.WidthDip, r.HeightDip, r.Dpi);
                 }
                 break;
@@ -477,8 +504,20 @@ public sealed class RenderThread : IDisposable
                 }
                 break;
 
+            case SetDirectShapeToolCmd dst:
+                _directShapeTool = dst.Shape;
+                _interactionMode = ActiveInteractionMode.Shapes;
+                _arbiter.IsPenToolEraser = false;
+                _isSelectMovePanning = false;
+                ClearLassoSelectionInternal();
+                break;
+
             case SetShapeFillCmd sf:
                 _shapeFillEnabled = sf.Enabled;
+                break;
+
+            case SetShapeFillOpacityCmd sfo:
+                _shapeFillOpacity = Math.Clamp(sfo.Opacity, 0.05f, 1.0f);
                 break;
 
             case SetLassoFilterCmd lf:
@@ -533,6 +572,7 @@ public sealed class RenderThread : IDisposable
             case SetPagesCmd pagesCmd:
                 _pages = pagesCmd.Pages.ToList();
                 _pageLayout.UpdateLayout(_pages, pagesCmd.ScrollDirection);
+                ClampMainCameraIfFixedPages();
                 _renderer.InvalidateAllTiles();
                 break;
 
@@ -544,7 +584,8 @@ public sealed class RenderThread : IDisposable
                     _mainCamera.WorldX = viewportWorldWidth >= rect.Width
                         ? rect.MinX + (rect.Width - viewportWorldWidth) * 0.5
                         : rect.MinX - (16.0 / _mainCamera.Zoom);
-                    _mainCamera.WorldY = rect.MinY - (108.0 / _mainCamera.Zoom);
+                    _mainCamera.WorldY = rect.MinY - (64.0 / _mainCamera.Zoom);
+                    ClampMainCameraIfFixedPages();
                 }
                 break;
 
@@ -555,6 +596,9 @@ public sealed class RenderThread : IDisposable
                     _wetPoints.Clear();
                     _wetStrokePreview = null;
                     _isErasing = false;
+                    _hoveredBinderTabPageIndex = -1;
+                    _hoveredBinderTabButton = BinderTabButton.None;
+                    _activeBinderTabPointerId = null;
                     ClearLassoSelectionInternal();
                 }
                 else
@@ -574,10 +618,17 @@ public sealed class RenderThread : IDisposable
             case SetCanvasModeCmd cm:
                 _mainCamera.Mode = cm.Mode;
                 _zoomCamera.Mode = cm.Mode;
-                if (cm.Mode == CanvasMode.InfiniteCanvas && _paperTemplate == PaperTemplate.Ruled)
+                if (cm.Mode == CanvasMode.InfiniteCanvas)
                 {
-                    _paperTemplate = PaperTemplate.Grid;
+                    _hoveredBinderTabPageIndex = -1;
+                    _hoveredBinderTabButton = BinderTabButton.None;
+                    _activeBinderTabPointerId = null;
+                    if (_paperTemplate == PaperTemplate.Ruled)
+                    {
+                        _paperTemplate = PaperTemplate.Grid;
+                    }
                 }
+                ClampMainCameraIfFixedPages();
                 _renderer.ClearHotRing();
                 _renderer.InvalidateAllTiles();
                 break;
@@ -923,16 +974,37 @@ public sealed class RenderThread : IDisposable
                 {
                     _mainCamera.SetZoom(targetZoom, _mainCamera.ViewportWidthDip * 0.5, _mainCamera.ViewportHeightDip * 0.5);
                 }
+                ClampMainCameraIfFixedPages();
                 if (_lassoSelection != null && !_lassoSelection.IsEmpty) NotifyLassoSelectionChanged();
                 break;
             }
 
             case ZoomByFactorCmd zf:
                 _mainCamera.SetZoom(_mainCamera.Zoom * zf.Factor, _mainCamera.ViewportWidthDip * 0.5, _mainCamera.ViewportHeightDip * 0.5);
+                ClampMainCameraIfFixedPages();
                 if (_lassoSelection != null && !_lassoSelection.IsEmpty) NotifyLassoSelectionChanged();
                 break;
 
+            case SetCanvasBackdropColorCmd bgCmd:
+                _renderer.SetBackdropColor(bgCmd.Argb);
+                break;
+
+            case SetCameraWorldPosCmd camPos:
+                if (camPos.WorldX.HasValue) _mainCamera.WorldX = camPos.WorldX.Value;
+                if (camPos.WorldY.HasValue) _mainCamera.WorldY = camPos.WorldY.Value;
+                if (camPos.Generation > _lastCameraPosGen) _lastCameraPosGen = camPos.Generation;
+                ClampMainCameraIfFixedPages();
+                if (_lassoSelection != null && !_lassoSelection.IsEmpty) NotifyLassoSelectionChanged();
+                break;
+
+            case SetAllowWritingOutsidePageBoundsCmd allowCmd:
+                _allowWritingOutsidePageBounds = allowCmd.Allow;
+                break;
+
             case FocusLostCmd:
+                _hoveredBinderTabPageIndex = -1;
+                _hoveredBinderTabButton = BinderTabButton.None;
+                _activeBinderTabPointerId = null;
                 var cancelAction = _arbiter.ResetOnFocusLoss();
                 ApplyArbitratedAction(in cancelAction);
                 break;
@@ -966,6 +1038,85 @@ public sealed class RenderThread : IDisposable
 
     private void HandleInputSample(in RawInputSample sample)
     {
+        // Intercept Binder Divider Tab clicks & hover BEFORE _arbiter.Process so clicking a tab never drops stray ink
+        bool binderTabsInteractive = !_arbiter.IsReadOnly &&
+            _mainCamera.Mode == CanvasMode.FixedPages &&
+            _pageLayout.Layouts.Count > 0;
+
+        if (_activeBinderTabPointerId.HasValue && sample.PointerId == _activeBinderTabPointerId.Value)
+        {
+            if (sample.Action is PointerAction.Released or PointerAction.Canceled or PointerAction.CaptureLost)
+            {
+                _activeBinderTabPointerId = null;
+            }
+            return;
+        }
+
+        if (binderTabsInteractive &&
+            sample.DeviceKind is InputDeviceKind.Mouse or InputDeviceKind.Pen)
+        {
+            if (sample.Action == PointerAction.Pressed &&
+                !sample.IsMiddleButtonPressed && !sample.IsSpacePressed && !_arbiter.IsSpaceHeld)
+            {
+                if (TryHitTestBinderTabs(sample.ScreenX, sample.ScreenY, out int hitPage, out var hitBtn, out float tabX, out float tabY))
+                {
+                    _activeBinderTabPointerId = sample.PointerId;
+                    _hoveredBinderTabPageIndex = hitPage;
+                    _hoveredBinderTabButton = hitBtn;
+
+                    bool actionable = hitBtn switch
+                    {
+                        BinderTabButton.AddAfter => true,
+                        BinderTabButton.Menu => true,
+                        BinderTabButton.MoveUp => hitPage > 0,
+                        BinderTabButton.MoveDown => hitPage < _pages.Count - 1,
+                        _ => false
+                    };
+                    if (actionable)
+                    {
+                        var (zy, zh) = BinderTabLayout.GetZoneVerticalBounds(tabY, hitBtn);
+                        OnBinderTabHoverChanged?.Invoke(-1, BinderTabButton.None, 0, 0);
+                        OnBinderTabAction?.Invoke(hitPage, hitBtn, tabX + BinderTabLayout.TabWidth, zy + zh * 0.5f);
+                    }
+                    return;
+                }
+            }
+            else if (sample.Action == PointerAction.Moved &&
+                     _wetPoints.Count == 0 && !_isErasing &&
+                     _lassoDragMode == LassoDragMode.None &&
+                     !_isDrawingTape && !_isSelectMovePanning &&
+                     _rulerDragMode == RulerDragMode.None)
+            {
+                int prevPage = _hoveredBinderTabPageIndex;
+                var prevBtn = _hoveredBinderTabButton;
+                if (TryHitTestBinderTabs(sample.ScreenX, sample.ScreenY, out int hovPage, out var hovBtn, out float hovTabX, out float hovTabY))
+                {
+                    _hoveredBinderTabPageIndex = hovPage;
+                    _hoveredBinderTabButton = hovBtn;
+                    if (prevPage != hovPage || prevBtn != hovBtn)
+                    {
+                        var (zy, zh) = BinderTabLayout.GetZoneVerticalBounds(hovTabY, hovBtn);
+                        OnBinderTabHoverChanged?.Invoke(hovPage, hovBtn, hovTabX, zy + zh * 0.5f);
+                    }
+                }
+                else
+                {
+                    _hoveredBinderTabPageIndex = -1;
+                    _hoveredBinderTabButton = BinderTabButton.None;
+                    if (prevPage != -1 || prevBtn != BinderTabButton.None)
+                    {
+                        OnBinderTabHoverChanged?.Invoke(-1, BinderTabButton.None, 0, 0);
+                    }
+                }
+            }
+        }
+        else if (!binderTabsInteractive && (_hoveredBinderTabPageIndex != -1 || _hoveredBinderTabButton != BinderTabButton.None))
+        {
+            _hoveredBinderTabPageIndex = -1;
+            _hoveredBinderTabButton = BinderTabButton.None;
+            OnBinderTabHoverChanged?.Invoke(-1, BinderTabButton.None, 0, 0);
+        }
+
         // Intercept On-Screen Ruler & Protractor manipulation (drag body, rotate handles, wheel over ruler)
         // Only active in Ink / Shapes drawing modes (and not when the Eraser tool is selected),
         // so Lasso, Select/Move, Eraser, Tape, Laser, and TextBox operate cleanly over strokes near the ruler.
@@ -1048,9 +1199,8 @@ public sealed class RenderThread : IDisposable
                 return true;
             }
 
-            // Drag interior of ruler body (leaving outer edge zone free for pen edge-snapping!)
-            double edgeClearance = _interactionMode == ActiveInteractionMode.Ink ? -8.0 : 0.0;
-            if (_ruler.HitTestBody(wx, wy, margin: edgeClearance))
+            // Drag ruler body to reposition it visually
+            if (_ruler.HitTestBody(wx, wy, margin: 0.0))
             {
                 _rulerDragMode = RulerDragMode.Moving;
                 _rulerDragPointerId = s.PointerId;
@@ -1194,11 +1344,41 @@ public sealed class RenderThread : IDisposable
                 _holdStartTicks = Stopwatch.GetTimestamp();
 
                 var (wx, wy) = _mainCamera.ScreenToWorld(action.ScreenX, action.ScreenY);
-                if (_ruler.IsVisible && _ruler.TrySnapPointToEdge(wx, wy, RulerState.DefaultEdgeSnapRadius / Math.Max(0.5, _mainCamera.Zoom), out double sx0, out double sy0))
+
+                // Fixed-Page boundary guard when AllowWritingOutsidePageBounds is disabled
+                _activeDrawPageBounds = null;
+                if (!_allowWritingOutsidePageBounds && _mainCamera.Mode == CanvasMode.FixedPages && _pageLayout.Layouts.Count > 0)
                 {
-                    wx = sx0;
-                    wy = sy0;
+                    if (!TryFindOwningPageRect(wx, wy, out var owningRect))
+                        return;
+                    _activeDrawPageBounds = owningRect;
                 }
+
+                _shapeStartWorldX = wx;
+                _shapeStartWorldY = wy;
+
+                if (_interactionMode == ActiveInteractionMode.Shapes && _directShapeTool != DirectShapeTool.AutoSnap)
+                {
+                    _hasRulerAnchor = false;
+                    _wetSnapped = true;
+                    _wetSnappedIsClosed = _directShapeTool != DirectShapeTool.Line;
+                    PopulateDirectShapeWetPoints(_directShapeTool, wx, wy, wx, wy, action.IsShiftPressed, action.TimestampUs);
+                    RebuildWetPreview();
+                    break;
+                }
+
+                // Global angle-guide ruler: anchor anywhere on the page!
+                if (_ruler.IsVisible)
+                {
+                    _rulerAnchorX = wx;
+                    _rulerAnchorY = wy;
+                    _hasRulerAnchor = true;
+                }
+                else
+                {
+                    _hasRulerAnchor = false;
+                }
+
                 var (fx, fy, fp) = _stabilizer.Filter(wx, wy, action.Pressure, action.TimestampUs);
                 _wetPoints.Add((fx, fy, fp, action.TiltX, action.TiltY, action.TimestampUs));
                 RebuildWetPreview();
@@ -1207,6 +1387,22 @@ public sealed class RenderThread : IDisposable
             case ArbiterActionKind.DrawMove:
             {
                 if (_wetPoints.Count == 0) return;
+
+                if (_interactionMode == ActiveInteractionMode.Shapes && _directShapeTool != DirectShapeTool.AutoSnap)
+                {
+                    var (swx, swy) = _mainCamera.ScreenToWorld(action.ScreenX, action.ScreenY);
+                    if (_activeDrawPageBounds.HasValue)
+                    {
+                        var pb = _activeDrawPageBounds.Value;
+                        swx = Math.Clamp(swx, pb.MinX, pb.MaxX);
+                        swy = Math.Clamp(swy, pb.MinY, pb.MaxY);
+                    }
+                    _wetSnapped = true;
+                    _wetSnappedIsClosed = _directShapeTool != DirectShapeTool.Line;
+                    PopulateDirectShapeWetPoints(_directShapeTool, _shapeStartWorldX, _shapeStartWorldY, swx, swy, action.IsShiftPressed, action.TimestampUs);
+                    RebuildWetPreview();
+                    break;
+                }
 
                 float hdx = action.ScreenX - _holdAnchorScreenX;
                 float hdy = action.ScreenY - _holdAnchorScreenY;
@@ -1223,10 +1419,15 @@ public sealed class RenderThread : IDisposable
                 }
 
                 var (wx, wy) = _mainCamera.ScreenToWorld(action.ScreenX, action.ScreenY);
-                if (_ruler.IsVisible && _ruler.TrySnapPointToEdge(wx, wy, RulerState.DefaultEdgeSnapRadius / Math.Max(0.5, _mainCamera.Zoom), out double sx1, out double sy1))
+                if (_ruler.IsVisible && _hasRulerAnchor)
                 {
-                    wx = sx1;
-                    wy = sy1;
+                    _ruler.ProjectOntoAngleRay(_rulerAnchorX, _rulerAnchorY, wx, wy, out wx, out wy);
+                }
+                if (_activeDrawPageBounds.HasValue)
+                {
+                    var pb = _activeDrawPageBounds.Value;
+                    wx = Math.Clamp(wx, pb.MinX, pb.MaxX);
+                    wy = Math.Clamp(wy, pb.MinY, pb.MaxY);
                 }
                 var (fx, fy, fp) = _stabilizer.Filter(wx, wy, action.Pressure, action.TimestampUs);
                 _wetPoints.Add((fx, fy, fp, action.TiltX, action.TiltY, action.TimestampUs));
@@ -1237,13 +1438,31 @@ public sealed class RenderThread : IDisposable
             {
                 if (_wetPoints.Count > 0)
                 {
-                    if (!_wetSnapped)
+                    if (_interactionMode == ActiveInteractionMode.Shapes && _directShapeTool != DirectShapeTool.AutoSnap)
+                    {
+                        var (swx, swy) = _mainCamera.ScreenToWorld(action.ScreenX, action.ScreenY);
+                        if (_activeDrawPageBounds.HasValue)
+                        {
+                            var pb = _activeDrawPageBounds.Value;
+                            swx = Math.Clamp(swx, pb.MinX, pb.MaxX);
+                            swy = Math.Clamp(swy, pb.MinY, pb.MaxY);
+                        }
+                        _wetSnapped = true;
+                        _wetSnappedIsClosed = _directShapeTool != DirectShapeTool.Line;
+                        PopulateDirectShapeWetPoints(_directShapeTool, _shapeStartWorldX, _shapeStartWorldY, swx, swy, action.IsShiftPressed, action.TimestampUs);
+                    }
+                    else if (!_wetSnapped)
                     {
                         var (wx, wy) = _mainCamera.ScreenToWorld(action.ScreenX, action.ScreenY);
-                        if (_ruler.IsVisible && _ruler.TrySnapPointToEdge(wx, wy, RulerState.DefaultEdgeSnapRadius / Math.Max(0.5, _mainCamera.Zoom), out double sx2, out double sy2))
+                        if (_ruler.IsVisible && _hasRulerAnchor)
                         {
-                            wx = sx2;
-                            wy = sy2;
+                            _ruler.ProjectOntoAngleRay(_rulerAnchorX, _rulerAnchorY, wx, wy, out wx, out wy);
+                        }
+                        if (_activeDrawPageBounds.HasValue)
+                        {
+                            var pb = _activeDrawPageBounds.Value;
+                            wx = Math.Clamp(wx, pb.MinX, pb.MaxX);
+                            wy = Math.Clamp(wy, pb.MinY, pb.MaxY);
                         }
                         var last = _wetPoints[_wetPoints.Count - 1];
                         double dx = wx - last.X;
@@ -1268,10 +1487,10 @@ public sealed class RenderThread : IDisposable
                             break;
                         }
 
-                        // Dedicated Shapes tool snaps automatically on pen-up!
+                        // Dedicated Shapes tool (Auto-Snap) snaps automatically on pen-up!
                         if (_interactionMode == ActiveInteractionMode.Shapes)
                         {
-                            TrySnapWetPointsToShape(minConfidence: 0.55);
+                            TrySnapWetPointsToShape(minConfidence: 0.45);
                         }
                     }
 
@@ -1317,6 +1536,8 @@ public sealed class RenderThread : IDisposable
                 _wetSnapped = false;
                 _wetSnappedIsClosed = false;
                 _holdStartTicks = 0;
+                _hasRulerAnchor = false;
+                _activeDrawPageBounds = null;
                 break;
             }
             case ArbiterActionKind.DrawCancel:
@@ -1325,6 +1546,8 @@ public sealed class RenderThread : IDisposable
                 _wetSnapped = false;
                 _wetSnappedIsClosed = false;
                 _holdStartTicks = 0;
+                _hasRulerAnchor = false;
+                _activeDrawPageBounds = null;
                 break;
 
             case ArbiterActionKind.EraseStart:
@@ -1371,6 +1594,7 @@ public sealed class RenderThread : IDisposable
 
             case ArbiterActionKind.PanDelta:
                 _mainCamera.PanByScreenDelta(action.DeltaX, action.DeltaY);
+                ClampMainCameraIfFixedPages();
                 if (_lassoSelection != null && !_lassoSelection.IsEmpty) NotifyLassoSelectionChanged();
                 break;
 
@@ -1380,6 +1604,7 @@ public sealed class RenderThread : IDisposable
                     _mainCamera.PanByScreenDelta(action.DeltaX, action.DeltaY);
                 }
                 _mainCamera.SetZoom(_mainCamera.Zoom * action.ZoomFactor, action.ScreenX, action.ScreenY);
+                ClampMainCameraIfFixedPages();
                 if (_lassoSelection != null && !_lassoSelection.IsEmpty) NotifyLassoSelectionChanged();
                 break;
         }
@@ -1390,9 +1615,11 @@ public sealed class RenderThread : IDisposable
         if (_wetPoints.Count < 6) return false;
         double minX = double.MaxValue, minY = double.MaxValue;
         double maxX = double.MinValue, maxY = double.MinValue;
+        var scribbleXy = new (double X, double Y)[_wetPoints.Count];
         for (int i = 0; i < _wetPoints.Count; i++)
         {
             var p = _wetPoints[i];
+            scribbleXy[i] = (p.X, p.Y);
             if (p.X < minX) minX = p.X;
             if (p.Y < minY) minY = p.Y;
             if (p.X > maxX) maxX = p.X;
@@ -1403,28 +1630,38 @@ public sealed class RenderThread : IDisposable
         _spatialIndex.Query(in scribbleBox, candidates);
         if (candidates.Count == 0) return false;
 
-        var removed = new List<Stroke>();
-        RectD dirtyRect = RectD.Empty;
+        // Stage B: require >= 3 distinct true segment-to-segment crossings across underlying strokes
+        int totalDistinctCrossings = 0;
+        var hitStrokes = new List<Stroke>(8);
 
         for (int i = 0; i < candidates.Count; i++)
         {
             var s = candidates[i].Stroke;
-            if (s.IsDeleted) continue;
+            if (s.IsDeleted || s.Points.Length < 2) continue;
 
-            bool hits = false;
-            var pts = s.Points;
-            for (int p = 0; p < pts.Length; p++)
+            var targetXy = new (double X, double Y)[s.Points.Length];
+            for (int p = 0; p < s.Points.Length; p++)
             {
-                double sx = s.OriginX + pts[p].X;
-                double sy = s.OriginY + pts[p].Y;
-                if (scribbleBox.Contains(sx, sy))
-                {
-                    hits = true;
-                    break;
-                }
+                targetXy[p] = (s.OriginX + s.Points[p].X, s.OriginY + s.Points[p].Y);
             }
-            if (!hits) continue;
 
+            double tol = Math.Max(4.0, s.BaseWidth * 0.75 + 2.5);
+            int crossings = InkGestureRecognizer.CountDistinctIntersections(scribbleXy, targetXy, tol, clusterRadius: 4.0);
+            if (crossings > 0)
+            {
+                totalDistinctCrossings += crossings;
+                hitStrokes.Add(s);
+            }
+        }
+
+        if (totalDistinctCrossings < 3 || hitStrokes.Count == 0) return false;
+
+        var removed = new List<Stroke>(hitStrokes.Count);
+        RectD dirtyRect = RectD.Empty;
+
+        for (int i = 0; i < hitStrokes.Count; i++)
+        {
+            var s = hitStrokes[i];
             s.IsDeleted = true;
             _spatialIndex.Remove(s.Id);
             if (!_renderer.RemoveFromHotRing(s.Id))
@@ -1433,8 +1670,6 @@ public sealed class RenderThread : IDisposable
             }
             removed.Add(s.Clone(isDeleted: true));
         }
-
-        if (removed.Count == 0) return false;
 
         if (!dirtyRect.IsEmpty)
         {
@@ -1786,6 +2021,13 @@ public sealed class RenderThread : IDisposable
         switch (action.Kind)
         {
             case ArbiterActionKind.DrawStart:
+                _activeDrawPageBounds = null;
+                if (!_allowWritingOutsidePageBounds && _mainCamera.Mode == CanvasMode.FixedPages && _pageLayout.Layouts.Count > 0)
+                {
+                    if (!TryFindOwningPageRect(wx, wy, out var owningRect))
+                        return;
+                    _activeDrawPageBounds = owningRect;
+                }
                 _isDrawingTape = true;
                 _tapeStartWorldX = wx;
                 _tapeStartWorldY = wy;
@@ -1796,6 +2038,12 @@ public sealed class RenderThread : IDisposable
 
             case ArbiterActionKind.DrawMove:
                 if (!_isDrawingTape) return;
+                if (_activeDrawPageBounds.HasValue)
+                {
+                    var pb = _activeDrawPageBounds.Value;
+                    wx = Math.Clamp(wx, pb.MinX, pb.MaxX);
+                    wy = Math.Clamp(wy, pb.MinY, pb.MaxY);
+                }
                 var prevBounds = _tapePreview?.GetBounds();
                 _tapePreview = BuildTapeObject(_tapeStartWorldX, _tapeStartWorldY, wx, wy);
                 if (prevBounds.HasValue && !prevBounds.Value.IsEmpty)
@@ -1807,7 +2055,14 @@ public sealed class RenderThread : IDisposable
 
             case ArbiterActionKind.DrawEnd:
                 if (!_isDrawingTape) return;
+                if (_activeDrawPageBounds.HasValue)
+                {
+                    var pb = _activeDrawPageBounds.Value;
+                    wx = Math.Clamp(wx, pb.MinX, pb.MaxX);
+                    wy = Math.Clamp(wy, pb.MinY, pb.MaxY);
+                }
                 _isDrawingTape = false;
+                _activeDrawPageBounds = null;
                 if (_tapePreview != null) _renderer.InvalidateWorldRect(0, _tapePreview.GetBounds());
                 _tapePreview = null;
 
@@ -1978,6 +2233,7 @@ public sealed class RenderThread : IDisposable
                     _selectMoveLastScreenX = action.ScreenX;
                     _selectMoveLastScreenY = action.ScreenY;
                     _mainCamera.PanByScreenDelta(dx, dy);
+                    ClampMainCameraIfFixedPages();
                 }
                 else
                 {
@@ -2147,6 +2403,11 @@ public sealed class RenderThread : IDisposable
         _wetStrokePreview = BuildStrokeFromWetPoints();
     }
 
+    private void PopulateDirectShapeWetPoints(DirectShapeTool shape, double x0, double y0, double x1, double y1, bool isShiftPressed, long tsUs)
+    {
+        DirectShapeGeometry.BuildPoints((DirectShapeKind)shape, x0, y0, x1, y1, isShiftPressed, tsUs, _wetPoints);
+    }
+
     private Stroke BuildStrokeFromWetPoints()
     {
         bool isHl = _activePenOverrideHighlighter || (_activeTool == StrokeTool.Highlighter && _interactionMode != ActiveInteractionMode.Shapes);
@@ -2160,8 +2421,8 @@ public sealed class RenderThread : IDisposable
         uint fillColor = 0u;
         if (_wetSnapped && _wetSnappedIsClosed && _shapeFillEnabled)
         {
-            // 20% translucent fill matching stroke RGB
-            fillColor = 0x33000000u | (color & 0x00FFFFFFu);
+            byte alpha = (byte)Math.Clamp((int)Math.Round(_shapeFillOpacity * 255f), 1, 255);
+            fillColor = ((uint)alpha << 24) | (color & 0x00FFFFFFu);
         }
 
         ReadOnlySpan<(double X, double Y, float Pressure, float TiltX, float TiltY, long TsUs)> span;
@@ -2183,7 +2444,7 @@ public sealed class RenderThread : IDisposable
             pageIndex = _pageLayout.WorldToPage(span[0].X, span[0].Y);
         }
 
-        return Stroke.CreateFromWorldPoints(pageIndex, tool, color, width, sharp, span, _nextZOrder++, fillColorArgb: fillColor);
+        return Stroke.CreateFromWorldPoints(pageIndex, tool, color, width, sharp, span, _nextZOrder++, fillColorArgb: fillColor, isGeometricShape: _wetSnapped);
     }
 
     private void UpdateTelemetrySnapshot()
@@ -2194,7 +2455,9 @@ public sealed class RenderThread : IDisposable
             : _interactionMode switch
             {
                 ActiveInteractionMode.Eraser => $"Eraser ({_eraserMode}{(_highlighterOnly ? ", HL-only" : "")})",
-                ActiveInteractionMode.Shapes => _shapeFillEnabled ? "Shapes (Fill)" : "Shapes",
+                ActiveInteractionMode.Shapes => _directShapeTool == DirectShapeTool.AutoSnap
+                    ? (_shapeFillEnabled ? "Shapes · Auto (Fill)" : "Shapes · Auto")
+                    : (_shapeFillEnabled ? $"Shapes · {_directShapeTool} (Fill)" : $"Shapes · {_directShapeTool}"),
                 ActiveInteractionMode.Lasso => "Lasso",
                 ActiveInteractionMode.TextBox => "Text Box",
                 ActiveInteractionMode.Tape => "Tape",
@@ -2229,6 +2492,78 @@ public sealed class RenderThread : IDisposable
             toolLabel,
             Math.Round(_mainCamera.Zoom, 3),
             activePage);
+
+        var anchorRect = _pageLayout.Layouts.Count > 0
+            ? _pageLayout.GetPageRect(activePage)
+            : new RectD(0, 0, 794, 1123);
+        _latestViewport = new CameraViewportSnapshot(
+            _mainCamera.WorldX,
+            _mainCamera.WorldY,
+            _mainCamera.Zoom,
+            _mainCamera.ViewportWidthDip,
+            _mainCamera.ViewportHeightDip,
+            _pageLayout.TotalBounds,
+            anchorRect,
+            activePage,
+            _mainCamera.Mode,
+            _lastCameraPosGen);
+    }
+
+    private void ClampMainCameraIfFixedPages()
+    {
+        if (_mainCamera.Mode == CanvasMode.FixedPages && !_pageLayout.TotalBounds.IsEmpty)
+        {
+            _mainCamera.ClampToBounds(_pageLayout.TotalBounds, 80.0, 64.0, 110.0);
+        }
+    }
+
+    private bool TryFindOwningPageRect(double wx, double wy, out RectD pageRect)
+    {
+        for (int i = 0; i < _pageLayout.Layouts.Count; i++)
+        {
+            var r = _pageLayout.Layouts[i].WorldRect;
+            if (r.Contains(wx, wy))
+            {
+                pageRect = r;
+                return true;
+            }
+        }
+        pageRect = RectD.Empty;
+        return false;
+    }
+
+    private bool TryHitTestBinderTabs(
+        float screenX,
+        float screenY,
+        out int pageIndex,
+        out BinderTabButton button,
+        out float tabX,
+        out float tabY)
+    {
+        for (int i = 0; i < _pageLayout.Layouts.Count; i++)
+        {
+            var pl = _pageLayout.Layouts[i];
+            var bl = _mainCamera.WorldToScreen(pl.WorldRect.MinX, pl.WorldRect.MaxY);
+            double dpiScale = Math.Max(0.5, _renderer.MainDpi / 96.0);
+            float tx = (float)(Math.Floor(bl.X * dpiScale) / dpiScale) - BinderTabLayout.TabWidth;
+            float ty = (float)(Math.Floor(bl.Y * dpiScale) / dpiScale) - BinderTabLayout.TabHeight;
+
+            if (screenX >= tx && screenX <= tx + BinderTabLayout.TabWidth &&
+                screenY >= ty && screenY <= ty + BinderTabLayout.TabHeight)
+            {
+                pageIndex = pl.PageIndex;
+                button = BinderTabLayout.HitTestZone(screenY - ty);
+                tabX = tx;
+                tabY = ty;
+                return true;
+            }
+        }
+
+        pageIndex = -1;
+        button = BinderTabButton.None;
+        tabX = 0f;
+        tabY = 0f;
+        return false;
     }
 
     public void Dispose()

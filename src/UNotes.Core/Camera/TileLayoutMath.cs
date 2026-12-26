@@ -28,10 +28,10 @@ public static class TileLayoutMath
         double rightDip = (tileWorld.MaxX - cameraWorldX) * zoom;
         double bottomDip = (tileWorld.MaxY - cameraWorldY) * zoom;
 
-        double x0 = Math.Round(leftDip * safeDpi) / safeDpi;
-        double y0 = Math.Round(topDip * safeDpi) / safeDpi;
-        double x1 = Math.Round(rightDip * safeDpi) / safeDpi;
-        double y1 = Math.Round(bottomDip * safeDpi) / safeDpi;
+        double x0 = Math.Floor(leftDip * safeDpi) / safeDpi;
+        double y0 = Math.Floor(topDip * safeDpi) / safeDpi;
+        double x1 = Math.Floor(rightDip * safeDpi) / safeDpi;
+        double y1 = Math.Floor(bottomDip * safeDpi) / safeDpi;
 
         double minStep = 1.0 / safeDpi;
         return new TileDestRect(

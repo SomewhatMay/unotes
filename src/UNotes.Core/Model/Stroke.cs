@@ -20,6 +20,7 @@ public sealed class Stroke
     public StrokePoint[] Points { get; }
     public RectD Bounds { get; }
     public bool IsDeleted { get; set; }
+    public bool IsGeometricShape { get; set; }
     public long ZOrder { get; init; }
     public long UpdatedAtUtcMs { get; set; } = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
@@ -35,7 +36,8 @@ public sealed class Stroke
         StrokePoint[] points,
         long zOrder = 0,
         bool isDeleted = false,
-        uint fillColorArgb = 0)
+        uint fillColorArgb = 0,
+        bool isGeometricShape = false)
     {
         Id = id;
         PageIndex = pageIndex;
@@ -49,6 +51,7 @@ public sealed class Stroke
         Points = points;
         ZOrder = zOrder;
         IsDeleted = isDeleted;
+        IsGeometricShape = isGeometricShape;
         Bounds = ComputeBounds(originX, originY, points, baseWidth);
     }
 
@@ -61,11 +64,12 @@ public sealed class Stroke
         ReadOnlySpan<(double X, double Y, float Pressure, float TiltX, float TiltY, long TimestampUs)> worldPoints,
         long zOrder = 0,
         Guid? id = null,
-        uint fillColorArgb = 0)
+        uint fillColorArgb = 0,
+        bool isGeometricShape = false)
     {
         if (worldPoints.Length == 0)
         {
-            return new Stroke(id ?? Guid.NewGuid(), pageIndex, tool, colorArgb, baseWidth, tipSharpness, 0, 0, Array.Empty<StrokePoint>(), zOrder, false, fillColorArgb);
+            return new Stroke(id ?? Guid.NewGuid(), pageIndex, tool, colorArgb, baseWidth, tipSharpness, 0, 0, Array.Empty<StrokePoint>(), zOrder, false, fillColorArgb, isGeometricShape);
         }
 
         double ox = worldPoints[0].X;
@@ -83,7 +87,7 @@ public sealed class Stroke
                 wp.TimestampUs);
         }
 
-        return new Stroke(id ?? Guid.NewGuid(), pageIndex, tool, colorArgb, baseWidth, tipSharpness, ox, oy, pts, zOrder, false, fillColorArgb);
+        return new Stroke(id ?? Guid.NewGuid(), pageIndex, tool, colorArgb, baseWidth, tipSharpness, ox, oy, pts, zOrder, false, fillColorArgb, isGeometricShape);
     }
 
     public (double X, double Y) GetWorldXY(int index)
@@ -92,7 +96,7 @@ public sealed class Stroke
         return (OriginX + p.X, OriginY + p.Y);
     }
 
-    public Stroke Clone(bool? isDeleted = null, uint? colorArgb = null, uint? fillColorArgb = null) => new(
+    public Stroke Clone(bool? isDeleted = null, uint? colorArgb = null, uint? fillColorArgb = null, bool? isGeometricShape = null) => new(
         Id,
         PageIndex,
         Tool,
@@ -104,7 +108,8 @@ public sealed class Stroke
         (StrokePoint[])Points.Clone(),
         ZOrder,
         isDeleted ?? IsDeleted,
-        fillColorArgb ?? FillColorArgb)
+        fillColorArgb ?? FillColorArgb,
+        isGeometricShape ?? IsGeometricShape)
     {
         UpdatedAtUtcMs = UpdatedAtUtcMs
     };

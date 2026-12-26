@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Numerics;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
@@ -9,6 +10,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
 using UNotes.App.Input;
 using UNotes.App.Rendering;
@@ -47,6 +49,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
     private readonly Task _persistWorker;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _hudTimer;
+    private readonly ThemeShadow _floatingPillShadow = new();
 
     private readonly PenPreset _penPreset = PenPreset.CreateDefaultPen();
     private readonly PenPreset _highlighterPreset = PenPreset.CreateDefaultHighlighter();
@@ -55,8 +58,13 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private readonly ConcurrentDictionary<int, Task<IReadOnlyList<PdfLinkItem>>> _pdfLinkCache = new();
 
     private IInkInputAdapter? _inputAdapter;
+    private ActiveInteractionMode _activeInteractionMode = ActiveInteractionMode.Ink;
+    private DirectShapeTool _selectedDirectShape = DirectShapeTool.AutoSnap;
     private StrokeTool _selectedPenTool = StrokeTool.FountainPen;
+    private EraserMode _selectedEraserMode = EraserMode.Stroke;
+    private LaserMode _selectedLaserMode = LaserMode.Trail;
     private bool _isHighlighterActive;
+    private bool _isFullScreen;
     private int _activePageIndex;
     private SidebarTab _sidebarTab = SidebarTab.Pages;
     private IReadOnlyList<PdfOutlineItem> _pdfOutlines = Array.Empty<PdfOutlineItem>();
@@ -83,18 +91,23 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private volatile bool _disposed;
     private bool _started;
     private bool _suppressTemplateEvent;
+    private bool _suppressScrollBarEvent;
+    private bool _renderingHooked;
     private long _mainResizeGen;
     private long _zoomResizeGen;
+    private long _pendingScrollGen;
     private XamlRoot? _trackedXamlRoot;
     private double _lastRasterizationScale = 1.0;
     private AppSettings _settings;
 
     public event Action? SettingsRequested;
     public event Action? SplitViewRequested;
+    public event Action? FullScreenRequested;
     public event Action<AppSettings>? SettingsChanged;
 
     public Guid DocumentId => _document.Id;
     public string DocumentTitle => _document.Title;
+    public bool IsEditingTextBox => TextBoxEditorHost.Visibility == Visibility.Visible;
 
     public WorkspaceView(SqliteStore store, DocumentModel document, bool showHudByDefault = false, AppSettings? settings = null)
     {
@@ -139,11 +152,14 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _renderThread.OnPdfPagesNeeded = HandlePdfPagesNeeded;
         _renderThread.OnReadOnlyTap = HandleReadOnlyTap;
         _renderThread.OnReadOnlyTextDrag = HandleReadOnlyTextDrag;
+        _renderThread.OnBinderTabAction = HandleBinderTabAction;
+        _renderThread.OnBinderTabHoverChanged = HandleBinderTabHoverChanged;
 
         MainCanvasPanel.Loaded += OnMainCanvasLoaded;
         MainCanvasPanel.Unloaded += OnMainCanvasUnloaded;
         MainCanvasPanel.SizeChanged += OnMainCanvasSizeChanged;
         ZoomCanvasPanel.SizeChanged += OnZoomCanvasSizeChanged;
+        ActualThemeChanged += OnWorkspaceActualThemeChanged;
 
         _hudTimer = DispatcherQueue.CreateTimer();
         _hudTimer.Interval = TimeSpan.FromMilliseconds(200);
@@ -154,8 +170,13 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         };
 
         SyncPresetVisuals();
+        UpdatePenButtonIcon();
+        UpdateEraserButtonIcon();
+        UpdateShapesButtonIcon();
+        UpdateLaserButtonIcon();
+        UpdateActiveToolHighlight();
+        UpdateShapeFlyoutHighlights();
         RebuildFavoritePenChips();
-        RebuildSidebar();
         UpdateHeaderAndFooterIndicators();
     }
 
@@ -172,9 +193,78 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _renderThread.Commands.TryWrite(new SetPenButtonMappingsCmd(settings.PenButton1Action, settings.PenButton2Action));
         _renderThread.Commands.TryWrite(new SetStabilizationCmd(settings.StabilizationStrength));
         _renderThread.Commands.TryWrite(new SetSmartInkGesturesCmd(settings.EnableSmartInkGestures));
+        _renderThread.Commands.TryWrite(new SetAllowWritingOutsidePageBoundsCmd(settings.AllowWritingOutsidePageBounds));
+        _renderThread.Commands.TryWrite(new SetCanvasBackdropColorCmd(ThemeHelper.GetCanvasBackdropArgb(this, settings.ThemeMode)));
         TglZoomAutoAdvance.IsChecked = settings.DefaultZoomAutoAdvance;
         _renderThread.Commands.TryWrite(new SetZoomAutoAdvanceCmd(settings.DefaultZoomAutoAdvance));
         RebuildFavoritePenChips();
+        SyncPresetVisuals();
+        RebuildSidebar();
+    }
+
+    public void ApplyCanvasBackdropColor(uint argb)
+    {
+        _renderThread.Commands.TryWrite(new SetCanvasBackdropColorCmd(argb));
+    }
+
+    public void SetFullScreenMode(bool isFullScreen) => SetFullScreenState(isFullScreen);
+
+    public void SetFullScreenState(bool isFullScreen)
+    {
+        _isFullScreen = isFullScreen;
+
+        if (isFullScreen)
+        {
+            UnifiedWorkspaceBar.HorizontalAlignment = HorizontalAlignment.Center;
+            UnifiedWorkspaceBar.CornerRadius = new CornerRadius(16);
+            UnifiedWorkspaceBar.BorderThickness = new Thickness(1);
+            UnifiedWorkspaceBar.Margin = new Thickness(12, 12, 12, 0);
+            UnifiedWorkspaceBar.Background = ThemeHelper.GetBrush(this, "AppSurfaceElevatedBrush");
+            UnifiedWorkspaceBar.Shadow = _floatingPillShadow;
+            UnifiedWorkspaceBar.Translation = new Vector3(0, 0, 24);
+
+            TxtDocTitle.Visibility = Visibility.Collapsed;
+            BtnSplitView.Visibility = Visibility.Collapsed;
+            BtnFullScreen.Visibility = Visibility.Collapsed;
+            BtnExitFullScreen.Visibility = Visibility.Visible;
+            TglPageSidebar.Visibility = Visibility.Visible;
+
+            SecondaryToolShelf.Margin = new Thickness(8, 62, 8, 0);
+            VerticalCanvasScrollBar.Margin = new Thickness(0, 0, 0, 14);
+        }
+        else
+        {
+            UnifiedWorkspaceBar.HorizontalAlignment = HorizontalAlignment.Stretch;
+            UnifiedWorkspaceBar.CornerRadius = new CornerRadius(0);
+            UnifiedWorkspaceBar.BorderThickness = new Thickness(0, 0, 0, 1);
+            UnifiedWorkspaceBar.Margin = new Thickness(0);
+            UnifiedWorkspaceBar.Background = ThemeHelper.GetBrush(this, "AppSurfaceTranslucentBrush");
+            UnifiedWorkspaceBar.Shadow = null;
+            UnifiedWorkspaceBar.Translation = Vector3.Zero;
+
+            TxtDocTitle.Visibility = Visibility.Visible;
+            BtnSplitView.Visibility = Visibility.Visible;
+            BtnFullScreen.Visibility = Visibility.Visible;
+            BtnExitFullScreen.Visibility = Visibility.Collapsed;
+            TglPageSidebar.Visibility = Visibility.Visible;
+
+            SecondaryToolShelf.Margin = new Thickness(8, 50, 8, 0);
+            VerticalCanvasScrollBar.Margin = new Thickness(0, 44, 0, 14);
+        }
+    }
+
+    private void OnWorkspaceActualThemeChanged(FrameworkElement sender, object args)
+    {
+        if (_disposed) return;
+        _renderThread.Commands.TryWrite(new SetCanvasBackdropColorCmd(ThemeHelper.GetCanvasBackdropArgb(this, _settings.ThemeMode)));
+        UnifiedWorkspaceBar.Background = ThemeHelper.GetBrush(this, _isFullScreen ? "AppSurfaceElevatedBrush" : "AppSurfaceTranslucentBrush");
+        SyncPresetVisuals();
+        UpdateActiveToolHighlight();
+        UpdateShapeFlyoutHighlights();
+        UpdateEraserButtonIcon();
+        RebuildFavoritePenChips();
+        RebuildSidebar();
+        UpdateHeaderAndFooterIndicators();
     }
 
     public void TriggerExportPdf() => OnExportPdfClick(this, new RoutedEventArgs());
@@ -269,6 +359,12 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             _lastRasterizationScale = _trackedXamlRoot.RasterizationScale;
         }
 
+        if (!_renderingHooked)
+        {
+            CompositionTarget.Rendering += OnCompositionTargetRendering;
+            _renderingHooked = true;
+        }
+
         if (_started) return;
         _started = true;
 
@@ -286,6 +382,8 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _renderThread.Commands.TryWrite(new SetPenButtonMappingsCmd(_settings.PenButton1Action, _settings.PenButton2Action));
         _renderThread.Commands.TryWrite(new SetStabilizationCmd(_settings.StabilizationStrength));
         _renderThread.Commands.TryWrite(new SetSmartInkGesturesCmd(_settings.EnableSmartInkGestures));
+        _renderThread.Commands.TryWrite(new SetAllowWritingOutsidePageBoundsCmd(_settings.AllowWritingOutsidePageBounds));
+        _renderThread.Commands.TryWrite(new SetCanvasBackdropColorCmd(ThemeHelper.GetCanvasBackdropArgb(this, _settings.ThemeMode)));
         _renderThread.Commands.TryWrite(new SetZoomAutoAdvanceCmd(_settings.DefaultZoomAutoAdvance));
         _renderThread.Commands.TryWrite(new SetCanvasModeCmd(_document.CanvasMode));
         _renderThread.Commands.TryWrite(new SetPaperStyleCmd(_document.PaperTemplate, _document.PaperColor));
@@ -302,11 +400,23 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             _renderThread.Commands.TryWrite(new LoadStrokesCmd(existingStrokes, ReplaceExisting: true));
         }
 
-        var existingObjects = _store.LoadCanvasObjects(_document.Id, includeDeleted: false);
-        if (existingObjects.Count > 0)
+        var docId = _document.Id;
+        _ = Task.Run(() =>
         {
-            _renderThread.Commands.TryWrite(new LoadCanvasObjectsCmd(existingObjects, ReplaceExisting: true));
-        }
+            if (_disposed) return;
+            try
+            {
+                var existingObjects = _store.LoadCanvasObjects(docId, includeDeleted: false);
+                if (!_disposed && existingObjects.Count > 0)
+                {
+                    _renderThread.Commands.TryWrite(new LoadCanvasObjectsCmd(existingObjects, ReplaceExisting: true));
+                }
+            }
+            catch
+            {
+                // Ignore if store or workspace is already closing
+            }
+        });
 
         if (!string.IsNullOrWhiteSpace(_document.PdfPath) && File.Exists(_document.PdfPath))
         {
@@ -332,7 +442,9 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             // Phase 2C UX Polish, Select/Move, Split Add Page, Page Footer & Zoom Pill AutomationIds
             BtnSelectMove, BtnAddPageSplit, PageFooterBar, BtnZoomPercent, BtnWorkspaceSettings,
             // Phase 3 Pro Features AutomationIds
-            TglRuler, BtnElements, BtnSaveElement, BtnSplitView, BtnFavoritePenSlot0
+            TglRuler, BtnElements, BtnSaveElement, BtnSplitView, BtnFavoritePenSlot0,
+            // Phase 4 UI Overhaul AutomationIds
+            TglExpandTools
         };
         return expectedIds
             .Select(AutomationProperties.GetAutomationId)
@@ -424,6 +536,18 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         }
 
         var automationIds = CollectPresentAutomationIds();
+
+        if (_inputAdapter is IndependentInputAdapter indepAdapter && !indepAdapter.IsInitialized)
+        {
+            try
+            {
+                await indepAdapter.InitializationTask.WaitAsync(TimeSpan.FromMilliseconds(500));
+            }
+            catch (TimeoutException)
+            {
+                // Proceed with current initialization state
+            }
+        }
 
         var snap = _renderThread.LatestTelemetry;
         var report = new
@@ -664,7 +788,12 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         });
     }
 
-    private void HandleEraserAutoDeselected() => DispatcherQueue.TryEnqueue(SyncPresetVisuals);
+    private void HandleEraserAutoDeselected() => DispatcherQueue.TryEnqueue(() =>
+    {
+        _activeInteractionMode = ActiveInteractionMode.Ink;
+        SyncPresetVisuals();
+        UpdateActiveToolHighlight();
+    });
 
     private void PerformUndo()
     {
@@ -724,7 +853,9 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         for (int i = 0; i < dbPages.Count; i++)
         {
             if (dbPages[i].PageId != _document.Pages[i].PageId ||
-                dbPages[i].RotationDegrees != _document.Pages[i].RotationDegrees)
+                dbPages[i].RotationDegrees != _document.Pages[i].RotationDegrees ||
+                dbPages[i].Template != _document.Pages[i].Template ||
+                dbPages[i].PaperColor != _document.Pages[i].PaperColor)
                 return true;
         }
         return false;
@@ -756,7 +887,18 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         }
         var freshObjects = _store.LoadCanvasObjects(_document.Id, includeDeleted: false);
         _activePageIndex = Math.Clamp(_activePageIndex, 0, _document.Pages.Count - 1);
-        _renderThread.Commands.TryWrite(new SetPagesCmd(_document.Pages.ToList(), _document.ScrollDirection));
+
+        var loadedDoc = _store.LoadDocument(_document.Id);
+        if (loadedDoc != null)
+        {
+            _document.PaperTemplate = loadedDoc.PaperTemplate;
+            var allTemplates = Enum.GetValues<PaperTemplate>();
+            _suppressTemplateEvent = true;
+            CmbPageTemplate.SelectedIndex = Math.Max(0, Array.IndexOf(allTemplates, _document.PaperTemplate));
+            _suppressTemplateEvent = false;
+        }
+
+        _renderThread.Commands.TryWrite(new SetPagesCmd(_document.Pages.Select(p => p.CloneMetadata(p.PageIndex, p.PageId)).ToList(), _document.ScrollDirection));
         _renderThread.Commands.TryWrite(new LoadStrokesCmd(freshStrokes, ReplaceExisting: true));
         _renderThread.Commands.TryWrite(new LoadCanvasObjectsCmd(freshObjects, ReplaceExisting: true));
         RebuildSidebar();
@@ -1211,9 +1353,9 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             Content = panel,
             PrimaryButtonText = "Apply Crop",
             CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = XamlRoot
+            DefaultButton = ContentDialogButton.Primary
         };
+        ThemeHelper.StyleDialog(dlg, this);
 
         if (await dlg.ShowAsync() == ContentDialogResult.Primary)
         {
@@ -1234,11 +1376,396 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
     private void OnMainCanvasUnloaded(object sender, RoutedEventArgs e)
     {
+        if (_renderingHooked)
+        {
+            CompositionTarget.Rendering -= OnCompositionTargetRendering;
+            _renderingHooked = false;
+        }
         if (_trackedXamlRoot != null)
         {
             _trackedXamlRoot.Changed -= OnXamlRootChanged;
             _trackedXamlRoot = null;
         }
+    }
+
+    private void OnCompositionTargetRendering(object? sender, object e)
+    {
+        if (_disposed || !_started) return;
+        var vp = _renderThread.LatestViewport;
+        SyncCanvasScrollBars(vp);
+    }
+
+    private void SyncCanvasScrollBars(CameraViewportSnapshot vp)
+    {
+        if (vp.CanvasMode != CanvasMode.FixedPages || vp.TotalWorldBounds.IsEmpty || vp.Zoom <= 0.01)
+        {
+            VerticalCanvasScrollBar.Visibility = Visibility.Collapsed;
+            HorizontalCanvasScrollBar.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        double viewW = vp.ViewportWidthDip / vp.Zoom;
+        double viewH = vp.ViewportHeightDip / vp.Zoom;
+        double minX = vp.TotalWorldBounds.MinX - 80.0;
+        double maxX = vp.TotalWorldBounds.MaxX + 80.0 - viewW;
+        double minY = vp.TotalWorldBounds.MinY - 64.0;
+        double maxY = vp.TotalWorldBounds.MaxY + 110.0 - viewH;
+
+        bool syncValues = vp.LastCameraPosGeneration >= _pendingScrollGen;
+
+        _suppressScrollBarEvent = true;
+        try
+        {
+            if (maxY > minY + 1.0)
+            {
+                VerticalCanvasScrollBar.Visibility = Visibility.Visible;
+                VerticalCanvasScrollBar.Minimum = minY;
+                VerticalCanvasScrollBar.Maximum = maxY;
+                VerticalCanvasScrollBar.ViewportSize = viewH;
+                if (syncValues)
+                {
+                    double clampedY = Math.Clamp(vp.WorldY, minY, maxY);
+                    if (Math.Abs(VerticalCanvasScrollBar.Value - clampedY) > 0.5)
+                        VerticalCanvasScrollBar.Value = clampedY;
+                }
+            }
+            else
+            {
+                VerticalCanvasScrollBar.Visibility = Visibility.Collapsed;
+            }
+
+            if (maxX > minX + 1.0)
+            {
+                HorizontalCanvasScrollBar.Visibility = Visibility.Visible;
+                HorizontalCanvasScrollBar.Minimum = minX;
+                HorizontalCanvasScrollBar.Maximum = maxX;
+                HorizontalCanvasScrollBar.ViewportSize = viewW;
+                if (syncValues)
+                {
+                    double clampedX = Math.Clamp(vp.WorldX, minX, maxX);
+                    if (Math.Abs(HorizontalCanvasScrollBar.Value - clampedX) > 0.5)
+                        HorizontalCanvasScrollBar.Value = clampedX;
+                }
+            }
+            else
+            {
+                HorizontalCanvasScrollBar.Visibility = Visibility.Collapsed;
+            }
+        }
+        finally
+        {
+            _suppressScrollBarEvent = false;
+        }
+    }
+
+    private void OnCrackAddPageClick(object sender, RoutedEventArgs e)
+    {
+        AddPageAt(_activePageIndex + 1);
+    }
+
+    private void HandleBinderTabHoverChanged(int pageIndex, BinderTabButton button, double tabScreenX, double btnCenterY)
+    {
+        if (_disposed) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_disposed) return;
+            if (pageIndex < 0 || button == BinderTabButton.None || TglReadOnly.IsChecked == true)
+            {
+                BinderTabTooltip.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            string tip = button switch
+            {
+                BinderTabButton.AddAfter => "Add page below",
+                BinderTabButton.Menu => "Add page with style / Page options",
+                BinderTabButton.MoveUp => pageIndex > 0 ? "Move page up" : "Already first page",
+                BinderTabButton.MoveDown => pageIndex < _document.Pages.Count - 1 ? "Move page down" : "Already last page",
+                _ => string.Empty
+            };
+            if (string.IsNullOrEmpty(tip))
+            {
+                BinderTabTooltip.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            BinderTabTooltipText.Text = tip;
+            BinderTabTooltip.Visibility = Visibility.Visible;
+            BinderTabTooltip.Measure(new Windows.Foundation.Size(260, 40));
+            double tipW = BinderTabTooltip.DesiredSize.Width;
+            double tipH = BinderTabTooltip.DesiredSize.Height;
+
+            // Place cleanly to the left of the vertical tab if room, otherwise to the right
+            double left = tabScreenX - tipW - 8.0;
+            if (left < 8.0) left = tabScreenX + BinderTabLayout.TabWidth + 8.0;
+            double top = Math.Clamp(btnCenterY - tipH * 0.5, 48.0, Math.Max(48.0, MainCanvasPanel.ActualHeight - tipH - 8.0));
+
+            Canvas.SetLeft(BinderTabTooltip, Math.Round(left));
+            Canvas.SetTop(BinderTabTooltip, Math.Round(top));
+        });
+    }
+
+    private void HandleBinderTabAction(int pageIndex, BinderTabButton action, double screenX, double screenY)
+    {
+        if (_disposed) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_disposed || TglReadOnly.IsChecked == true) return;
+            if (pageIndex < 0 || pageIndex >= _document.Pages.Count) return;
+
+            var page = _document.Pages[pageIndex];
+            switch (action)
+            {
+                case BinderTabButton.AddAfter:
+                    AddPageAt(pageIndex + 1, sourcePageIndex: pageIndex);
+                    break;
+
+                case BinderTabButton.MoveUp:
+                    if (pageIndex > 0)
+                    {
+                        FlushPersistence();
+                        var op = new ReorderPageOperation(page.PageId, pageIndex, pageIndex - 1);
+                        op.Apply(_store, _document.Id);
+                        _undoRedo.Record(op);
+                        _activePageIndex = pageIndex - 1;
+                        ReloadPagesFromStore();
+                        UpdateUndoRedoButtons();
+                        UpdateHeaderAndFooterIndicators();
+                    }
+                    break;
+
+                case BinderTabButton.MoveDown:
+                    if (pageIndex < _document.Pages.Count - 1)
+                    {
+                        FlushPersistence();
+                        var op = new ReorderPageOperation(page.PageId, pageIndex, pageIndex + 1);
+                        op.Apply(_store, _document.Id);
+                        _undoRedo.Record(op);
+                        _activePageIndex = pageIndex + 1;
+                        ReloadPagesFromStore();
+                        UpdateUndoRedoButtons();
+                        UpdateHeaderAndFooterIndicators();
+                    }
+                    break;
+
+                case BinderTabButton.Menu:
+                    ShowBinderTabMenu(pageIndex, screenX, screenY);
+                    break;
+            }
+        });
+    }
+
+    private void ShowBinderTabMenu(int pageIndex, double screenX, double screenY)
+    {
+        if (pageIndex < 0 || pageIndex >= _document.Pages.Count) return;
+        var page = _document.Pages[pageIndex];
+        var allTemplates = Enum.GetValues<PaperTemplate>();
+
+        var flyout = new MenuFlyout();
+        if (ThemeHelper.GetStyle("UnifiedMenuFlyoutPresenterStyle") is { } style)
+        {
+            flyout.MenuFlyoutPresenterStyle = style;
+        }
+
+        // 1. Add Page Below (choose style)
+        var addBelowSub = new MenuFlyoutSubItem
+        {
+            Text = "Add Page Below (choose style)",
+            Icon = new FontIcon { Glyph = "\uE710" }
+        };
+        foreach (var tpl in allTemplates)
+        {
+            var capturedTpl = tpl;
+            var item = new MenuFlyoutItem { Text = capturedTpl.GetDisplayName() };
+            item.Click += (_, _) => AddPageAt(pageIndex + 1, sourcePageIndex: pageIndex, templateOverride: capturedTpl);
+            addBelowSub.Items.Add(item);
+        }
+        flyout.Items.Add(addBelowSub);
+
+        // 2. Change This Page's Style
+        var changeThisSub = new MenuFlyoutSubItem
+        {
+            Text = "Change This Page's Style",
+            Icon = new FontIcon { Glyph = "\uE8A5" }
+        };
+        foreach (var tpl in allTemplates)
+        {
+            var capturedTpl = tpl;
+            var item = new ToggleMenuFlyoutItem
+            {
+                Text = capturedTpl.GetDisplayName(),
+                IsChecked = page.Template == capturedTpl
+            };
+            item.Click += (_, _) => ApplySinglePageTemplate(pageIndex, capturedTpl);
+            changeThisSub.Items.Add(item);
+        }
+        flyout.Items.Add(changeThisSub);
+
+        // 3. Apply Style to All Pages
+        var applyAllSub = new MenuFlyoutSubItem
+        {
+            Text = "Apply Style to All Pages",
+            Icon = new FontIcon { Glyph = "\uE8F1" }
+        };
+        foreach (var tpl in allTemplates)
+        {
+            var capturedTpl = tpl;
+            var item = new MenuFlyoutItem { Text = capturedTpl.GetDisplayName() };
+            item.Click += (_, _) => ApplyTemplateToAllPages(capturedTpl);
+            applyAllSub.Items.Add(item);
+        }
+        flyout.Items.Add(applyAllSub);
+
+        flyout.Items.Add(new MenuFlyoutSeparator());
+
+        // 4. Duplicate Page
+        var dupItem = new MenuFlyoutItem
+        {
+            Text = "Duplicate Page",
+            Icon = new FontIcon { Glyph = "\uE8C8" }
+        };
+        dupItem.Click += (_, _) => DuplicatePageAt(pageIndex);
+        flyout.Items.Add(dupItem);
+
+        // 5. Rotate 90°
+        var rotItem = new MenuFlyoutItem
+        {
+            Text = "Rotate 90°",
+            Icon = new FontIcon { Glyph = "\uE7AD" }
+        };
+        rotItem.Click += (_, _) => RotatePageAt(pageIndex);
+        flyout.Items.Add(rotItem);
+
+        // 6. Bookmark Page
+        var bmItem = new ToggleMenuFlyoutItem
+        {
+            Text = "Bookmark Page",
+            IsChecked = page.IsBookmarked
+        };
+        bmItem.Click += (_, _) => ToggleBookmarkPageAt(pageIndex);
+        flyout.Items.Add(bmItem);
+
+        // 7. Delete Page
+        var delItem = new MenuFlyoutItem
+        {
+            Text = "Delete Page",
+            Icon = new FontIcon { Glyph = "\uE74D" },
+            Foreground = ThemeHelper.GetBrush(this, "AppDangerBrush"),
+            IsEnabled = _document.Pages.Count > 1
+        };
+        delItem.Click += (_, _) => DeletePageAt(pageIndex);
+        flyout.Items.Add(delItem);
+
+        double clampedX = Math.Clamp(screenX, 8, Math.Max(8, MainCanvasPanel.ActualWidth - 16));
+        double clampedY = Math.Clamp(screenY, 8, Math.Max(8, MainCanvasPanel.ActualHeight - 16));
+        flyout.ShowAt(MainCanvasPanel, new FlyoutShowOptions
+        {
+            Position = new Windows.Foundation.Point(clampedX, clampedY),
+            Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft
+        });
+    }
+
+    private void ApplySinglePageTemplate(int pageIndex, PaperTemplate newTemplate)
+    {
+        if (TglReadOnly.IsChecked == true || pageIndex < 0 || pageIndex >= _document.Pages.Count) return;
+        var page = _document.Pages[pageIndex];
+        if (page.Template == newTemplate) return;
+
+        FlushPersistence();
+        var op = ChangePageTemplatesOperation.ForSinglePage(page.PageId, page.Template, newTemplate);
+        op.Apply(_store, _document.Id);
+        _undoRedo.Record(op);
+        ReloadPagesFromStore();
+        UpdateUndoRedoButtons();
+    }
+
+    private void ApplyTemplateToAllPages(PaperTemplate newTemplate)
+    {
+        if (TglReadOnly.IsChecked == true) return;
+        FlushPersistence();
+
+        var beforeMap = new Dictionary<Guid, PaperTemplate>(_document.Pages.Count);
+        bool anyChange = _document.PaperTemplate != newTemplate;
+        foreach (var p in _document.Pages)
+        {
+            beforeMap[p.PageId] = p.Template;
+            if (p.Template != newTemplate) anyChange = true;
+        }
+        if (!anyChange) return;
+
+        var op = ChangePageTemplatesOperation.ForAllPages(beforeMap, _document.PaperTemplate, newTemplate);
+        op.Apply(_store, _document.Id);
+        _undoRedo.Record(op);
+        ReloadPagesFromStore();
+        UpdateUndoRedoButtons();
+    }
+
+    private void DuplicatePageAt(int pageIndex)
+    {
+        if (TglReadOnly.IsChecked == true || pageIndex < 0 || pageIndex >= _document.Pages.Count) return;
+        FlushPersistence();
+        var target = _document.Pages[pageIndex];
+        var dup = _store.DuplicatePage(_document.Id, target.PageId);
+        _activePageIndex = dup.PageIndex;
+        ReloadPagesFromStore();
+        _renderThread.Commands.TryWrite(new NavigateToPageCmd(_activePageIndex));
+        UpdateHeaderAndFooterIndicators();
+    }
+
+    private void RotatePageAt(int pageIndex)
+    {
+        if (TglReadOnly.IsChecked == true || pageIndex < 0 || pageIndex >= _document.Pages.Count) return;
+        FlushPersistence();
+        var target = _document.Pages[pageIndex];
+        var op = new RotatePageOperation(target.PageId, 90);
+        op.Apply(_store, _document.Id);
+        _undoRedo.Record(op);
+        ReloadPagesFromStore();
+        UpdateUndoRedoButtons();
+    }
+
+    private void ToggleBookmarkPageAt(int pageIndex)
+    {
+        if (pageIndex < 0 || pageIndex >= _document.Pages.Count) return;
+        var target = _document.Pages[pageIndex];
+        target.IsBookmarked = !target.IsBookmarked;
+        _store.SetPageBookmarked(target.PageId, target.IsBookmarked);
+        UpdateHeaderAndFooterIndicators();
+        RebuildSidebar();
+    }
+
+    private void DeletePageAt(int pageIndex)
+    {
+        if (TglReadOnly.IsChecked == true || _document.Pages.Count <= 1 || pageIndex < 0 || pageIndex >= _document.Pages.Count) return;
+        FlushPersistence();
+        var target = _document.Pages[pageIndex];
+        var op = new DeletePageOperation(target.PageId, target.PageIndex);
+        op.Apply(_store, _document.Id);
+        _undoRedo.Record(op);
+        ReloadPagesFromStore();
+        UpdateUndoRedoButtons();
+        UpdateHeaderAndFooterIndicators();
+    }
+
+    private void OnVerticalScrollBarValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (_suppressScrollBarEvent || _disposed) return;
+        long gen = ++_pendingScrollGen;
+        _renderThread.Commands.TryWrite(new SetCameraWorldPosCmd(null, e.NewValue, gen));
+    }
+
+    private void OnHorizontalScrollBarValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (_suppressScrollBarEvent || _disposed) return;
+        long gen = ++_pendingScrollGen;
+        _renderThread.Commands.TryWrite(new SetCameraWorldPosCmd(e.NewValue, null, gen));
+    }
+
+    private void OnToggleExpandToolsClick(object sender, RoutedEventArgs e)
+    {
+        bool expanded = TglExpandTools.IsChecked == true;
+        SecondaryToolShelf.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+        ExpandToolsChevron.Glyph = expanded ? "\uE70E" : "\uE70D";
     }
 
     private void OnXamlRootChanged(XamlRoot sender, XamlRootChangedEventArgs args)
@@ -1297,22 +1824,31 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void AttachInputAdapter(bool useIndependent)
     {
         _inputAdapter?.Dispose();
+        _inputAdapter = null;
 
         if (useIndependent)
         {
             var indep = new IndependentInputAdapter(MainCanvasPanel, _renderThread.Inputs, () => _isSpaceHeld);
-            indep.Start();
-            if (indep.IsInitialized)
+            _inputAdapter = indep;
+            indep.InitializationCompleted += succeeded =>
             {
-                _inputAdapter = indep;
-                return;
-            }
-            indep.Dispose();
+                if (succeeded || _disposed) return;
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (_disposed || !ReferenceEquals(_inputAdapter, indep)) return;
+                    indep.Dispose();
+                    var fallback = new UiThreadInputAdapter(MainCanvasPanel, _renderThread.Inputs, () => _isSpaceHeld);
+                    fallback.Start();
+                    _inputAdapter = fallback;
+                });
+            };
+            indep.Start();
+            return;
         }
 
-        var fallback = new UiThreadInputAdapter(MainCanvasPanel, _renderThread.Inputs, () => _isSpaceHeld);
-        fallback.Start();
-        _inputAdapter = fallback;
+        var uiFallback = new UiThreadInputAdapter(MainCanvasPanel, _renderThread.Inputs, () => _isSpaceHeld);
+        uiFallback.Start();
+        _inputAdapter = uiFallback;
     }
 
     private void UpdateHudText()
@@ -1336,10 +1872,25 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     {
         _selectedPenTool = tool;
         _isHighlighterActive = false;
+        _activeInteractionMode = ActiveInteractionMode.Ink;
         ToolTipService.SetToolTip(BtnPen, $"{label} Pen (Hold ~450ms to snap shapes)");
         _renderThread.Commands.TryWrite(new SetToolCmd(tool, IsEraser: false));
         PushActivePenStyle();
         SyncPresetVisuals();
+        UpdatePenButtonIcon();
+        UpdateActiveToolHighlight();
+    }
+
+    private void UpdatePenButtonIcon()
+    {
+        if (PenBtnIcon == null) return;
+        PenBtnIcon.Glyph = _selectedPenTool switch
+        {
+            StrokeTool.BallPen => "\uE7AC",
+            StrokeTool.BrushPen => "\uED63",
+            StrokeTool.Pencil => "\uE70F",
+            _ => "\uEE56"
+        };
     }
 
     private void OnToolPenClick(SplitButton sender, SplitButtonClickEventArgs args)
@@ -1362,25 +1913,67 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void OnToolHighlighterClick(SplitButton sender, SplitButtonClickEventArgs args)
     {
         _isHighlighterActive = true;
+        _activeInteractionMode = ActiveInteractionMode.Ink;
         _renderThread.Commands.TryWrite(new SetToolCmd(StrokeTool.Highlighter, IsEraser: false));
         PushActivePenStyle();
         SyncPresetVisuals();
+        UpdateActiveToolHighlight();
     }
 
     private void OnHighlighterSnapToggled(object sender, RoutedEventArgs e) =>
         _renderThread.Commands.TryWrite(new SetHighlighterSnapCmd(TglHighlighterSnap.IsOn));
 
+    private void ActivateEraserMode(EraserMode mode, bool hideFlyout = false)
+    {
+        _selectedEraserMode = mode;
+        _activeInteractionMode = ActiveInteractionMode.Eraser;
+        _renderThread.Commands.TryWrite(new SetEraserModeCmd(mode));
+        if (hideFlyout) BtnStrokeEraser.Flyout?.Hide();
+        UpdateEraserButtonIcon();
+        UpdateActiveToolHighlight();
+    }
+
+    private void UpdateEraserButtonIcon()
+    {
+        if (EraserBtnIcon != null)
+        {
+            EraserBtnIcon.Glyph = _selectedEraserMode switch
+            {
+                EraserMode.Precision => "\uED60",
+                EraserMode.Standard => "\uED61",
+                _ => "\uE75C"
+            };
+        }
+
+        if (BtnModeStrokeEraser == null) return;
+        var accentSoftBg = ThemeHelper.GetBrush(this, "AppAccentSoftBgBrush");
+        var accentText = ThemeHelper.GetBrush(this, "AppAccentTextBrush");
+        var transparent = new SolidColorBrush(Colors.Transparent);
+        var defaultFg = ThemeHelper.GetBrush(this, "AppTextPrimaryBrush");
+
+        void Style(Button btn, EraserMode mode)
+        {
+            bool active = _selectedEraserMode == mode;
+            btn.Background = active ? accentSoftBg : transparent;
+            btn.Foreground = active ? accentText : defaultFg;
+        }
+
+        Style(BtnModeStrokeEraser, EraserMode.Stroke);
+        Style(BtnPrecisionEraser, EraserMode.Precision);
+        Style(BtnModeStandardEraser, EraserMode.Standard);
+    }
+
     private void OnToolStrokeEraserSplitClick(SplitButton sender, SplitButtonClickEventArgs args) =>
-        _renderThread.Commands.TryWrite(new SetEraserModeCmd(EraserMode.Stroke));
+        ActivateEraserMode(_selectedEraserMode);
 
     private void OnToolStrokeEraserClick(object sender, RoutedEventArgs e) =>
-        _renderThread.Commands.TryWrite(new SetEraserModeCmd(EraserMode.Stroke));
+        ActivateEraserMode(EraserMode.Stroke, hideFlyout: true);
 
     private void OnToolPrecisionEraserClick(object sender, RoutedEventArgs e) =>
-        _renderThread.Commands.TryWrite(new SetEraserModeCmd(EraserMode.Precision));
+        ActivateEraserMode(EraserMode.Precision, hideFlyout: true);
 
     private void OnToolStandardEraserClick(object sender, RoutedEventArgs e) =>
-        _renderThread.Commands.TryWrite(new SetEraserModeCmd(EraserMode.Standard));
+        ActivateEraserMode(EraserMode.Standard, hideFlyout: true);
 
     private void OnToggleHighlighterOnlyClick(object sender, RoutedEventArgs e) =>
         _renderThread.Commands.TryWrite(new SetHighlighterOnlyCmd(TglHighlighterOnly.IsChecked == true));
@@ -1394,20 +1987,145 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _renderThread.Commands.TryWrite(new ClearPageCmd(_activePageIndex));
     }
 
-    private void OnToolShapesClick(SplitButton sender, SplitButtonClickEventArgs args) =>
+    private void SelectDirectShape(DirectShapeTool shape, bool hideFlyout)
+    {
+        _selectedDirectShape = shape;
+        _isHighlighterActive = false;
+        _activeInteractionMode = ActiveInteractionMode.Shapes;
+        _renderThread.Commands.TryWrite(new SetDirectShapeToolCmd(shape));
         _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.Shapes));
+        if (hideFlyout) BtnShapes.Flyout?.Hide();
+        UpdateShapesButtonIcon();
+        UpdateShapeFlyoutHighlights();
+        UpdateActiveToolHighlight();
+    }
+
+    private void UpdateShapesButtonIcon()
+    {
+        if (ShapesBtnIcon == null) return;
+        string pathData = _selectedDirectShape switch
+        {
+            DirectShapeTool.Line => "M 1.5,11.4 L 11.4,1.5 L 12.5,2.6 L 2.6,12.5 Z",
+            DirectShapeTool.Rectangle => "F0 M 1.5,2.5 L 12.5,2.5 L 12.5,11.5 L 1.5,11.5 Z M 2.9,3.9 L 11.1,3.9 L 11.1,10.1 L 2.9,10.1 Z",
+            DirectShapeTool.Circle => "F0 M 7,1.5 A 5.5,5.5 0 1 1 7,12.5 A 5.5,5.5 0 1 1 7,1.5 Z M 7,2.9 A 4.1,4.1 0 1 1 7,11.1 A 4.1,4.1 0 1 1 7,2.9 Z",
+            DirectShapeTool.Triangle => "F0 M 7,1.5 L 12.5,12 L 1.5,12 Z M 7,4.3 L 3.8,10.6 L 10.2,10.6 Z",
+            _ => "F0 M 1,7.2 L 6.8,7.2 L 6.8,13 L 1,13 Z M 2.2,8.4 L 5.6,8.4 L 5.6,11.8 L 2.2,11.8 Z M 10,1 A 3,3 0 1 1 10,7 A 3,3 0 1 1 10,1 Z M 10,2.2 A 1.8,1.8 0 1 1 10,5.8 A 1.8,1.8 0 1 1 10,2.2 Z"
+        };
+        ShapesBtnIcon.Data = (Geometry)XamlBindingHelper.ConvertValue(typeof(Geometry), pathData);
+    }
+
+    private void OnToolShapesClick(SplitButton sender, SplitButtonClickEventArgs args) =>
+        SelectDirectShape(_selectedDirectShape, hideFlyout: false);
+
+    private void OnSelectShapeAutoSnapClick(object sender, RoutedEventArgs e) =>
+        SelectDirectShape(DirectShapeTool.AutoSnap, hideFlyout: true);
+
+    private void OnSelectShapeLineClick(object sender, RoutedEventArgs e) =>
+        SelectDirectShape(DirectShapeTool.Line, hideFlyout: true);
+
+    private void OnSelectShapeRectClick(object sender, RoutedEventArgs e) =>
+        SelectDirectShape(DirectShapeTool.Rectangle, hideFlyout: true);
+
+    private void OnSelectShapeCircleClick(object sender, RoutedEventArgs e) =>
+        SelectDirectShape(DirectShapeTool.Circle, hideFlyout: true);
+
+    private void OnSelectShapeTriangleClick(object sender, RoutedEventArgs e) =>
+        SelectDirectShape(DirectShapeTool.Triangle, hideFlyout: true);
 
     private void OnShapeFillToggled(object sender, RoutedEventArgs e)
     {
         _renderThread.Commands.TryWrite(new SetShapeFillCmd(TglShapeFill.IsOn));
-        _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.Shapes));
+        SelectDirectShape(_selectedDirectShape, hideFlyout: false);
     }
 
-    private void OnToolLassoClick(SplitButton sender, SplitButtonClickEventArgs args) =>
-        _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.Lasso));
+    private void OnShapeFillOpacityChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        int pct = (int)Math.Round(e.NewValue);
+        if (TxtShapeFillOpacity != null)
+        {
+            TxtShapeFillOpacity.Text = $"{pct}%";
+        }
+        if (TglShapeFill != null)
+        {
+            TglShapeFill.OnContent = $"{pct}% Fill On";
+        }
+        _renderThread?.Commands.TryWrite(new SetShapeFillOpacityCmd((float)(pct / 100.0)));
+    }
 
-    private void OnToolSelectMoveClick(object sender, RoutedEventArgs e) =>
+    private void UpdateShapeFlyoutHighlights()
+    {
+        var accentSoftBg = ThemeHelper.GetBrush(this, "AppAccentSoftBgBrush");
+        var accentText = ThemeHelper.GetBrush(this, "AppAccentTextBrush");
+        var transparent = new SolidColorBrush(Colors.Transparent);
+        var defaultFg = ThemeHelper.GetBrush(this, "AppTextPrimaryBrush");
+
+        void Style(Button btn, DirectShapeTool shape)
+        {
+            bool active = _selectedDirectShape == shape;
+            btn.Background = active ? accentSoftBg : transparent;
+            btn.Foreground = active ? accentText : defaultFg;
+        }
+
+        Style(BtnShapeAutoSnap, DirectShapeTool.AutoSnap);
+        Style(BtnShapeLine, DirectShapeTool.Line);
+        Style(BtnShapeRect, DirectShapeTool.Rectangle);
+        Style(BtnShapeCircle, DirectShapeTool.Circle);
+        Style(BtnShapeTriangle, DirectShapeTool.Triangle);
+    }
+
+    private void OnToolLassoClick(SplitButton sender, SplitButtonClickEventArgs args)
+    {
+        _activeInteractionMode = ActiveInteractionMode.Lasso;
+        _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.Lasso));
+        UpdateActiveToolHighlight();
+    }
+
+    private void OnToolSelectMoveClick(object sender, RoutedEventArgs e)
+    {
+        _activeInteractionMode = ActiveInteractionMode.SelectMove;
         _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.SelectMove));
+        UpdateActiveToolHighlight();
+    }
+
+    private void OnFullScreenClick(object sender, RoutedEventArgs e) =>
+        FullScreenRequested?.Invoke();
+
+    private void OnExitFullScreenClick(object sender, RoutedEventArgs e) =>
+        FullScreenRequested?.Invoke();
+
+    private void UpdateActiveToolHighlight()
+    {
+        var accentSoftBg = ThemeHelper.GetBrush(this, "AppAccentSoftBgBrush");
+        var accentBorder = ThemeHelper.GetBrush(this, "AppAccentBrush");
+        var accentText = ThemeHelper.GetBrush(this, "AppAccentTextBrush");
+        var transparent = new SolidColorBrush(Colors.Transparent);
+        var defaultFg = ThemeHelper.GetBrush(this, "AppTextPrimaryBrush");
+
+        void ApplyToolStyle(Control control, bool isActive)
+        {
+            control.Background = isActive ? accentSoftBg : transparent;
+            control.BorderBrush = isActive ? accentBorder : transparent;
+            control.BorderThickness = isActive ? new Thickness(1.5) : new Thickness(0);
+            control.Foreground = isActive ? accentText : defaultFg;
+        }
+
+        ApplyToolStyle(BtnPen, _activeInteractionMode == ActiveInteractionMode.Ink && !_isHighlighterActive);
+        ApplyToolStyle(BtnHighlighter, _activeInteractionMode == ActiveInteractionMode.Ink && _isHighlighterActive);
+        ApplyToolStyle(BtnStrokeEraser, _activeInteractionMode == ActiveInteractionMode.Eraser);
+        ApplyToolStyle(BtnLasso, _activeInteractionMode == ActiveInteractionMode.Lasso);
+        ApplyToolStyle(BtnSelectMove, _activeInteractionMode == ActiveInteractionMode.SelectMove);
+        ApplyToolStyle(BtnShapes, _activeInteractionMode == ActiveInteractionMode.Shapes);
+        ApplyToolStyle(BtnTextBox, _activeInteractionMode == ActiveInteractionMode.TextBox);
+        ApplyToolStyle(BtnTape, _activeInteractionMode == ActiveInteractionMode.Tape);
+        ApplyToolStyle(BtnLaser, _activeInteractionMode == ActiveInteractionMode.Laser);
+
+        bool isSecondaryToolActive = _activeInteractionMode is
+            ActiveInteractionMode.Shapes or
+            ActiveInteractionMode.TextBox or
+            ActiveInteractionMode.Tape or
+            ActiveInteractionMode.Laser;
+        ApplyToolStyle(TglExpandTools, isSecondaryToolActive);
+    }
 
     private void OnZoomPercentPillClick(SplitButton sender, SplitButtonClickEventArgs args) =>
         _renderThread.Commands.TryWrite(new SetCameraZoomCmd(1.0));
@@ -1471,7 +2189,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                 Width = 10,
                 Height = 10,
                 Fill = new SolidColorBrush(ArgbToOpaqueColor(slot.ColorArgb)),
-                Stroke = new SolidColorBrush(Color.FromArgb(170, 255, 255, 255)),
+                Stroke = ThemeHelper.GetBrush(this, "AppBorderStrongBrush"),
                 StrokeThickness = 1
             };
             var lbl = new TextBlock
@@ -1479,7 +2197,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                 Text = GetToolAbbrev(slot.Tool),
                 FontSize = 10,
                 FontWeight = FontWeights.SemiBold,
-                Foreground = new SolidColorBrush(Color.FromArgb(255, 248, 250, 252))
+                Foreground = ThemeHelper.GetBrush(this, "AppTextPrimaryBrush")
             };
             var content = new StackPanel
             {
@@ -1492,12 +2210,12 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
             var btn = new Button
             {
-                Height = 24,
-                MinWidth = 24,
-                Padding = new Thickness(4, 0, 4, 0),
-                CornerRadius = new CornerRadius(12),
-                Background = new SolidColorBrush(Color.FromArgb(38, 255, 255, 255)),
-                BorderBrush = new SolidColorBrush(Color.FromArgb(68, 255, 255, 255)),
+                Height = 28,
+                MinWidth = 28,
+                Padding = new Thickness(7, 0, 7, 0),
+                CornerRadius = new CornerRadius(14),
+                Background = ThemeHelper.GetBrush(this, "AppSurfaceSubtleBrush"),
+                BorderBrush = ThemeHelper.GetBrush(this, "AppBorderHairlineBrush"),
                 BorderThickness = new Thickness(1),
                 Content = content,
                 ContextFlyout = BuildFavoriteSlotContextMenu(slotIndex)
@@ -1513,7 +2231,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
     private MenuFlyout BuildFavoriteSlotContextMenu(int slotIndex)
     {
-        var menu = new MenuFlyout();
+        var menu = new MenuFlyout { MenuFlyoutPresenterStyle = ThemeHelper.GetStyle("UnifiedMenuFlyoutPresenterStyle") };
         var replaceItem = new MenuFlyoutItem { Text = "Replace with Current Pen" };
         replaceItem.Click += (_, _) =>
         {
@@ -1583,9 +2301,12 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             _renderThread.Commands.TryWrite(new SetToolCmd(slot.Tool, IsEraser: false));
         }
 
+        _activeInteractionMode = ActiveInteractionMode.Ink;
         ThicknessSlider.Value = ActivePreset.ActiveThickness;
         PushActivePenStyle();
         SyncPresetVisuals();
+        UpdatePenButtonIcon();
+        UpdateActiveToolHighlight();
     }
 
     private void OnPinFavoritePenClick(object sender, RoutedEventArgs e)
@@ -1633,9 +2354,9 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             Content = panel,
             PrimaryButtonText = "Save Element",
             CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = XamlRoot
+            DefaultButton = ContentDialogButton.Primary
         };
+        ThemeHelper.StyleDialog(dlg, this);
 
         if (await dlg.ShowAsync() == ContentDialogResult.Primary)
         {
@@ -1663,7 +2384,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                 Text = "No saved elements yet.\nUse Lasso to select strokes or diagrams, then click \"Save Element\".",
                 TextWrapping = TextWrapping.Wrap,
                 FontSize = 12,
-                Foreground = new SolidColorBrush(Color.FromArgb(255, 148, 163, 184))
+                Foreground = ThemeHelper.GetBrush(this, "AppTextMutedBrush")
             });
             return;
         }
@@ -1675,7 +2396,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                 Text = group.Key,
                 FontSize = 11.5,
                 FontWeight = FontWeights.SemiBold,
-                Foreground = new SolidColorBrush(Color.FromArgb(255, 147, 197, 253)),
+                Foreground = ThemeHelper.GetBrush(this, "AppAccentTextBrush"),
                 Margin = new Thickness(0, 4, 0, 0)
             });
 
@@ -1710,7 +2431,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                     Margin = new Thickness(4, 0, 0, 0),
                     CornerRadius = new CornerRadius(6),
                     FontSize = 11,
-                    Foreground = new SolidColorBrush(Color.FromArgb(255, 248, 113, 113))
+                    Foreground = ThemeHelper.GetBrush(this, "AppDangerBrush")
                 };
                 ToolTipService.SetToolTip(delBtn, "Delete Element");
                 delBtn.Click += (_, _) =>
@@ -1741,8 +2462,10 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         var (strokes, objects) = SqliteStore.InstantiateElement(element, cx, cy, cam.ActivePageIndex, pageId);
         if (strokes.Count == 0 && objects.Count == 0) return;
 
+        _activeInteractionMode = ActiveInteractionMode.Lasso;
         _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.Lasso));
         _renderThread.Commands.TryWrite(new LassoPasteCmd(strokes, objects));
+        UpdateActiveToolHighlight();
 
         var op = new SelectionBatchOperation(
             strokes,
@@ -1772,21 +2495,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         if (_suppressTemplateEvent || CmbPageTemplate.SelectedIndex < 0) return;
         var allTemplates = Enum.GetValues<PaperTemplate>();
         var newTemplate = allTemplates[Math.Clamp(CmbPageTemplate.SelectedIndex, 0, allTemplates.Length - 1)];
-        if (newTemplate == _document.PaperTemplate) return;
-
-        FlushPersistence();
-        _document.PaperTemplate = newTemplate;
-        _store.SetNotebookPaperTemplate(_document.Id, newTemplate);
-
-        var clonedPages = new List<PageModel>(_document.Pages.Count);
-        foreach (var p in _document.Pages)
-        {
-            p.Template = newTemplate;
-            clonedPages.Add(p.CloneMetadata(p.PageIndex, p.PageId));
-        }
-        _renderThread.Commands.TryWrite(new SetPagesCmd(clonedPages, _document.ScrollDirection));
-        _renderThread.Commands.TryWrite(new SetPaperStyleCmd(newTemplate, _document.PaperColor));
-        RebuildSidebar();
+        ApplyTemplateToAllPages(newTemplate);
     }
 
     private void OnLassoFilterChanged(object sender, RoutedEventArgs e)
@@ -1867,25 +2576,51 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void OnToolTextBoxClick(object sender, RoutedEventArgs e)
     {
         if (TglReadOnly.IsChecked == true) return;
+        _activeInteractionMode = ActiveInteractionMode.TextBox;
         _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.TextBox));
+        UpdateActiveToolHighlight();
     }
 
-    private void OnToolTapeClick(object sender, RoutedEventArgs e) =>
+    private void OnToolTapeClick(object sender, RoutedEventArgs e)
+    {
+        _activeInteractionMode = ActiveInteractionMode.Tape;
         _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.Tape));
+        UpdateActiveToolHighlight();
+    }
 
-    private void OnToolLaserClick(SplitButton sender, SplitButtonClickEventArgs args) =>
+    private void OnToolLaserClick(SplitButton sender, SplitButtonClickEventArgs args)
+    {
+        _activeInteractionMode = ActiveInteractionMode.Laser;
+        _renderThread.Commands.TryWrite(new SetLaserModeCmd(_selectedLaserMode));
         _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.Laser));
+        UpdateLaserButtonIcon();
+        UpdateActiveToolHighlight();
+    }
 
     private void OnSelectLaserDotClick(object sender, RoutedEventArgs e)
     {
+        _selectedLaserMode = LaserMode.Dot;
+        _activeInteractionMode = ActiveInteractionMode.Laser;
         _renderThread.Commands.TryWrite(new SetLaserModeCmd(LaserMode.Dot));
         _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.Laser));
+        UpdateLaserButtonIcon();
+        UpdateActiveToolHighlight();
     }
 
     private void OnSelectLaserTrailClick(object sender, RoutedEventArgs e)
     {
+        _selectedLaserMode = LaserMode.Trail;
+        _activeInteractionMode = ActiveInteractionMode.Laser;
         _renderThread.Commands.TryWrite(new SetLaserModeCmd(LaserMode.Trail));
         _renderThread.Commands.TryWrite(new SetInteractionModeCmd(ActiveInteractionMode.Laser));
+        UpdateLaserButtonIcon();
+        UpdateActiveToolHighlight();
+    }
+
+    private void UpdateLaserButtonIcon()
+    {
+        if (LaserBtnIcon == null) return;
+        LaserBtnIcon.Glyph = _selectedLaserMode == LaserMode.Dot ? "\uEA3B" : "\uE7C8";
     }
 
     private PenPreset ActivePreset => _isHighlighterActive ? _highlighterPreset : _penPreset;
@@ -1913,12 +2648,20 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         SyncPresetVisuals();
     }
 
+    private void OnThicknessFlyoutOpened(object sender, object e)
+    {
+        ThicknessSlider.Value = ActivePreset.ActiveThickness;
+        UpdateThicknessButtonHighlights();
+    }
+
     private void SelectThicknessSlot(int slot)
     {
         ActivePreset.SelectedThicknessIndex = slot;
         ThicknessSlider.Value = ActivePreset.ActiveThickness;
         PushActivePenStyle();
         UpdateThicknessButtonHighlights();
+        UpdateActiveThicknessDot();
+        ThicknessFlyout.Hide();
     }
 
     private void OnThickness0Click(object sender, RoutedEventArgs e) => SelectThicknessSlot(0);
@@ -1929,9 +2672,23 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     {
         if (ThicknessSliderLabel == null || _renderThread == null) return;
         float val = (float)e.NewValue;
-        ThicknessSliderLabel.Text = $"Thickness: {val:F1} pt";
+        ThicknessSliderLabel.Text = $"{val:F1} px";
         ActivePreset.ThicknessPresets[ActivePreset.SelectedThicknessIndex] = val;
+        UpdateActiveThicknessDot();
         PushActivePenStyle();
+    }
+
+    private void UpdateActiveThicknessDot()
+    {
+        if (ActiveThicknessDot == null) return;
+        float val = ActivePreset.ActiveThickness;
+        double dia = Math.Clamp(3.5 + Math.Sqrt(Math.Max(0.1, val)) * 2.0, 4.0, 14.0);
+        ActiveThicknessDot.Width = dia;
+        ActiveThicknessDot.Height = dia;
+        if (ThicknessSliderLabel != null)
+        {
+            ThicknessSliderLabel.Text = $"{val:F1} px";
+        }
     }
 
     private void PushActivePenStyle()
@@ -1946,8 +2703,8 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void UpdateThicknessButtonHighlights()
     {
         var p = ActivePreset;
-        var selectedBorder = new SolidColorBrush(Color.FromArgb(255, 59, 130, 246)); // #3B82F6
-        var selectedBg = new SolidColorBrush(Color.FromArgb(46, 59, 130, 246));
+        var selectedBorder = ThemeHelper.GetBrush(this, "AppAccentBrush");
+        var selectedBg = ThemeHelper.GetBrush(this, "AppAccentSoftBgBrush");
         var transparent = new SolidColorBrush(Colors.Transparent);
 
         ThicknessRing0.BorderBrush = p.SelectedThicknessIndex == 0 ? selectedBorder : transparent;
@@ -1969,7 +2726,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         ColorDot1.Fill = new SolidColorBrush(ArgbToOpaqueColor(p.ColorPresets[1]));
         ColorDot2.Fill = new SolidColorBrush(ArgbToOpaqueColor(p.ColorPresets[2]));
 
-        var selectedBorder = new SolidColorBrush(Color.FromArgb(255, 59, 130, 246)); // #3B82F6
+        var selectedBorder = ThemeHelper.GetBrush(this, "AppAccentBrush");
         var normalBorder = new SolidColorBrush(Colors.Transparent);
 
         ColorRing0.BorderBrush = p.SelectedColorIndex == 0 ? selectedBorder : normalBorder;
@@ -1977,6 +2734,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         ColorRing2.BorderBrush = p.SelectedColorIndex == 2 ? selectedBorder : normalBorder;
 
         UpdateThicknessButtonHighlights();
+        UpdateActiveThicknessDot();
     }
 
     private void UpdateHeaderAndFooterIndicators()
@@ -1988,27 +2746,17 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _activePageIndex = currentPage;
 
         TxtPageIndicator.Text = _document.CanvasMode == CanvasMode.InfiniteCanvas
-            ? "Infinite Canvas"
-            : $"Page {currentPage + 1} / {totalPages}";
+            ? "Infinite"
+            : $"{currentPage + 1} / {totalPages}";
 
         int zoomPct = (int)Math.Round(Math.Clamp(t.Zoom, 0.25, 8.0) * 100.0);
         TxtZoomPercent.Text = $"{zoomPct}%";
 
-        bool readOnly = TglReadOnly.IsChecked == true;
-        bool showFooter = !readOnly && _document.CanvasMode == CanvasMode.FixedPages;
-        PageFooterBar.Visibility = showFooter ? Visibility.Visible : Visibility.Collapsed;
-
-        var curPage = _document.Pages.ElementAtOrDefault(currentPage);
-        if (curPage != null)
-        {
-            TxtFooterBookmarkStar.Text = curPage.IsBookmarked ? "★" : "☆";
-            TxtFooterBookmarkStar.Foreground = new SolidColorBrush(
-                curPage.IsBookmarked ? Color.FromArgb(255, 250, 204, 21) : Color.FromArgb(255, 226, 232, 240));
-        }
-        BtnFooterDelete.IsEnabled = _document.Pages.Count > 1;
+        bool editable = TglReadOnly.IsChecked != true;
+        CtxDeletePage.IsEnabled = editable && _document.Pages.Count > 1;
     }
 
-    private void OnFooterBookmarkClick(object sender, RoutedEventArgs e)
+    private void OnCtxBookmarkPageClick(object sender, RoutedEventArgs e)
     {
         var cur = _document.Pages.ElementAtOrDefault(_activePageIndex);
         if (cur == null) return;
@@ -2018,9 +2766,9 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         RebuildSidebar();
     }
 
-    private void OnFooterDeletePageClick(object sender, RoutedEventArgs e)
+    private void OnCtxDeletePageClick(object sender, RoutedEventArgs e)
     {
-        if (_document.Pages.Count <= 1) return;
+        if (TglReadOnly.IsChecked == true || _document.Pages.Count <= 1) return;
         var cur = _document.Pages.ElementAtOrDefault(_activePageIndex);
         if (cur == null) return;
         FlushPersistence();
@@ -2054,6 +2802,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         bool readOnly = TglReadOnly.IsChecked == true;
         bool editable = !readOnly;
         EditingToolsPanel.Visibility = readOnly ? Visibility.Collapsed : Visibility.Visible;
+        SecondaryEditingToolsPanel.Visibility = readOnly ? Visibility.Collapsed : Visibility.Visible;
         BtnAddPageSplit.IsEnabled = editable;
         BtnSaveElement.IsEnabled = editable;
         TglRuler.IsEnabled = editable;
@@ -2064,6 +2813,9 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         CtxInsertImage.IsEnabled = editable;
         CtxAddTextBox.IsEnabled = editable;
         CtxAddPageEnd.IsEnabled = editable;
+        CtxDuplicatePage.IsEnabled = editable;
+        CtxRotatePage.IsEnabled = editable;
+        CtxDeletePage.IsEnabled = editable && _document.Pages.Count > 1;
         CtxClearPage.IsEnabled = editable;
         if (readOnly)
         {
@@ -2165,15 +2917,20 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void OnSidebarOutlinesTabClick(object sender, RoutedEventArgs e) { _sidebarTab = SidebarTab.Outlines; RebuildSidebar(); }
     private void OnSidebarBookmarksTabClick(object sender, RoutedEventArgs e) { _sidebarTab = SidebarTab.Bookmarks; RebuildSidebar(); }
 
-    private void AddPageAt(int index)
+    private void AddPageAt(int index, int? sourcePageIndex = null, PaperTemplate? templateOverride = null)
     {
         if (TglReadOnly.IsChecked == true) return;
         FlushPersistence();
-        var templateSrc = _document.Pages.ElementAtOrDefault(_activePageIndex);
+        int srcIdx = sourcePageIndex ?? _activePageIndex;
+        var templateSrc = _document.Pages.ElementAtOrDefault(srcIdx);
         var page = templateSrc != null
             ? templateSrc.CloneMetadata(index)
             : new PageModel { NotebookId = _document.Id, PageIndex = index, Template = _document.PaperTemplate, PaperColor = _document.PaperColor };
         page.PageIndex = index;
+        if (templateOverride.HasValue)
+        {
+            page.Template = templateOverride.Value;
+        }
 
         var op = new AddPageOperation(page);
         op.Apply(_store, _document.Id);
@@ -2216,11 +2973,16 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         SidebarItemsHost.Children.Clear();
         PageActionsBar.Visibility = _sidebarTab == SidebarTab.Pages ? Visibility.Visible : Visibility.Collapsed;
 
-        var activeBg = new SolidColorBrush(Color.FromArgb(255, 219, 234, 254));
+        var activeBg = ThemeHelper.GetBrush(this, "AppAccentSoftBgBrush");
+        var activeFg = ThemeHelper.GetBrush(this, "AppAccentTextBrush");
         var normalBg = new SolidColorBrush(Colors.Transparent);
+        var normalFg = ThemeHelper.GetBrush(this, "AppTextSecondaryBrush");
         BtnSidebarPages.Background = _sidebarTab == SidebarTab.Pages ? activeBg : normalBg;
+        BtnSidebarPages.Foreground = _sidebarTab == SidebarTab.Pages ? activeFg : normalFg;
         BtnSidebarOutlines.Background = _sidebarTab == SidebarTab.Outlines ? activeBg : normalBg;
+        BtnSidebarOutlines.Foreground = _sidebarTab == SidebarTab.Outlines ? activeFg : normalFg;
         BtnSidebarBookmarks.Background = _sidebarTab == SidebarTab.Bookmarks ? activeBg : normalBg;
+        BtnSidebarBookmarks.Foreground = _sidebarTab == SidebarTab.Bookmarks ? activeFg : normalFg;
 
         if (_sidebarTab == SidebarTab.Pages)
         {
@@ -2237,7 +2999,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                     Text = $"Showing first {limit} of {_document.Pages.Count} pages. Use Outline tab to jump further.",
                     TextWrapping = TextWrapping.Wrap,
                     FontSize = 11.5,
-                    Foreground = new SolidColorBrush(Color.FromArgb(255, 100, 116, 139)),
+                    Foreground = ThemeHelper.GetBrush(this, "AppTextMutedBrush"),
                     Margin = new Thickness(4, 6, 4, 0)
                 });
             }
@@ -2252,7 +3014,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                     Text = "No bookmarked pages yet. Click the ★ on any page thumbnail to save it here.",
                     TextWrapping = TextWrapping.Wrap,
                     FontSize = 12,
-                    Foreground = new SolidColorBrush(Color.FromArgb(255, 100, 116, 139)),
+                    Foreground = ThemeHelper.GetBrush(this, "AppTextMutedBrush"),
                     Margin = new Thickness(4, 12, 4, 0)
                 });
             }
@@ -2273,7 +3035,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                     Text = "No PDF outline available for this document.",
                     TextWrapping = TextWrapping.Wrap,
                     FontSize = 12,
-                    Foreground = new SolidColorBrush(Color.FromArgb(255, 100, 116, 139)),
+                    Foreground = ThemeHelper.GetBrush(this, "AppTextMutedBrush"),
                     Margin = new Thickness(4, 12, 4, 0)
                 });
             }
@@ -2323,10 +3085,10 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
         var card = new Border
         {
-            CornerRadius = new CornerRadius(10),
+            CornerRadius = new CornerRadius(12),
             Padding = new Thickness(8),
-            Background = new SolidColorBrush(isCurrent ? Color.FromArgb(255, 239, 246, 255) : Colors.White),
-            BorderBrush = new SolidColorBrush(isCurrent ? Color.FromArgb(255, 37, 99, 235) : Color.FromArgb(255, 226, 232, 240)),
+            Background = ThemeHelper.GetBrush(this, isCurrent ? "AppAccentSoftBgBrush" : "AppSurfaceElevatedBrush"),
+            BorderBrush = ThemeHelper.GetBrush(this, isCurrent ? "AppAccentBrush" : "AppBorderHairlineBrush"),
             BorderThickness = new Thickness(isCurrent ? 2 : 1)
         };
 
@@ -2335,9 +3097,9 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         var thumb = new Border
         {
             Height = 76,
-            CornerRadius = new CornerRadius(6),
+            CornerRadius = new CornerRadius(8),
             Background = new SolidColorBrush(paperBg),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(255, 203, 213, 225)),
+            BorderBrush = ThemeHelper.GetBrush(this, "AppBorderStrongBrush"),
             BorderThickness = new Thickness(1),
             Child = new TextBlock
             {
@@ -2362,6 +3124,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             Text = $"Page {page.PageIndex + 1}",
             FontSize = 12,
             FontWeight = FontWeights.SemiBold,
+            Foreground = ThemeHelper.GetBrush(this, "AppTextPrimaryBrush"),
             VerticalAlignment = VerticalAlignment.Center
         });
 
@@ -2372,7 +3135,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             Content = page.IsBookmarked ? "★" : "☆",
             Padding = new Thickness(5, 2, 5, 2),
             FontSize = 11,
-            Foreground = new SolidColorBrush(page.IsBookmarked ? Color.FromArgb(255, 234, 179, 8) : Color.FromArgb(255, 100, 116, 139))
+            Foreground = ThemeHelper.GetBrush(this, page.IsBookmarked ? "AppStarActiveBrush" : "AppTextMutedBrush")
         };
         bmBtn.Click += (_, _) =>
         {
@@ -2414,7 +3177,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
         if (_document.Pages.Count > 1)
         {
-            var delBtn = new Button { Content = "✕", Padding = new Thickness(5, 2, 5, 2), FontSize = 11, Foreground = new SolidColorBrush(Color.FromArgb(255, 220, 38, 38)) };
+            var delBtn = new Button { Content = "✕", Padding = new Thickness(5, 2, 5, 2), FontSize = 11, Foreground = ThemeHelper.GetBrush(this, "AppDangerBrush") };
             delBtn.Click += (_, _) =>
             {
                 FlushPersistence();
@@ -2476,6 +3239,12 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         if (_disposed) return;
         _disposed = true;
         _hudTimer.Stop();
+        if (_renderingHooked)
+        {
+            CompositionTarget.Rendering -= OnCompositionTargetRendering;
+            _renderingHooked = false;
+        }
+        ActualThemeChanged -= OnWorkspaceActualThemeChanged;
         if (_trackedXamlRoot != null)
         {
             _trackedXamlRoot.Changed -= OnXamlRootChanged;

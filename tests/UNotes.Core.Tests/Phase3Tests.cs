@@ -47,16 +47,70 @@ public sealed class Phase3Tests
             .ToArray();
         Assert.False(InkGestureRecognizer.IsScribbleGesture(circle));
 
-        // Negative 3: normal cursive wave moving left-to-right (like "mmmm")
-        var cursive = Enumerable.Range(0, 60)
+        // Negative 3: normal cursive wave moving left-to-right (like "minimum")
+        var minimum = Enumerable.Range(0, 80)
             .Select(i =>
             {
-                double x = i * 4.5;
-                double y = 12.0 * Math.Sin(i * 0.45);
+                double x = i * 3.5;
+                double y = 14.0 * Math.Sin(i * 0.55);
                 return new StrokePoint((float)x, (float)y, 0.5f, 0f, 0f, i);
             })
             .ToArray();
-        Assert.False(InkGestureRecognizer.IsScribbleGesture(cursive));
+        Assert.False(InkGestureRecognizer.IsScribbleGesture(minimum));
+
+        // Negative 4: cursive "ello" (tall loops advancing left-to-right)
+        var ello = new List<StrokePoint>();
+        for (int i = 0; i < 90; i++)
+        {
+            double t = i / 12.0;
+            double x = t * 18.0 + 7.0 * Math.Cos(t * Math.Tau);
+            double y = -26.0 * Math.Sin(t * Math.Tau);
+            ello.Add(new StrokePoint((float)x, (float)y, 0.5f, 0f, 0f, i));
+        }
+        Assert.False(InkGestureRecognizer.IsScribbleGesture(ello.ToArray()));
+
+        // Negative 5: cursive "www" (sharp valleys advancing left-to-right)
+        var www = new List<StrokePoint>();
+        var wwwKeyPts = new (double X, double Y)[]
+        {
+            (0, 0), (8, 26), (16, 4), (24, 26), (32, 0),
+            (40, 26), (48, 4), (56, 26), (64, 0),
+            (72, 26), (80, 4), (88, 26), (96, 0)
+        };
+        for (int s = 0; s < wwwKeyPts.Length - 1; s++)
+        {
+            var a = wwwKeyPts[s];
+            var b = wwwKeyPts[s + 1];
+            for (int k = 0; k < 5; k++)
+            {
+                double u = k / 5.0;
+                www.Add(new StrokePoint((float)(a.X + (b.X - a.X) * u), (float)(a.Y + (b.Y - a.Y) * u), 0.5f, 0f, 0f, s * 5 + k));
+            }
+        }
+        Assert.False(InkGestureRecognizer.IsScribbleGesture(www.ToArray()));
+    }
+
+    [Fact]
+    public void InkGestureRecognizer_CountDistinctIntersections_ClustersAndCountsCrossings()
+    {
+        // Horizontal target line from (0, 20) to (100, 20)
+        var target = new (double X, double Y)[] { (0, 20), (100, 20) };
+
+        // Zig-zag crossing the target line 4 distinct times at x = 20, 40, 60, 80
+        var scribble = new (double X, double Y)[]
+        {
+            (10, 0), (20, 20), (30, 40), (40, 20), (50, 0), (60, 20), (70, 40), (80, 20), (90, 0)
+        };
+        int hits = InkGestureRecognizer.CountDistinctIntersections(scribble, target, tolerance: 3.0, clusterRadius: 4.0);
+        Assert.Equal(4, hits);
+
+        // Parallel stroke 30px away -> 0 crossings
+        var farStroke = new (double X, double Y)[] { (0, 50), (100, 50) };
+        Assert.Equal(0, InkGestureRecognizer.CountDistinctIntersections(farStroke, target, tolerance: 3.0, clusterRadius: 4.0));
+
+        // Single crossing -> 1 (fails Stage B >= 3 gate)
+        var singleCross = new (double X, double Y)[] { (50, 0), (50, 40) };
+        Assert.Equal(1, InkGestureRecognizer.CountDistinctIntersections(singleCross, target, tolerance: 3.0, clusterRadius: 4.0));
     }
 
     [Fact]

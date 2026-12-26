@@ -1,4 +1,5 @@
 using Microsoft.UI;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -42,6 +43,7 @@ public sealed partial class LibraryView : UserControl
     public LibraryView()
     {
         InitializeComponent();
+        ActualThemeChanged += (_, _) => Refresh();
     }
 
     public void Initialize(SqliteStore store, Window hostWindow, AppSettings? settings = null)
@@ -163,10 +165,10 @@ public sealed partial class LibraryView : UserControl
 
     private void UpdateNavHighlight()
     {
-        var activeBg = new SolidColorBrush(Color.FromArgb(255, 239, 246, 255));
-        var activeFg = new SolidColorBrush(Color.FromArgb(255, 37, 99, 235));
+        var activeBg = ThemeHelper.GetBrush(this, "AppAccentSoftBgBrush");
+        var activeFg = ThemeHelper.GetBrush(this, "AppAccentTextBrush");
         var normalBg = new SolidColorBrush(Colors.Transparent);
-        var normalFg = new SolidColorBrush(Color.FromArgb(255, 51, 65, 85));
+        var normalFg = ThemeHelper.GetBrush(this, "AppTextSecondaryBrush");
 
         NavDocuments.Background = _activeSection == LibrarySection.Documents ? activeBg : normalBg;
         NavDocuments.Foreground = _activeSection == LibrarySection.Documents ? activeFg : normalFg;
@@ -202,7 +204,7 @@ public sealed partial class LibraryView : UserControl
             BreadcrumbPanel.Children.Add(new TextBlock
             {
                 Text = "›",
-                Foreground = new SolidColorBrush(Color.FromArgb(255, 148, 163, 184)),
+                Foreground = ThemeHelper.GetBrush(this, "AppTextMutedBrush"),
                 VerticalAlignment = VerticalAlignment.Center
             });
             var fId = folder.Id;
@@ -220,9 +222,9 @@ public sealed partial class LibraryView : UserControl
             Height = 204,
             Margin = new Thickness(0, 0, 14, 14),
             Padding = new Thickness(14),
-            CornerRadius = new CornerRadius(12),
-            Background = new SolidColorBrush(Colors.White),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(255, 226, 232, 240)),
+            CornerRadius = new CornerRadius(14),
+            Background = ThemeHelper.GetBrush(this, "AppSurfaceElevatedBrush"),
+            BorderBrush = ThemeHelper.GetBrush(this, "AppBorderHairlineBrush"),
             BorderThickness = new Thickness(1)
         };
 
@@ -231,14 +233,14 @@ public sealed partial class LibraryView : UserControl
         {
             Width = 64,
             Height = 52,
-            CornerRadius = new CornerRadius(10),
-            Background = new SolidColorBrush(Color.FromArgb(255, 219, 234, 254)),
+            CornerRadius = new CornerRadius(12),
+            Background = ThemeHelper.GetBrush(this, "AppAccentSoftBgBrush"),
             HorizontalAlignment = HorizontalAlignment.Center,
             Child = new FontIcon
             {
                 Glyph = "\uE8B7",
                 FontSize = 28,
-                Foreground = new SolidColorBrush(Color.FromArgb(255, 37, 99, 235)),
+                Foreground = ThemeHelper.GetBrush(this, "AppAccentTextBrush"),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
             }
@@ -249,7 +251,7 @@ public sealed partial class LibraryView : UserControl
             Text = folder.Name,
             FontWeight = FontWeights.SemiBold,
             FontSize = 14,
-            Foreground = new SolidColorBrush(Color.FromArgb(255, 15, 23, 42)),
+            Foreground = ThemeHelper.GetBrush(this, "AppTextPrimaryBrush"),
             TextTrimming = TextTrimming.CharacterEllipsis,
             HorizontalAlignment = HorizontalAlignment.Center
         });
@@ -257,7 +259,7 @@ public sealed partial class LibraryView : UserControl
         {
             Text = inTrash ? "Deleted Folder" : "Folder",
             FontSize = 11.5,
-            Foreground = new SolidColorBrush(Color.FromArgb(255, 100, 116, 139)),
+            Foreground = ThemeHelper.GetBrush(this, "AppTextMutedBrush"),
             HorizontalAlignment = HorizontalAlignment.Center
         });
 
@@ -272,7 +274,7 @@ public sealed partial class LibraryView : UserControl
             };
         }
 
-        var menu = new MenuFlyout();
+        var menu = new MenuFlyout { MenuFlyoutPresenterStyle = ThemeHelper.GetStyle("UnifiedMenuFlyoutPresenterStyle") };
         if (!inTrash)
         {
             var openItem = new MenuFlyoutItem { Text = "Open Folder" };
@@ -319,9 +321,9 @@ public sealed partial class LibraryView : UserControl
             Width = 176,
             Height = 204,
             Margin = new Thickness(0, 0, 14, 14),
-            CornerRadius = new CornerRadius(12),
-            Background = new SolidColorBrush(Colors.White),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(255, 226, 232, 240)),
+            CornerRadius = new CornerRadius(14),
+            Background = ThemeHelper.GetBrush(this, "AppSurfaceElevatedBrush"),
+            BorderBrush = ThemeHelper.GetBrush(this, "AppBorderHairlineBrush"),
             BorderThickness = new Thickness(1)
         };
 
@@ -366,7 +368,7 @@ public sealed partial class LibraryView : UserControl
             {
                 Glyph = "\uE735",
                 FontSize = 14,
-                Foreground = new SolidColorBrush(Color.FromArgb(255, 250, 204, 21)),
+                Foreground = ThemeHelper.GetBrush(this, "AppStarActiveBrush"),
                 HorizontalAlignment = HorizontalAlignment.Right,
                 VerticalAlignment = VerticalAlignment.Top
             });
@@ -382,7 +384,7 @@ public sealed partial class LibraryView : UserControl
             Text = nb.Title,
             FontWeight = FontWeights.SemiBold,
             FontSize = 13.5,
-            Foreground = new SolidColorBrush(Color.FromArgb(255, 15, 23, 42)),
+            Foreground = ThemeHelper.GetBrush(this, "AppTextPrimaryBrush"),
             TextTrimming = TextTrimming.CharacterEllipsis
         });
         var subText = !string.IsNullOrWhiteSpace(snippet)
@@ -392,7 +394,7 @@ public sealed partial class LibraryView : UserControl
         {
             Text = subText,
             FontSize = 11,
-            Foreground = new SolidColorBrush(Color.FromArgb(255, 100, 116, 139)),
+            Foreground = ThemeHelper.GetBrush(this, "AppTextMutedBrush"),
             TextTrimming = TextTrimming.CharacterEllipsis
         });
         Grid.SetRow(footer, 1);
@@ -402,10 +404,15 @@ public sealed partial class LibraryView : UserControl
 
         if (!nb.IsDeleted)
         {
-            card.Tapped += (_, _) => OpenNotebookRequested?.Invoke(nb.Id);
+            var id = nb.Id;
+            card.Tapped += (_, e) =>
+            {
+                e.Handled = true;
+                DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => OpenNotebookRequested?.Invoke(id));
+            };
         }
 
-        var menu = new MenuFlyout();
+        var menu = new MenuFlyout { MenuFlyoutPresenterStyle = ThemeHelper.GetStyle("UnifiedMenuFlyoutPresenterStyle") };
         if (!nb.IsDeleted)
         {
             var openItem = new MenuFlyoutItem { Text = "Open" };
@@ -495,7 +502,8 @@ public sealed partial class LibraryView : UserControl
         };
         var doc = _store.CreateNotebook(nb, initialPageCount: 1);
         Refresh();
-        OpenNotebookRequested?.Invoke(doc.Id);
+        var quickNoteDocId = doc.Id;
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => OpenNotebookRequested?.Invoke(quickNoteDocId));
     }
 
     private async void OnNewNotebookClick(object sender, RoutedEventArgs e)
@@ -561,9 +569,9 @@ public sealed partial class LibraryView : UserControl
             Content = scroll,
             PrimaryButtonText = "Create",
             CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = XamlRoot
+            DefaultButton = ContentDialogButton.Primary
         };
+        ThemeHelper.StyleDialog(dialog, this);
 
         titleBox.Loaded += (_, _) =>
         {
@@ -594,7 +602,8 @@ public sealed partial class LibraryView : UserControl
 
             var doc = _store.CreateNotebook(nb, initialPageCount: 1);
             Refresh();
-            OpenNotebookRequested?.Invoke(doc.Id);
+            var docId = doc.Id;
+            DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => OpenNotebookRequested?.Invoke(docId));
         }
     }
 
@@ -608,9 +617,9 @@ public sealed partial class LibraryView : UserControl
             Content = nameBox,
             PrimaryButtonText = "Create",
             CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = XamlRoot
+            DefaultButton = ContentDialogButton.Primary
         };
+        ThemeHelper.StyleDialog(dialog, this);
         if (await dialog.ShowAsync() == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(nameBox.Text))
         {
             _activeSection = LibrarySection.Documents;
@@ -665,7 +674,8 @@ public sealed partial class LibraryView : UserControl
             _store.IndexSearchText(doc.Id, 0, doc.Title, firstPageText);
         }
         Refresh();
-        OpenNotebookRequested?.Invoke(doc.Id);
+        var pdfDocId = doc.Id;
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => OpenNotebookRequested?.Invoke(pdfDocId));
     }
 
     private async Task PromptRenameNotebookAsync(NotebookModel nb)
@@ -678,9 +688,9 @@ public sealed partial class LibraryView : UserControl
             Content = box,
             PrimaryButtonText = "Save",
             CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = XamlRoot
+            DefaultButton = ContentDialogButton.Primary
         };
+        ThemeHelper.StyleDialog(dlg, this);
         if (await dlg.ShowAsync() == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(box.Text))
         {
             _store.RenameNotebook(nb.Id, box.Text.Trim());
@@ -698,9 +708,9 @@ public sealed partial class LibraryView : UserControl
             Content = box,
             PrimaryButtonText = "Save",
             CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = XamlRoot
+            DefaultButton = ContentDialogButton.Primary
         };
+        ThemeHelper.StyleDialog(dlg, this);
         if (await dlg.ShowAsync() == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(box.Text))
         {
             _store.RenameFolder(folder.Id, box.Text.Trim());

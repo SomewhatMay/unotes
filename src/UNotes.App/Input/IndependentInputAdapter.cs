@@ -19,12 +19,17 @@ public sealed class IndependentInputAdapter : IInkInputAdapter
     private readonly Func<bool> _isSpaceHeld;
     private Microsoft.UI.Dispatching.DispatcherQueueController? _dqController;
     private InputPointerSource? _inputSource;
-    private bool _disposed;
+    private TaskCompletionSource<bool>? _initTcs;
+    private volatile bool _isInitialized;
+    private volatile bool _isRunning;
+    private volatile bool _disposed;
 
     public string Name => "IndependentInput (Off-UI Thread)";
-    public bool IsInitialized { get; private set; }
-    public bool IsRunning { get; private set; }
+    public bool IsInitialized => _isInitialized;
+    public bool IsRunning => _isRunning;
     public string? LastError { get; private set; }
+    public Task<bool> InitializationTask => _initTcs?.Task ?? Task.FromResult(_isInitialized);
+    public event Action<bool>? InitializationCompleted;
 
     public IndependentInputAdapter(
         CanvasSwapChainPanel panel,
@@ -38,12 +43,22 @@ public sealed class IndependentInputAdapter : IInkInputAdapter
 
     public void Start()
     {
-        if (IsRunning || _disposed) return;
+        if (_isRunning || _dqController != null || _disposed) return;
 
-        var ready = new ManualResetEventSlim(false);
-        _dqController = Microsoft.UI.Dispatching.DispatcherQueueController.CreateOnDedicatedThread();
-        _dqController.DispatcherQueue.TryEnqueue(() =>
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _initTcs = tcs;
+
+        var ctrl = Microsoft.UI.Dispatching.DispatcherQueueController.CreateOnDedicatedThread();
+        _dqController = ctrl;
+        bool enqueued = ctrl.DispatcherQueue.TryEnqueue(() =>
         {
+            if (_disposed || !ReferenceEquals(_dqController, ctrl))
+            {
+                tcs.TrySetResult(false);
+                return;
+            }
+
+            bool ok = false;
             try
             {
                 _inputSource = _panel.CreateCoreIndependentInputSource(
@@ -57,30 +72,37 @@ public sealed class IndependentInputAdapter : IInkInputAdapter
                 _inputSource.PointerCaptureLost += OnPointerCaptureLost;
                 _inputSource.PointerWheelChanged += OnPointerWheelChanged;
 
-                IsInitialized = true;
-                IsRunning = true;
+                _isInitialized = true;
+                _isRunning = true;
+                ok = true;
             }
             catch (Exception ex)
             {
                 LastError = ex.Message;
-                IsInitialized = false;
-                IsRunning = false;
+                _isInitialized = false;
+                _isRunning = false;
             }
             finally
             {
-                ready.Set();
+                tcs.TrySetResult(ok);
+                InitializationCompleted?.Invoke(ok);
             }
         });
 
-        ready.Wait(TimeSpan.FromSeconds(3));
-        ready.Dispose();
+        if (!enqueued)
+        {
+            LastError = "Failed to enqueue independent input initialization.";
+            tcs.TrySetResult(false);
+            InitializationCompleted?.Invoke(false);
+        }
     }
 
     public void Stop()
     {
-        if (!IsRunning && _dqController == null && _inputSource == null) return;
-        IsRunning = false;
-        IsInitialized = false;
+        if (!_isRunning && _dqController == null && _inputSource == null) return;
+        _isRunning = false;
+        _isInitialized = false;
+        _initTcs?.TrySetResult(false);
 
         var ctrl = _dqController;
         _dqController = null;

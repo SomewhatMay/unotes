@@ -121,6 +121,20 @@ public sealed class RulerState
         return false;
     }
 
+    /// <summary>
+    /// Pixlr-style global angle-guide projection: projects (wx, wy) onto the infinite line
+    /// passing through (anchorX, anchorY) at angle (cos(AngleDegrees), sin(AngleDegrees)).
+    /// </summary>
+    public void ProjectOntoAngleRay(double anchorX, double anchorY, double wx, double wy, out double sx, out double sy)
+    {
+        double rad = AngleDegrees * Math.PI / 180.0;
+        double ux = Math.Cos(rad);
+        double uy = Math.Sin(rad);
+        double t = (wx - anchorX) * ux + (wy - anchorY) * uy;
+        sx = anchorX + t * ux;
+        sy = anchorY + t * uy;
+    }
+
     public RulerState Clone() => new()
     {
         IsVisible = IsVisible,

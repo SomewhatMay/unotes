@@ -39,6 +39,42 @@ public sealed class ViewportCamera
         WorldY -= dyScreen / Zoom;
     }
 
+    /// <summary>
+    /// Clamps WorldX/WorldY to padded document bounds in FixedPages mode so the user can never
+    /// scroll infinitely away from pages. Centers horizontally if the viewport is wider than padded bounds.
+    /// </summary>
+    public void ClampToBounds(RectD totalBounds, double padX = 80.0, double padTop = 64.0, double padBottom = 110.0)
+    {
+        if (Mode != CanvasMode.FixedPages || totalBounds.IsEmpty) return;
+
+        double viewW = ViewportWidthDip / Math.Max(MinZoom, Zoom);
+        double viewH = ViewportHeightDip / Math.Max(MinZoom, Zoom);
+
+        double paddedW = totalBounds.Width + padX * 2.0;
+        if (viewW >= paddedW)
+        {
+            WorldX = totalBounds.MinX + (totalBounds.Width - viewW) * 0.5;
+        }
+        else
+        {
+            double minX = totalBounds.MinX - padX;
+            double maxX = totalBounds.MaxX + padX - viewW;
+            WorldX = Math.Clamp(WorldX, minX, maxX);
+        }
+
+        double paddedH = totalBounds.Height + padTop + padBottom;
+        if (viewH >= paddedH)
+        {
+            WorldY = totalBounds.MinY - padTop;
+        }
+        else
+        {
+            double minY = totalBounds.MinY - padTop;
+            double maxY = totalBounds.MaxY + padBottom - viewH;
+            WorldY = Math.Clamp(WorldY, minY, maxY);
+        }
+    }
+
     public (double WorldX, double WorldY) ScreenToWorld(double screenX, double screenY)
     {
         return (WorldX + screenX / Zoom, WorldY + screenY / Zoom);
