@@ -585,7 +585,8 @@ public sealed class SqliteStore : IDisposable
                 points_blob BLOB NOT NULL,
                 z_order INTEGER NOT NULL,
                 is_deleted INTEGER NOT NULL DEFAULT 0,
-                updated_at_ms INTEGER NOT NULL
+                updated_at_ms INTEGER NOT NULL,
+                is_geometric_shape INTEGER NOT NULL DEFAULT 0
             );
 
             CREATE TABLE IF NOT EXISTS canvas_objects (
@@ -646,6 +647,10 @@ public sealed class SqliteStore : IDisposable
         if (!ColumnExists("strokes", "fill_color_argb"))
         {
             ExecuteNonQuery("ALTER TABLE strokes ADD COLUMN fill_color_argb INTEGER NOT NULL DEFAULT 0;");
+        }
+        if (!ColumnExists("strokes", "is_geometric_shape"))
+        {
+            ExecuteNonQuery("ALTER TABLE strokes ADD COLUMN is_geometric_shape INTEGER NOT NULL DEFAULT 0;");
         }
 
         ExecuteNonQuery("""
@@ -1577,7 +1582,8 @@ public sealed class SqliteStore : IDisposable
                     (StrokePoint[])s.Points.Clone(),
                     s.ZOrder,
                     isDeleted: false,
-                    fillColorArgb: s.FillColorArgb);
+                    fillColorArgb: s.FillColorArgb,
+                    isGeometricShape: s.IsGeometricShape);
                 UpsertStroke(notebookId, clonedStroke, copy.PageId);
             }
 
@@ -1839,7 +1845,7 @@ public sealed class SqliteStore : IDisposable
     {
         var sql = """
             SELECT id, page_index, tool, color_argb, fill_color_argb, base_width, tip_sharpness,
-                   origin_x, origin_y, points_blob, z_order, is_deleted
+                   origin_x, origin_y, points_blob, z_order, is_deleted, is_geometric_shape
             FROM strokes
             WHERE document_id = $docId AND page_id = $pid
             """;
@@ -1939,10 +1945,10 @@ public sealed class SqliteStore : IDisposable
             using var cmd = CreateCommand("""
                 INSERT INTO strokes (
                     id, document_id, page_id, page_index, tool, color_argb, fill_color_argb, base_width, tip_sharpness,
-                    origin_x, origin_y, points_blob, z_order, is_deleted, updated_at_ms
+                    origin_x, origin_y, points_blob, z_order, is_deleted, updated_at_ms, is_geometric_shape
                 ) VALUES (
                     $id, $docId, $pageId, $page, $tool, $color, $fillColor, $width, $sharp,
-                    $ox, $oy, $blob, $z, $del, $ts
+                    $ox, $oy, $blob, $z, $del, $ts, $isGeo
                 )
                 ON CONFLICT(id) DO UPDATE SET
                     page_id = COALESCE(excluded.page_id, strokes.page_id),
@@ -1955,7 +1961,8 @@ public sealed class SqliteStore : IDisposable
                     points_blob = excluded.points_blob,
                     is_deleted = excluded.is_deleted,
                     z_order = excluded.z_order,
-                    updated_at_ms = excluded.updated_at_ms;
+                    updated_at_ms = excluded.updated_at_ms,
+                    is_geometric_shape = excluded.is_geometric_shape;
                 """);
             cmd.Parameters.AddWithValue("$id", stroke.Id.ToString("D"));
             cmd.Parameters.AddWithValue("$docId", documentId.ToString("D"));
@@ -1972,6 +1979,7 @@ public sealed class SqliteStore : IDisposable
             cmd.Parameters.AddWithValue("$z", stroke.ZOrder);
             cmd.Parameters.AddWithValue("$del", stroke.IsDeleted ? 1 : 0);
             cmd.Parameters.AddWithValue("$ts", stroke.UpdatedAtUtcMs);
+            cmd.Parameters.AddWithValue("$isGeo", stroke.IsGeometricShape ? 1 : 0);
             cmd.ExecuteNonQuery();
         }
     }
@@ -1996,7 +2004,7 @@ public sealed class SqliteStore : IDisposable
         {
             var sql = """
                 SELECT s.id, s.page_index, s.tool, s.color_argb, s.fill_color_argb, s.base_width, s.tip_sharpness,
-                       s.origin_x, s.origin_y, s.points_blob, s.z_order, s.is_deleted
+                       s.origin_x, s.origin_y, s.points_blob, s.z_order, s.is_deleted, s.is_geometric_shape
                 FROM strokes s
                 LEFT JOIN pages p ON s.page_id = p.id
                 WHERE s.document_id = $docId
@@ -2034,9 +2042,10 @@ public sealed class SqliteStore : IDisposable
         byte[] blob = (byte[])reader[9];
         long z = reader.GetInt64(10);
         bool deleted = reader.GetInt32(11) != 0;
+        bool isGeometric = reader.FieldCount > 12 && !reader.IsDBNull(12) && reader.GetInt32(12) != 0;
 
         var pts = Stroke.DeserializePoints(blob);
-        return new Stroke(id, pIdx, tool, color, width, sharp, ox, oy, pts, z, deleted, fillColor);
+        return new Stroke(id, pIdx, tool, color, width, sharp, ox, oy, pts, z, deleted, fillColor, isGeometric);
     }
 
     // -------------------------------------------------------------------------
@@ -2264,6 +2273,7 @@ public sealed class SqliteStore : IDisposable
         public double OriginX { get; set; }
         public double OriginY { get; set; }
         public string PointsBase64 { get; set; } = string.Empty;
+        public bool IsGeometricShape { get; set; }
     }
 
     private sealed class ElementObjectDto
@@ -2310,7 +2320,8 @@ public sealed class SqliteStore : IDisposable
                 TipSharpness = s.TipSharpness,
                 OriginX = s.OriginX - cx,
                 OriginY = s.OriginY - cy,
-                PointsBase64 = Convert.ToBase64String(Stroke.SerializePoints(s.Points))
+                PointsBase64 = Convert.ToBase64String(Stroke.SerializePoints(s.Points)),
+                IsGeometricShape = s.IsGeometricShape
             });
         }
 
@@ -2395,7 +2406,8 @@ public sealed class SqliteStore : IDisposable
                     pts,
                     z++,
                     isDeleted: false,
-                    fillColorArgb: dto.FillColorArgb));
+                    fillColorArgb: dto.FillColorArgb,
+                    isGeometricShape: dto.IsGeometricShape));
             }
         }
 

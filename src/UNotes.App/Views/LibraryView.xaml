@@ -4,11 +4,15 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
-    <Grid Background="{ThemeResource AppChromeBgBrush}">
-        <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="244" />
-            <ColumnDefinition Width="*" />
-        </Grid.ColumnDefinitions>
+    <Border
+        Background="{ThemeResource AppChromeBgBrush}"
+        BorderBrush="{ThemeResource AppBorderHairlineBrush}"
+        BorderThickness="0,1,0,0">
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="244" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
 
         <!-- Left Navigation Sidebar -->
         <Border
@@ -253,5 +257,6 @@
                 </Grid>
             </ScrollViewer>
         </Grid>
-    </Grid>
+        </Grid>
+    </Border>
 </UserControl>

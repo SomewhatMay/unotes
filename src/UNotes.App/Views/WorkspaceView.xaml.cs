@@ -1646,6 +1646,20 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         SelectDirectShape(_selectedDirectShape, hideFlyout: false);
     }
 
+    private void OnShapeFillOpacityChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        int pct = (int)Math.Round(e.NewValue);
+        if (TxtShapeFillOpacity != null)
+        {
+            TxtShapeFillOpacity.Text = $"{pct}%";
+        }
+        if (TglShapeFill != null)
+        {
+            TglShapeFill.OnContent = $"{pct}% Fill On";
+        }
+        _renderThread?.Commands.TryWrite(new SetShapeFillOpacityCmd((float)(pct / 100.0)));
+    }
+
     private void UpdateShapeFlyoutHighlights()
     {
         var accentSoftBg = ThemeHelper.GetBrush(this, "AppAccentSoftBgBrush");

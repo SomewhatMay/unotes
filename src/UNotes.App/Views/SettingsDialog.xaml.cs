@@ -36,9 +36,6 @@ public sealed partial class SettingsDialog : ContentDialog
             };
             CmbThemeMode.Items.Add(label);
         }
-        CmbThemeMode.SelectedIndex = Math.Max(0, Array.IndexOf(ThemeModes, _workingCopy.ThemeMode));
-
-        TglAllowOutsidePageBounds.IsOn = _workingCopy.AllowWritingOutsidePageBounds;
 
         foreach (var act in PenActions)
         {
@@ -54,33 +51,58 @@ public sealed partial class SettingsDialog : ContentDialog
             CmbPenButton1.Items.Add(label);
             CmbPenButton2.Items.Add(label);
         }
-        CmbPenButton1.SelectedIndex = Math.Max(0, Array.IndexOf(PenActions, _workingCopy.PenButton1Action));
-        CmbPenButton2.SelectedIndex = Math.Max(0, Array.IndexOf(PenActions, _workingCopy.PenButton2Action));
-
-        SldStabilization.Value = Math.Round(_workingCopy.StabilizationStrength * 100.0);
-        UpdateStabilizationLabel(SldStabilization.Value);
-        TglSmartInkGestures.IsOn = _workingCopy.EnableSmartInkGestures;
 
         foreach (var tpl in PaperTemplates)
         {
             CmbDefaultTemplate.Items.Add(tpl.GetDisplayName());
         }
-        CmbDefaultTemplate.SelectedIndex = Math.Max(0, Array.IndexOf(PaperTemplates, _workingCopy.DefaultPaperTemplate));
 
         foreach (var pc in PaperColors) CmbDefaultPaperColor.Items.Add(pc.ToString());
-        CmbDefaultPaperColor.SelectedIndex = Math.Max(0, Array.IndexOf(PaperColors, _workingCopy.DefaultPaperColor));
-
         foreach (var ps in PageSizes) CmbDefaultPageSize.Items.Add(ps.ToString());
-        CmbDefaultPageSize.SelectedIndex = Math.Max(0, Array.IndexOf(PageSizes, _workingCopy.DefaultPageSize));
 
         CmbDefaultCanvasMode.Items.Add("Fixed Pages");
         CmbDefaultCanvasMode.Items.Add("Infinite Canvas");
-        CmbDefaultCanvasMode.SelectedIndex = _workingCopy.DefaultCanvasMode == CanvasMode.InfiniteCanvas ? 1 : 0;
 
-        TglDefaultZoomAutoAdvance.IsOn = _workingCopy.DefaultZoomAutoAdvance;
-        TglShowTelemetryByDefault.IsOn = _workingCopy.ShowTelemetryHudByDefault;
+        ApplySettingsToControls(_workingCopy);
 
         PrimaryButtonClick += OnPrimaryButtonClick;
+    }
+
+    private void ApplySettingsToControls(AppSettings settings)
+    {
+        CmbThemeMode.SelectedIndex = Math.Max(0, Array.IndexOf(ThemeModes, settings.ThemeMode));
+        TglAllowOutsidePageBounds.IsOn = settings.AllowWritingOutsidePageBounds;
+        CmbPenButton1.SelectedIndex = Math.Max(0, Array.IndexOf(PenActions, settings.PenButton1Action));
+        CmbPenButton2.SelectedIndex = Math.Max(0, Array.IndexOf(PenActions, settings.PenButton2Action));
+        SldStabilization.Value = Math.Round(settings.StabilizationStrength * 100.0);
+        UpdateStabilizationLabel(SldStabilization.Value);
+        TglSmartInkGestures.IsOn = settings.EnableSmartInkGestures;
+        CmbDefaultTemplate.SelectedIndex = Math.Max(0, Array.IndexOf(PaperTemplates, settings.DefaultPaperTemplate));
+        CmbDefaultPaperColor.SelectedIndex = Math.Max(0, Array.IndexOf(PaperColors, settings.DefaultPaperColor));
+        CmbDefaultPageSize.SelectedIndex = Math.Max(0, Array.IndexOf(PageSizes, settings.DefaultPageSize));
+        CmbDefaultCanvasMode.SelectedIndex = settings.DefaultCanvasMode == CanvasMode.InfiniteCanvas ? 1 : 0;
+        TglDefaultZoomAutoAdvance.IsOn = settings.DefaultZoomAutoAdvance;
+        TglShowTelemetryByDefault.IsOn = settings.ShowTelemetryHudByDefault;
+    }
+
+    private void OnResetAllSettingsClick(object sender, RoutedEventArgs e)
+    {
+        var defaults = new AppSettings();
+        _workingCopy.ThemeMode = defaults.ThemeMode;
+        _workingCopy.AllowWritingOutsidePageBounds = defaults.AllowWritingOutsidePageBounds;
+        _workingCopy.PenButton1Action = defaults.PenButton1Action;
+        _workingCopy.PenButton2Action = defaults.PenButton2Action;
+        _workingCopy.StabilizationStrength = defaults.StabilizationStrength;
+        _workingCopy.EnableSmartInkGestures = defaults.EnableSmartInkGestures;
+        _workingCopy.FavoritePenSlots = defaults.FavoritePenSlots.Select(s => s.Clone()).ToList();
+        _workingCopy.DefaultPaperTemplate = defaults.DefaultPaperTemplate;
+        _workingCopy.DefaultPaperColor = defaults.DefaultPaperColor;
+        _workingCopy.DefaultPageSize = defaults.DefaultPageSize;
+        _workingCopy.DefaultCanvasMode = defaults.DefaultCanvasMode;
+        _workingCopy.DefaultZoomAutoAdvance = defaults.DefaultZoomAutoAdvance;
+        _workingCopy.ShowTelemetryHudByDefault = defaults.ShowTelemetryHudByDefault;
+
+        ApplySettingsToControls(_workingCopy);
     }
 
     private void OnStabilizationSliderChanged(object sender, RangeBaseValueChangedEventArgs e)

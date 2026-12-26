@@ -5,7 +5,8 @@
 
     <ResourceDictionary.ThemeDictionaries>
         <ResourceDictionary x:Key="Light">
-            <SolidColorBrush x:Key="AppChromeBgBrush" Color="#F3F5FA" />
+            <SolidColorBrush x:Key="AppTabStripBgBrush" Color="#E7ECF4" />
+            <SolidColorBrush x:Key="AppChromeBgBrush" Color="#F3F5F9" />
             <SolidColorBrush x:Key="AppCanvasBackdropBrush" Color="#E6EAF2" />
             <SolidColorBrush x:Key="AppSidebarBgBrush" Color="#FFFFFF" />
             <SolidColorBrush x:Key="AppSurfaceElevatedBrush" Color="#FFFFFF" />
@@ -27,7 +28,8 @@
         </ResourceDictionary>
 
         <ResourceDictionary x:Key="Dark">
-            <SolidColorBrush x:Key="AppChromeBgBrush" Color="#11131A" />
+            <SolidColorBrush x:Key="AppTabStripBgBrush" Color="#0C0E13" />
+            <SolidColorBrush x:Key="AppChromeBgBrush" Color="#111318" />
             <SolidColorBrush x:Key="AppCanvasBackdropBrush" Color="#161922" />
             <SolidColorBrush x:Key="AppSidebarBgBrush" Color="#1A1D27" />
             <SolidColorBrush x:Key="AppSurfaceElevatedBrush" Color="#202432" />
@@ -49,7 +51,8 @@
         </ResourceDictionary>
 
         <ResourceDictionary x:Key="Default">
-            <SolidColorBrush x:Key="AppChromeBgBrush" Color="#11131A" />
+            <SolidColorBrush x:Key="AppTabStripBgBrush" Color="#0C0E13" />
+            <SolidColorBrush x:Key="AppChromeBgBrush" Color="#111318" />
             <SolidColorBrush x:Key="AppCanvasBackdropBrush" Color="#161922" />
             <SolidColorBrush x:Key="AppSidebarBgBrush" Color="#1A1D27" />
             <SolidColorBrush x:Key="AppSurfaceElevatedBrush" Color="#202432" />

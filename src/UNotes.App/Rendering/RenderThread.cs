@@ -66,6 +66,7 @@ public sealed class RenderThread : IDisposable
     private double _shapeStartWorldX;
     private double _shapeStartWorldY;
     private bool _shapeFillEnabled;
+    private float _shapeFillOpacity = 0.20f;
     private LassoFilter _lassoFilter = LassoFilter.All;
     private LaserMode _laserMode = LaserMode.Trail;
     private bool _autoDeselectEraser;
@@ -501,6 +502,10 @@ public sealed class RenderThread : IDisposable
 
             case SetShapeFillCmd sf:
                 _shapeFillEnabled = sf.Enabled;
+                break;
+
+            case SetShapeFillOpacityCmd sfo:
+                _shapeFillOpacity = Math.Clamp(sfo.Opacity, 0.05f, 1.0f);
                 break;
 
             case SetLassoFilterCmd lf:
@@ -1254,7 +1259,7 @@ public sealed class RenderThread : IDisposable
                     _hasRulerAnchor = false;
                     _wetSnapped = true;
                     _wetSnappedIsClosed = _directShapeTool != DirectShapeTool.Line;
-                    PopulateDirectShapeWetPoints(_directShapeTool, wx, wy, wx, wy, action.TimestampUs);
+                    PopulateDirectShapeWetPoints(_directShapeTool, wx, wy, wx, wy, action.IsShiftPressed, action.TimestampUs);
                     RebuildWetPreview();
                     break;
                 }
@@ -1291,7 +1296,7 @@ public sealed class RenderThread : IDisposable
                     }
                     _wetSnapped = true;
                     _wetSnappedIsClosed = _directShapeTool != DirectShapeTool.Line;
-                    PopulateDirectShapeWetPoints(_directShapeTool, _shapeStartWorldX, _shapeStartWorldY, swx, swy, action.TimestampUs);
+                    PopulateDirectShapeWetPoints(_directShapeTool, _shapeStartWorldX, _shapeStartWorldY, swx, swy, action.IsShiftPressed, action.TimestampUs);
                     RebuildWetPreview();
                     break;
                 }
@@ -1341,7 +1346,7 @@ public sealed class RenderThread : IDisposable
                         }
                         _wetSnapped = true;
                         _wetSnappedIsClosed = _directShapeTool != DirectShapeTool.Line;
-                        PopulateDirectShapeWetPoints(_directShapeTool, _shapeStartWorldX, _shapeStartWorldY, swx, swy, action.TimestampUs);
+                        PopulateDirectShapeWetPoints(_directShapeTool, _shapeStartWorldX, _shapeStartWorldY, swx, swy, action.IsShiftPressed, action.TimestampUs);
                     }
                     else if (!_wetSnapped)
                     {
@@ -2295,68 +2300,9 @@ public sealed class RenderThread : IDisposable
         _wetStrokePreview = BuildStrokeFromWetPoints();
     }
 
-    private void PopulateDirectShapeWetPoints(DirectShapeTool shape, double x0, double y0, double x1, double y1, long tsUs)
+    private void PopulateDirectShapeWetPoints(DirectShapeTool shape, double x0, double y0, double x1, double y1, bool isShiftPressed, long tsUs)
     {
-        _wetPoints.Clear();
-        const float p = 0.55f;
-
-        void AddSegment(double ax, double ay, double bx, double by, int steps, bool includeStart)
-        {
-            int start = includeStart ? 0 : 1;
-            for (int i = start; i <= steps; i++)
-            {
-                double t = i / (double)steps;
-                _wetPoints.Add((ax + (bx - ax) * t, ay + (by - ay) * t, p, 0f, 0f, tsUs));
-            }
-        }
-
-        switch (shape)
-        {
-            case DirectShapeTool.Line:
-                AddSegment(x0, y0, x1, y1, steps: 12, includeStart: true);
-                break;
-
-            case DirectShapeTool.Rectangle:
-            {
-                double minX = Math.Min(x0, x1);
-                double maxX = Math.Max(x0, x1);
-                double minY = Math.Min(y0, y1);
-                double maxY = Math.Max(y0, y1);
-                AddSegment(minX, minY, maxX, minY, steps: 8, includeStart: true);
-                AddSegment(maxX, minY, maxX, maxY, steps: 8, includeStart: false);
-                AddSegment(maxX, maxY, minX, maxY, steps: 8, includeStart: false);
-                AddSegment(minX, maxY, minX, minY, steps: 8, includeStart: false);
-                break;
-            }
-
-            case DirectShapeTool.Circle:
-            {
-                double cx = (x0 + x1) * 0.5;
-                double cy = (y0 + y1) * 0.5;
-                double rx = Math.Max(1.0, Math.Abs(x1 - x0) * 0.5);
-                double ry = Math.Max(1.0, Math.Abs(y1 - y0) * 0.5);
-                const int segments = 48;
-                for (int i = 0; i <= segments; i++)
-                {
-                    double theta = (2.0 * Math.PI * i) / segments;
-                    _wetPoints.Add((cx + rx * Math.Cos(theta), cy + ry * Math.Sin(theta), p, 0f, 0f, tsUs));
-                }
-                break;
-            }
-
-            case DirectShapeTool.Triangle:
-            {
-                double minX = Math.Min(x0, x1);
-                double maxX = Math.Max(x0, x1);
-                double minY = Math.Min(y0, y1);
-                double maxY = Math.Max(y0, y1);
-                double midX = (minX + maxX) * 0.5;
-                AddSegment(midX, minY, maxX, maxY, steps: 10, includeStart: true);
-                AddSegment(maxX, maxY, minX, maxY, steps: 10, includeStart: false);
-                AddSegment(minX, maxY, midX, minY, steps: 10, includeStart: false);
-                break;
-            }
-        }
+        DirectShapeGeometry.BuildPoints((DirectShapeKind)shape, x0, y0, x1, y1, isShiftPressed, tsUs, _wetPoints);
     }
 
     private Stroke BuildStrokeFromWetPoints()
@@ -2372,8 +2318,8 @@ public sealed class RenderThread : IDisposable
         uint fillColor = 0u;
         if (_wetSnapped && _wetSnappedIsClosed && _shapeFillEnabled)
         {
-            // 20% translucent fill matching stroke RGB
-            fillColor = 0x33000000u | (color & 0x00FFFFFFu);
+            byte alpha = (byte)Math.Clamp((int)Math.Round(_shapeFillOpacity * 255f), 1, 255);
+            fillColor = ((uint)alpha << 24) | (color & 0x00FFFFFFu);
         }
 
         ReadOnlySpan<(double X, double Y, float Pressure, float TiltX, float TiltY, long TsUs)> span;
@@ -2395,7 +2341,7 @@ public sealed class RenderThread : IDisposable
             pageIndex = _pageLayout.WorldToPage(span[0].X, span[0].Y);
         }
 
-        return Stroke.CreateFromWorldPoints(pageIndex, tool, color, width, sharp, span, _nextZOrder++, fillColorArgb: fillColor);
+        return Stroke.CreateFromWorldPoints(pageIndex, tool, color, width, sharp, span, _nextZOrder++, fillColorArgb: fillColor, isGeometricShape: _wetSnapped);
     }
 
     private void UpdateTelemetrySnapshot()

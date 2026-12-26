@@ -204,7 +204,7 @@
                 HorizontalAlignment="Stretch"
                 Background="{ThemeResource AppSurfaceTranslucentBrush}"
                 BorderBrush="{ThemeResource AppBorderHairlineBrush}"
-                BorderThickness="0,0,0,1"
+                BorderThickness="0,1,0,1"
                 Padding="10,0">
                 <Grid>
                     <!-- Left: Sidebar Toggle, Notebook Title, Page X / Y -->
@@ -759,6 +759,20 @@
                                             OnContent="20% Fill On"
                                             OffContent="Outline Only"
                                             Toggled="OnShapeFillToggled" />
+                                        <StackPanel Spacing="2" Margin="0,2,0,0">
+                                            <Grid>
+                                                <TextBlock Text="Fill Opacity" FontSize="12" Foreground="{ThemeResource AppTextSecondaryBrush}" VerticalAlignment="Center" />
+                                                <TextBlock x:Name="TxtShapeFillOpacity" Text="20%" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AppAccentTextBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                            </Grid>
+                                            <Slider
+                                                x:Name="SldShapeFillOpacity"
+                                                AutomationProperties.AutomationId="SldShapeFillOpacity"
+                                                Minimum="5"
+                                                Maximum="100"
+                                                Value="20"
+                                                StepFrequency="5"
+                                                ValueChanged="OnShapeFillOpacityChanged" />
+                                        </StackPanel>
                                     </StackPanel>
                                 </Flyout>
                             </SplitButton.Flyout>

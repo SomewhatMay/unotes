@@ -101,6 +101,39 @@
                     OnContent="Shown"
                     OffContent="Hidden" />
             </StackPanel>
+
+            <!-- Reset All Settings -->
+            <Border
+                Background="{ThemeResource AppSurfaceSubtleBrush}"
+                BorderBrush="{ThemeResource AppBorderHairlineBrush}"
+                BorderThickness="1"
+                CornerRadius="12"
+                Padding="14,10"
+                Margin="0,4,0,0">
+                <Grid ColumnSpacing="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                        <TextBlock Text="Reset Settings" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource AppTextPrimaryBrush}" />
+                        <TextBlock Text="Restore theme, stylus buttons, ink engine, defaults, and favorite pens." FontSize="11.5" Foreground="{ThemeResource AppTextMutedBrush}" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <Button
+                        x:Name="BtnResetSettings"
+                        Grid.Column="1"
+                        AutomationProperties.AutomationId="BtnResetSettings"
+                        Content="Reset All Settings"
+                        Foreground="{ThemeResource AppDangerBrush}"
+                        BorderBrush="{ThemeResource AppDangerBrush}"
+                        BorderThickness="1"
+                        Background="Transparent"
+                        CornerRadius="8"
+                        Padding="12,6"
+                        VerticalAlignment="Center"
+                        Click="OnResetAllSettingsClick" />
+                </Grid>
+            </Border>
         </StackPanel>
     </ScrollViewer>
 </ContentDialog>

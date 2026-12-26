@@ -2,6 +2,7 @@ using UNotes.Core.Camera;
 using UNotes.Core.Geometry;
 using UNotes.Core.Model;
 using UNotes.Core.Settings;
+using UNotes.Core.Storage;
 using Xunit;
 
 namespace UNotes.Core.Tests;
@@ -121,5 +122,94 @@ public sealed class Phase4Tests
         infCam.ClampToBounds(bounds);
         Assert.Equal(50000.0, infCam.WorldX, 6);
         Assert.Equal(-50000.0, infCam.WorldY, 6);
+    }
+
+    [Fact]
+    public void DirectShapeGeometry_ShiftConstrained_ProducesExactSquareCircleTriangleAnd45DegLineWith90DegCorners()
+    {
+        var pts = new List<(double X, double Y, float Pressure, float TiltX, float TiltY, long TsUs)>();
+
+        // 1. Shift-constrained Rectangle -> exact Square with exact 90-degree corners
+        DirectShapeGeometry.BuildPoints(DirectShapeKind.Rectangle, 100, 150, 320, 210, isShiftPressed: true, timestampUs: 1000, pts);
+        double minX = pts.Min(p => p.X), maxX = pts.Max(p => p.X);
+        double minY = pts.Min(p => p.Y), maxY = pts.Max(p => p.Y);
+        Assert.Equal(220.0, maxX - minX, 6);
+        Assert.Equal(220.0, maxY - minY, 6);
+        Assert.Equal(maxX - minX, maxY - minY, 6);
+
+        // Verify all 4 corners are exact 90-degree angles (dot product of adjacent edge vectors == 0)
+        // Rectangle emits 8 steps per side: corners at indices 0, 8, 16, 24, 32
+        var c0 = pts[0];
+        var c1 = pts[8];
+        var c2 = pts[16];
+        var c3 = pts[24];
+        var c4 = pts[32];
+        Assert.Equal(c0.X, c4.X, 6);
+        Assert.Equal(c0.Y, c4.Y, 6);
+        double Dot((double X, double Y, float, float, float, long) a, (double X, double Y, float, float, float, long) b, (double X, double Y, float, float, float, long) c) =>
+            (b.X - a.X) * (c.X - b.X) + (b.Y - a.Y) * (c.Y - b.Y);
+        Assert.Equal(0.0, Dot(c0, c1, c2), 6);
+        Assert.Equal(0.0, Dot(c1, c2, c3), 6);
+        Assert.Equal(0.0, Dot(c2, c3, c0), 6);
+        Assert.Equal(0.0, Dot(c3, c0, c1), 6);
+
+        // 2. Shift-constrained Circle -> exact Circle (rx == ry)
+        DirectShapeGeometry.BuildPoints(DirectShapeKind.Circle, 50, 80, 190, 130, isShiftPressed: true, timestampUs: 2000, pts);
+        double cMinX = pts.Min(p => p.X), cMaxX = pts.Max(p => p.X);
+        double cMinY = pts.Min(p => p.Y), cMaxY = pts.Max(p => p.Y);
+        double rx = (cMaxX - cMinX) * 0.5;
+        double ry = (cMaxY - cMinY) * 0.5;
+        Assert.Equal(70.0, rx, 6);
+        Assert.Equal(70.0, ry, 6);
+        Assert.Equal(rx, ry, 6);
+
+        // 3. Shift-constrained Triangle -> square-bounded symmetrical triangle
+        DirectShapeGeometry.BuildPoints(DirectShapeKind.Triangle, 10, 20, 110, 50, isShiftPressed: true, timestampUs: 3000, pts);
+        double tMinX = pts.Min(p => p.X), tMaxX = pts.Max(p => p.X);
+        double tMinY = pts.Min(p => p.Y), tMaxY = pts.Max(p => p.Y);
+        Assert.Equal(100.0, tMaxX - tMinX, 6);
+        Assert.Equal(100.0, tMaxY - tMinY, 6);
+        Assert.Equal((tMinX + tMaxX) * 0.5, pts[0].X, 6);
+        Assert.Equal(tMinY, pts[0].Y, 6);
+
+        // 4. Shift-constrained Line -> snaps to nearest 45-degree increment
+        DirectShapeGeometry.BuildPoints(DirectShapeKind.Line, 0, 0, 100, 92, isShiftPressed: true, timestampUs: 4000, pts);
+        var lineEnd = pts[^1];
+        double angleDeg = Math.Atan2(lineEnd.Y, lineEnd.X) * 180.0 / Math.PI;
+        Assert.Equal(45.0, angleDeg, 5);
+    }
+
+    [Fact]
+    public void Stroke_IsGeometricShape_PersistsThroughSqliteAndClone()
+    {
+        var pts = new List<(double X, double Y, float Pressure, float TiltX, float TiltY, long TsUs)>();
+        DirectShapeGeometry.BuildPoints(DirectShapeKind.Rectangle, 20, 30, 120, 130, isShiftPressed: true, timestampUs: 5000, pts);
+
+        var stroke = Stroke.CreateFromWorldPoints(
+            0, StrokeTool.BallPen, 0xFF1A1A2E, 3.0f, 0.55f,
+            System.Runtime.InteropServices.CollectionsMarshal.AsSpan(pts),
+            zOrder: 1, fillColorArgb: 0x331A1A2E, isGeometricShape: true);
+
+        Assert.True(stroke.IsGeometricShape);
+        Assert.True(stroke.Clone().IsGeometricShape);
+
+        string dbPath = Path.Combine(Path.GetTempPath(), $"unotes-phase4c-geo-{Guid.NewGuid():N}.db");
+        try
+        {
+            using var store = new SqliteStore(dbPath, synchronousFull: false);
+            var nb = new NotebookModel { Title = "GeoTest" };
+            store.CreateNotebook(nb);
+            store.UpsertStroke(nb.Id, stroke);
+            var loaded = store.LoadStrokes(nb.Id);
+            Assert.Single(loaded);
+            Assert.True(loaded[0].IsGeometricShape);
+            Assert.Equal(0x331A1A2Eu, loaded[0].FillColorArgb);
+        }
+        finally
+        {
+            if (File.Exists(dbPath)) File.Delete(dbPath);
+            if (File.Exists(dbPath + "-wal")) File.Delete(dbPath + "-wal");
+            if (File.Exists(dbPath + "-shm")) File.Delete(dbPath + "-shm");
+        }
     }
 }

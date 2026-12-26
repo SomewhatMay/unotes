@@ -33,6 +33,8 @@ public sealed class TiledInkRenderer : IDisposable
         public CanvasGeometry? FillGeometry { get; init; }
         public required Color Color { get; init; }
         public Color FillColor { get; init; }
+        public bool IsGeometricShape { get; init; }
+        public bool IsClosedGeometric { get; init; }
 
         public void Dispose()
         {
@@ -94,6 +96,20 @@ public sealed class TiledInkRenderer : IDisposable
     private readonly List<RTreeIndex.IndexedStroke> _queryBuffer = new(256);
     private readonly List<HotStrokeEntry> _hotStrokes = new(MaxHotStrokes + 16);
     private readonly HashSet<Guid> _hotStrokeIds = new();
+    private readonly CanvasStrokeStyle _geometricClosedStrokeStyle = new()
+    {
+        LineJoin = CanvasLineJoin.Miter,
+        MiterLimit = 10.0f,
+        StartCap = CanvasCapStyle.Square,
+        EndCap = CanvasCapStyle.Square
+    };
+    private readonly CanvasStrokeStyle _geometricOpenStrokeStyle = new()
+    {
+        LineJoin = CanvasLineJoin.Miter,
+        MiterLimit = 10.0f,
+        StartCap = CanvasCapStyle.Round,
+        EndCap = CanvasCapStyle.Round
+    };
 
     private float _mainWidth = 1280;
     private float _mainHeight = 800;
@@ -338,6 +354,34 @@ public sealed class TiledInkRenderer : IDisposable
             return;
         }
 
+        if (stroke.IsGeometricShape)
+        {
+            var geoPath = BuildLocalGeometricPath(stroke, out bool isClosed);
+            if (geoPath == null)
+            {
+                InvalidateWorldRect(0, stroke.Bounds);
+                return;
+            }
+
+            _hotStrokes.Add(new HotStrokeEntry
+            {
+                Stroke = stroke,
+                LocalGeometry = geoPath,
+                FillGeometry = null,
+                Color = ComputeStrokeColor(stroke),
+                FillColor = stroke.FillColorArgb != 0 ? ArgbToColor(stroke.FillColorArgb) : default,
+                IsGeometricShape = true,
+                IsClosedGeometric = isClosed
+            });
+            _hotStrokeIds.Add(stroke.Id);
+
+            if (_hotStrokes.Count > MaxHotStrokes)
+            {
+                FlushOldestHotStrokes(HotBakeBatchSize);
+            }
+            return;
+        }
+
         var geom = BuildLocalStrokeGeometry(stroke);
         if (geom == null)
         {
@@ -575,11 +619,30 @@ public sealed class TiledInkRenderer : IDisposable
                 if (entry.Stroke.IsDeleted || !visibleWorld.Intersects(entry.Stroke.Bounds))
                     continue;
 
-                if (entry.FillGeometry != null)
+                if (entry.IsGeometricShape)
                 {
-                    DrawLocalGeometry(ds, entry.FillGeometry, entry.Stroke.OriginX, entry.Stroke.OriginY, entry.FillColor, camera);
+                    if (entry.Stroke.FillColorArgb != 0 && entry.IsClosedGeometric)
+                    {
+                        DrawLocalGeometry(ds, entry.LocalGeometry, entry.Stroke.OriginX, entry.Stroke.OriginY, entry.FillColor, camera);
+                    }
+                    DrawLocalStrokedGeometry(
+                        ds,
+                        entry.LocalGeometry,
+                        entry.Stroke.OriginX,
+                        entry.Stroke.OriginY,
+                        entry.Color,
+                        entry.Stroke.BaseWidth,
+                        entry.IsClosedGeometric ? _geometricClosedStrokeStyle : _geometricOpenStrokeStyle,
+                        camera);
                 }
-                DrawLocalGeometry(ds, entry.LocalGeometry, entry.Stroke.OriginX, entry.Stroke.OriginY, entry.Color, camera);
+                else
+                {
+                    if (entry.FillGeometry != null)
+                    {
+                        DrawLocalGeometry(ds, entry.FillGeometry, entry.Stroke.OriginX, entry.Stroke.OriginY, entry.FillColor, camera);
+                    }
+                    DrawLocalGeometry(ds, entry.LocalGeometry, entry.Stroke.OriginX, entry.Stroke.OriginY, entry.Color, camera);
+                }
             }
 
             // Wet Active-Stroke Overlay: O(1) cost per frame, identical vector path for non-Highlighter pens
@@ -587,18 +650,41 @@ public sealed class TiledInkRenderer : IDisposable
             {
                 if (wetStroke.Tool != StrokeTool.Highlighter)
                 {
-                    if (wetStroke.FillColorArgb != 0)
+                    if (wetStroke.IsGeometricShape)
                     {
-                        using var wetFill = BuildLocalFillGeometry(wetStroke);
-                        if (wetFill != null)
+                        using var wetGeo = BuildLocalGeometricPath(wetStroke, out bool isClosed);
+                        if (wetGeo != null)
                         {
-                            DrawLocalGeometry(ds, wetFill, wetStroke.OriginX, wetStroke.OriginY, ArgbToColor(wetStroke.FillColorArgb), camera);
+                            if (wetStroke.FillColorArgb != 0 && isClosed)
+                            {
+                                DrawLocalGeometry(ds, wetGeo, wetStroke.OriginX, wetStroke.OriginY, ArgbToColor(wetStroke.FillColorArgb), camera);
+                            }
+                            DrawLocalStrokedGeometry(
+                                ds,
+                                wetGeo,
+                                wetStroke.OriginX,
+                                wetStroke.OriginY,
+                                ComputeStrokeColor(wetStroke),
+                                wetStroke.BaseWidth,
+                                isClosed ? _geometricClosedStrokeStyle : _geometricOpenStrokeStyle,
+                                camera);
                         }
                     }
-                    using var wetGeom = BuildLocalStrokeGeometry(wetStroke);
-                    if (wetGeom != null)
+                    else
                     {
-                        DrawLocalGeometry(ds, wetGeom, wetStroke.OriginX, wetStroke.OriginY, ComputeStrokeColor(wetStroke), camera);
+                        if (wetStroke.FillColorArgb != 0)
+                        {
+                            using var wetFill = BuildLocalFillGeometry(wetStroke);
+                            if (wetFill != null)
+                            {
+                                DrawLocalGeometry(ds, wetFill, wetStroke.OriginX, wetStroke.OriginY, ArgbToColor(wetStroke.FillColorArgb), camera);
+                            }
+                        }
+                        using var wetGeom = BuildLocalStrokeGeometry(wetStroke);
+                        if (wetGeom != null)
+                        {
+                            DrawLocalGeometry(ds, wetGeom, wetStroke.OriginX, wetStroke.OriginY, ComputeStrokeColor(wetStroke), camera);
+                        }
                     }
                 }
                 else
@@ -1245,6 +1331,44 @@ public sealed class TiledInkRenderer : IDisposable
         }
     }
 
+    private static bool IsClosedGeometricLoop(StrokePoint[] pts)
+    {
+        if (pts.Length < 3) return false;
+        float dx = pts[^1].X - pts[0].X;
+        float dy = pts[^1].Y - pts[0].Y;
+        return dx * dx + dy * dy <= 1.0f;
+    }
+
+    private CanvasGeometry? BuildLocalGeometricPath(Stroke stroke, out bool isClosed)
+    {
+        isClosed = false;
+        if (_device == null || stroke.Points.Length < 2) return null;
+        var pts = stroke.Points;
+        isClosed = IsClosedGeometricLoop(pts);
+
+        int lastIdx = pts.Length - 1;
+        if (isClosed)
+        {
+            while (lastIdx > 1)
+            {
+                float dx = pts[lastIdx].X - pts[0].X;
+                float dy = pts[lastIdx].Y - pts[0].Y;
+                if (dx * dx + dy * dy > 1e-4f) break;
+                lastIdx--;
+            }
+        }
+
+        using var pb = new CanvasPathBuilder(_device);
+        if (isClosed) pb.SetFilledRegionDetermination(CanvasFilledRegionDetermination.Winding);
+        pb.BeginFigure(pts[0].X, pts[0].Y);
+        for (int i = 1; i <= lastIdx; i++)
+        {
+            pb.AddLine(pts[i].X, pts[i].Y);
+        }
+        pb.EndFigure(isClosed ? CanvasFigureLoop.Closed : CanvasFigureLoop.Open);
+        return CanvasGeometry.CreatePath(pb);
+    }
+
     private static void DrawLocalGeometry(
         CanvasDrawingSession ds,
         CanvasGeometry geom,
@@ -1257,6 +1381,22 @@ public sealed class TiledInkRenderer : IDisposable
         Vector2 screenOrigin = camera.WorldToScreen(originX, originY);
         ds.Transform = Matrix3x2.CreateScale(z) * Matrix3x2.CreateTranslation(screenOrigin.X, screenOrigin.Y);
         ds.FillGeometry(geom, color);
+    }
+
+    private static void DrawLocalStrokedGeometry(
+        CanvasDrawingSession ds,
+        CanvasGeometry geom,
+        double originX,
+        double originY,
+        Color color,
+        float strokeWidth,
+        CanvasStrokeStyle strokeStyle,
+        ViewportCamera camera)
+    {
+        float z = (float)camera.Zoom;
+        Vector2 screenOrigin = camera.WorldToScreen(originX, originY);
+        ds.Transform = Matrix3x2.CreateScale(z) * Matrix3x2.CreateTranslation(screenOrigin.X, screenOrigin.Y);
+        ds.DrawGeometry(geom, color, strokeWidth, strokeStyle);
     }
 
     private static Color ComputeStrokeColor(Stroke stroke)
@@ -1599,6 +1739,45 @@ public sealed class TiledInkRenderer : IDisposable
 
     private void DrawStroke(CanvasDrawingSession ds, Stroke stroke, double originX, double originY, float scale)
     {
+        if (stroke.IsGeometricShape && stroke.Points.Length >= 2)
+        {
+            var pts = stroke.Points;
+            bool isClosed = IsClosedGeometricLoop(pts);
+            int lastIdx = pts.Length - 1;
+            if (isClosed)
+            {
+                while (lastIdx > 1)
+                {
+                    float dx = pts[lastIdx].X - pts[0].X;
+                    float dy = pts[lastIdx].Y - pts[0].Y;
+                    if (dx * dx + dy * dy > 1e-4f) break;
+                    lastIdx--;
+                }
+            }
+
+            double relOx = stroke.OriginX - originX;
+            double relOy = stroke.OriginY - originY;
+            using var geoPb = new CanvasPathBuilder(_device!);
+            if (isClosed) geoPb.SetFilledRegionDetermination(CanvasFilledRegionDetermination.Winding);
+            geoPb.BeginFigure((float)((relOx + pts[0].X) * scale), (float)((relOy + pts[0].Y) * scale));
+            for (int i = 1; i <= lastIdx; i++)
+            {
+                geoPb.AddLine((float)((relOx + pts[i].X) * scale), (float)((relOy + pts[i].Y) * scale));
+            }
+            geoPb.EndFigure(isClosed ? CanvasFigureLoop.Closed : CanvasFigureLoop.Open);
+            using var geo = CanvasGeometry.CreatePath(geoPb);
+            if (stroke.FillColorArgb != 0 && isClosed)
+            {
+                ds.FillGeometry(geo, ArgbToColor(stroke.FillColorArgb));
+            }
+            ds.DrawGeometry(
+                geo,
+                ComputeStrokeColor(stroke),
+                stroke.BaseWidth * scale,
+                isClosed ? _geometricClosedStrokeStyle : _geometricOpenStrokeStyle);
+            return;
+        }
+
         if (stroke.FillColorArgb != 0 && stroke.Points.Length >= 3)
         {
             using var fillPb = new CanvasPathBuilder(_device!);
@@ -1668,6 +1847,8 @@ public sealed class TiledInkRenderer : IDisposable
         _mainSwapChain = null;
         _zoomSwapChain?.Dispose();
         _zoomSwapChain = null;
+        _geometricClosedStrokeStyle.Dispose();
+        _geometricOpenStrokeStyle.Dispose();
         _device?.Dispose();
         _device = null;
     }

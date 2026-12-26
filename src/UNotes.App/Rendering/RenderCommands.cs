@@ -39,6 +39,7 @@ public sealed record SetToolCmd(StrokeTool Tool, bool IsEraser) : RenderCmd;
 public sealed record SetInteractionModeCmd(ActiveInteractionMode Mode) : RenderCmd;
 public sealed record SetDirectShapeToolCmd(DirectShapeTool Shape) : RenderCmd;
 public sealed record SetShapeFillCmd(bool Enabled) : RenderCmd;
+public sealed record SetShapeFillOpacityCmd(float Opacity) : RenderCmd;
 public sealed record SetLassoFilterCmd(LassoFilter Filter) : RenderCmd;
 public sealed record SetLaserModeCmd(LaserMode Mode) : RenderCmd;
 public sealed record SetEraserModeCmd(EraserMode Mode) : RenderCmd;

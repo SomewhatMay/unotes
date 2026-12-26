@@ -18,6 +18,7 @@
             x:Name="MainTabView"
             Grid.Column="0"
             AutomationProperties.AutomationId="MainTabView"
+            Background="{ThemeResource AppTabStripBgBrush}"
             HorizontalAlignment="Stretch"
             VerticalAlignment="Stretch"
             VerticalContentAlignment="Stretch"
@@ -81,6 +82,7 @@
             <TabView
                 x:Name="SplitTabView"
                 AutomationProperties.AutomationId="SplitTabView"
+                Background="{ThemeResource AppTabStripBgBrush}"
                 HorizontalAlignment="Stretch"
                 VerticalAlignment="Stretch"
                 VerticalContentAlignment="Stretch"
@@ -119,7 +121,11 @@
                         <TabViewItem.IconSource>
                             <SymbolIconSource Symbol="Library" />
                         </TabViewItem.IconSource>
-                        <Grid Background="{ThemeResource AppChromeBgBrush}" Padding="20,16">
+                        <Border
+                            Background="{ThemeResource AppChromeBgBrush}"
+                            BorderBrush="{ThemeResource AppBorderHairlineBrush}"
+                            BorderThickness="0,1,0,0">
+                            <Grid Padding="20,16">
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
@@ -159,7 +165,8 @@
                             <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
                                 <StackPanel x:Name="SplitChooserListHost" Spacing="8" />
                             </ScrollViewer>
-                        </Grid>
+                            </Grid>
+                        </Border>
                     </TabViewItem>
                 </TabView.TabItems>
             </TabView>
