@@ -2544,8 +2544,9 @@ public sealed class RenderThread : IDisposable
         {
             var pl = _pageLayout.Layouts[i];
             var bl = _mainCamera.WorldToScreen(pl.WorldRect.MinX, pl.WorldRect.MaxY);
-            float tx = MathF.Round(bl.X) - BinderTabLayout.TabWidth;
-            float ty = MathF.Round(bl.Y) - BinderTabLayout.TabHeight;
+            double dpiScale = Math.Max(0.5, _renderer.MainDpi / 96.0);
+            float tx = (float)(Math.Floor(bl.X * dpiScale) / dpiScale) - BinderTabLayout.TabWidth;
+            float ty = (float)(Math.Floor(bl.Y * dpiScale) / dpiScale) - BinderTabLayout.TabHeight;
 
             if (screenX >= tx && screenX <= tx + BinderTabLayout.TabWidth &&
                 screenY >= ty && screenY <= ty + BinderTabLayout.TabHeight)

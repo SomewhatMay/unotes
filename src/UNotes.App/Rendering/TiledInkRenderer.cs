@@ -120,6 +120,7 @@ public sealed class TiledInkRenderer : IDisposable
     private Color _backdropColor = Color.FromArgb(255, 230, 234, 242); // #E6EAF2 Light default
 
     public bool IsDeviceReady => _device != null && _mainSwapChain != null;
+    public float MainDpi => _mainDpi;
     public long ResidentBytes => _tileCache.CurrentBytes;
     public int ResidentTileCount => _tileCache.Count;
 
@@ -705,7 +706,7 @@ public sealed class TiledInkRenderer : IDisposable
             // Zero-lag Binder Divider Tabs locked to bottom-left edge of every visible page (FixedPages + Edit mode)
             if (binderTabOverlay != null && camera.Mode == CanvasMode.FixedPages && pageLayouts != null && pageLayouts.Count > 0)
             {
-                DrawBinderTabs(ds, camera, pageLayouts, binderTabOverlay);
+                DrawBinderTabs(ds, camera, dpiScale, pageLayouts, binderTabOverlay);
             }
 
             // PDF Native Text Selection overlay
@@ -1751,6 +1752,7 @@ public sealed class TiledInkRenderer : IDisposable
     private void DrawBinderTabs(
         CanvasDrawingSession ds,
         ViewportCamera camera,
+        double dpiScale,
         IReadOnlyList<PageLayoutRect> pageLayouts,
         BinderTabOverlayState state)
     {
@@ -1796,19 +1798,23 @@ public sealed class TiledInkRenderer : IDisposable
         {
             var pl = pageLayouts[i];
             var bl = camera.WorldToScreen(pl.WorldRect.MinX, pl.WorldRect.MaxY);
-            // Vertical binder tab anchored flush to the left edge at the bottom of the page
-            float tx = MathF.Round(bl.X) - w;
-            float ty = MathF.Round(bl.Y) - h;
+            // Snap to the exact physical-pixel grid used by TileLayoutMath so the tab aligns
+            // 0.0px flush with the page's left and bottom edges at 100%/125%/150%/200% DPI.
+            double safeScale = Math.Max(0.5, dpiScale);
+            float pageLeft = (float)(Math.Floor(bl.X * safeScale) / safeScale);
+            float pageBottom = (float)(Math.Floor(bl.Y * safeScale) / safeScale);
+            float tx = pageLeft - w;
+            float ty = pageBottom - h;
 
             if (tx + w < 0f || tx > camera.ViewportWidthDip || ty + h < 0f || ty > camera.ViewportHeightDip)
                 continue;
 
-            // Rounded left corners (top-left & bottom-left), flush square right edge attaching to the page
+            // Fill contour: strictly inside [tx, pageLeft] x [ty, pageBottom]
             using var pb = new CanvasPathBuilder(_device);
-            pb.BeginFigure(tx + w, ty);
-            pb.AddLine(tx + w, ty + h);
-            pb.AddLine(tx + r, ty + h);
-            pb.AddArc(new Vector2(tx + r, ty + h - r), r, r, MathF.PI * 0.5f, MathF.PI * 0.5f);
+            pb.BeginFigure(pageLeft, ty);
+            pb.AddLine(pageLeft, pageBottom);
+            pb.AddLine(tx + r, pageBottom);
+            pb.AddArc(new Vector2(tx + r, pageBottom - r), r, r, MathF.PI * 0.5f, MathF.PI * 0.5f);
             pb.AddLine(tx, ty + r);
             pb.AddArc(new Vector2(tx + r, ty + r), r, r, MathF.PI, MathF.PI * 0.5f);
             pb.EndFigure(CanvasFigureLoop.Closed);
@@ -1840,8 +1846,20 @@ public sealed class TiledInkRenderer : IDisposable
                 }
             }
 
-            // Crisp app-themed border
-            ds.DrawGeometry(tabGeom, borderCol, 1.0f);
+            // Crisp 3-sided outer border inset inward by 0.5 DIP (no right-seam stroke),
+            // so the 1.0 DIP stroke never bleeds into the page on the right or below pageBottom.
+            const float halfStroke = 0.5f;
+            float rIn = MathF.Max(1f, r - halfStroke);
+            using var borderPb = new CanvasPathBuilder(_device);
+            borderPb.BeginFigure(pageLeft, pageBottom - halfStroke);
+            borderPb.AddLine(tx + halfStroke + rIn, pageBottom - halfStroke);
+            borderPb.AddArc(new Vector2(tx + halfStroke + rIn, pageBottom - halfStroke - rIn), rIn, rIn, MathF.PI * 0.5f, MathF.PI * 0.5f);
+            borderPb.AddLine(tx + halfStroke, ty + halfStroke + rIn);
+            borderPb.AddArc(new Vector2(tx + halfStroke + rIn, ty + halfStroke + rIn), rIn, rIn, MathF.PI, MathF.PI * 0.5f);
+            borderPb.AddLine(pageLeft, ty + halfStroke);
+            borderPb.EndFigure(CanvasFigureLoop.Open);
+            using var borderGeom = CanvasGeometry.CreatePath(borderPb);
+            ds.DrawGeometry(borderGeom, borderCol, 1.0f);
 
             float cx = tx + w * 0.5f;
 
