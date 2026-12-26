@@ -23,6 +23,7 @@ TestResults/
 
 # Local verification artifacts & temporary diagnostics
 .verify-unotes/
+artifacts/
 *.diag.json
 *.tmp.pdf
 *.tmp.db
