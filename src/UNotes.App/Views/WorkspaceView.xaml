@@ -573,7 +573,7 @@
 
                                 <Border Width="1" Height="18" Background="{ThemeResource AppBorderHairlineBrush}" Margin="3,0" VerticalAlignment="Center" />
 
-                                <!-- Single Live-Dot Thickness Button (Click or Hover Popover) -->
+                                <!-- Single Live-Dot Thickness Button (Click Popover) -->
                                 <Button
                                     x:Name="BtnThicknessMenu"
                                     AutomationProperties.AutomationId="BtnThicknessMenu"
@@ -584,9 +584,7 @@
                                     Background="Transparent"
                                     BorderThickness="0"
                                     VerticalAlignment="Center"
-                                    ToolTipService.ToolTip="Stroke Thickness (Click or Hover)"
-                                    PointerEntered="OnThicknessMenuPointerEntered"
-                                    PointerExited="OnThicknessMenuPointerExited">
+                                    ToolTipService.ToolTip="Stroke Thickness">
                                     <Ellipse
                                         x:Name="ActiveThicknessDot"
                                         Width="7"
@@ -599,14 +597,11 @@
                                             x:Name="ThicknessFlyout"
                                             Placement="Bottom"
                                             FlyoutPresenterStyle="{StaticResource UnifiedFlyoutPresenterStyle}"
-                                            Opened="OnThicknessFlyoutOpened"
-                                            Closed="OnThicknessFlyoutClosed">
+                                            Opened="OnThicknessFlyoutOpened">
                                             <StackPanel
                                                 x:Name="ThicknessFlyoutContent"
                                                 Spacing="8"
-                                                Width="210"
-                                                PointerEntered="OnThicknessFlyoutPointerEntered"
-                                                PointerExited="OnThicknessFlyoutPointerExited">
+                                                Width="210">
                                                 <Grid>
                                                     <TextBlock Text="Thickness" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource AppTextPrimaryBrush}" VerticalAlignment="Center" />
                                                     <TextBlock x:Name="ThicknessSliderLabel" Text="2.8 px" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AppAccentTextBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />

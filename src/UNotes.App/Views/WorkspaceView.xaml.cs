@@ -49,8 +49,6 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
     private readonly Task _persistWorker;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _hudTimer;
-    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _thicknessHoverOpenTimer;
-    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _thicknessHoverCloseTimer;
     private readonly ThemeShadow _floatingPillShadow = new();
 
     private readonly PenPreset _penPreset = PenPreset.CreateDefaultPen();
@@ -67,10 +65,6 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private LaserMode _selectedLaserMode = LaserMode.Trail;
     private bool _isHighlighterActive;
     private bool _isFullScreen;
-    private bool _isThicknessFlyoutOpen;
-    private bool _isPointerOverThicknessMenu;
-    private bool _isPointerOverThicknessFlyout;
-    private bool _isDraggingThicknessSlider;
     private int _activePageIndex;
     private SidebarTab _sidebarTab = SidebarTab.Pages;
     private IReadOnlyList<PdfOutlineItem> _pdfOutlines = Array.Empty<PdfOutlineItem>();
@@ -172,42 +166,6 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             UpdateHudText();
             UpdateHeaderAndFooterIndicators();
         };
-
-        _thicknessHoverOpenTimer = DispatcherQueue.CreateTimer();
-        _thicknessHoverOpenTimer.Interval = TimeSpan.FromMilliseconds(220);
-        _thicknessHoverOpenTimer.IsRepeating = false;
-        _thicknessHoverOpenTimer.Tick += (_, _) =>
-        {
-            if (!_disposed && _isPointerOverThicknessMenu && !_isThicknessFlyoutOpen && BtnThicknessMenu.XamlRoot != null)
-            {
-                ThicknessFlyout.ShowAt(BtnThicknessMenu);
-            }
-        };
-
-        _thicknessHoverCloseTimer = DispatcherQueue.CreateTimer();
-        _thicknessHoverCloseTimer.Interval = TimeSpan.FromMilliseconds(260);
-        _thicknessHoverCloseTimer.IsRepeating = false;
-        _thicknessHoverCloseTimer.Tick += (_, _) =>
-        {
-            if (!_disposed && _isThicknessFlyoutOpen && !_isPointerOverThicknessMenu && !_isPointerOverThicknessFlyout && !_isDraggingThicknessSlider)
-            {
-                ThicknessFlyout.Hide();
-            }
-        };
-
-        ThicknessSlider.AddHandler(PointerPressedEvent, new PointerEventHandler((_, _) => _isDraggingThicknessSlider = true), true);
-        ThicknessSlider.AddHandler(PointerReleasedEvent, new PointerEventHandler((_, _) =>
-        {
-            _isDraggingThicknessSlider = false;
-            if (!_isPointerOverThicknessMenu && !_isPointerOverThicknessFlyout)
-                _thicknessHoverCloseTimer.Start();
-        }), true);
-        ThicknessSlider.AddHandler(PointerCaptureLostEvent, new PointerEventHandler((_, _) =>
-        {
-            _isDraggingThicknessSlider = false;
-            if (!_isPointerOverThicknessMenu && !_isPointerOverThicknessFlyout)
-                _thicknessHoverCloseTimer.Start();
-        }), true);
 
         SyncPresetVisuals();
         UpdatePenButtonIcon();
@@ -2419,57 +2377,10 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         SyncPresetVisuals();
     }
 
-    private void OnThicknessMenuPointerEntered(object sender, PointerRoutedEventArgs e)
-    {
-        _isPointerOverThicknessMenu = true;
-        _thicknessHoverCloseTimer.Stop();
-        if (!_isThicknessFlyoutOpen)
-        {
-            _thicknessHoverOpenTimer.Start();
-        }
-    }
-
-    private void OnThicknessMenuPointerExited(object sender, PointerRoutedEventArgs e)
-    {
-        _isPointerOverThicknessMenu = false;
-        _thicknessHoverOpenTimer.Stop();
-        if (_isThicknessFlyoutOpen && !_isPointerOverThicknessFlyout && !_isDraggingThicknessSlider)
-        {
-            _thicknessHoverCloseTimer.Start();
-        }
-    }
-
     private void OnThicknessFlyoutOpened(object sender, object e)
     {
-        _isThicknessFlyoutOpen = true;
-        _thicknessHoverOpenTimer.Stop();
-        _thicknessHoverCloseTimer.Stop();
         ThicknessSlider.Value = ActivePreset.ActiveThickness;
         UpdateThicknessButtonHighlights();
-    }
-
-    private void OnThicknessFlyoutClosed(object sender, object e)
-    {
-        _isThicknessFlyoutOpen = false;
-        _isPointerOverThicknessFlyout = false;
-        _isDraggingThicknessSlider = false;
-        _thicknessHoverOpenTimer.Stop();
-        _thicknessHoverCloseTimer.Stop();
-    }
-
-    private void OnThicknessFlyoutPointerEntered(object sender, PointerRoutedEventArgs e)
-    {
-        _isPointerOverThicknessFlyout = true;
-        _thicknessHoverCloseTimer.Stop();
-    }
-
-    private void OnThicknessFlyoutPointerExited(object sender, PointerRoutedEventArgs e)
-    {
-        _isPointerOverThicknessFlyout = false;
-        if (_isThicknessFlyoutOpen && !_isPointerOverThicknessMenu && !_isDraggingThicknessSlider)
-        {
-            _thicknessHoverCloseTimer.Start();
-        }
     }
 
     private void SelectThicknessSlot(int slot)
@@ -3052,8 +2963,6 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         if (_disposed) return;
         _disposed = true;
         _hudTimer.Stop();
-        _thicknessHoverOpenTimer.Stop();
-        _thicknessHoverCloseTimer.Stop();
         if (_renderingHooked)
         {
             CompositionTarget.Rendering -= OnCompositionTargetRendering;
