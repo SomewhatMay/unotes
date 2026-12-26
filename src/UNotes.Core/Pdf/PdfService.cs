@@ -29,6 +29,11 @@ public sealed record PdfPageText(
     string Text,
     IReadOnlyList<PdfCharBox> CharBoxes);
 
+public sealed record PdfLinkItem(
+    RectD BoundsPt,
+    int? DestPageIndex,
+    string? Uri);
+
 /// <summary>
 /// Strict single-thread serialized PDFium worker.
 /// All calls into pdfium.dll execute on a single dedicated background thread, keeping the
@@ -244,6 +249,124 @@ public sealed class PdfService : IDisposable
                 fpdfview.FPDF_ClosePage(page);
             }
         }, ct);
+    }
+
+    public Task<IReadOnlyList<PdfLinkItem>> GetPageLinksAsync(int pageIndex, CancellationToken ct = default)
+    {
+        return RunOnWorkerAsync<IReadOnlyList<PdfLinkItem>>(() =>
+        {
+            EnsureOpen(pageIndex);
+            var page = fpdfview.FPDF_LoadPage(_document!, pageIndex);
+            if (page == null || page.__Instance == IntPtr.Zero)
+                throw new InvalidOperationException($"Failed to load PDF page {pageIndex}.");
+
+            try
+            {
+                var links = new List<PdfLinkItem>();
+                IntPtr docPtr = _document!.__Instance;
+                IntPtr pagePtr = page.__Instance;
+                int startPos = 0;
+                IntPtr linkPtr = IntPtr.Zero;
+
+                while (NativePdfiumLinks.FPDFLink_Enumerate(pagePtr, ref startPos, out linkPtr) != 0 &&
+                       linkPtr != IntPtr.Zero)
+                {
+                    if (NativePdfiumLinks.FPDFLink_GetAnnotRect(linkPtr, out var rect) == 0)
+                        continue;
+
+                    var bounds = RectD.FromMinMax(
+                        Math.Min(rect.Left, rect.Right),
+                        Math.Min(rect.Bottom, rect.Top),
+                        Math.Max(rect.Left, rect.Right),
+                        Math.Max(rect.Bottom, rect.Top));
+
+                    int? destPage = null;
+                    string? uri = null;
+
+                    IntPtr destPtr = NativePdfiumLinks.FPDFLink_GetDest(docPtr, linkPtr);
+                    if (destPtr != IntPtr.Zero)
+                    {
+                        int pIdx = NativePdfiumLinks.FPDFDest_GetDestPageIndex(docPtr, destPtr);
+                        if (pIdx >= 0) destPage = pIdx;
+                    }
+
+                    IntPtr actionPtr = NativePdfiumLinks.FPDFLink_GetAction(linkPtr);
+                    if (actionPtr != IntPtr.Zero)
+                    {
+                        if (!destPage.HasValue)
+                        {
+                            IntPtr actDest = NativePdfiumLinks.FPDFAction_GetDest(docPtr, actionPtr);
+                            if (actDest != IntPtr.Zero)
+                            {
+                                int pIdx = NativePdfiumLinks.FPDFDest_GetDestPageIndex(docPtr, actDest);
+                                if (pIdx >= 0) destPage = pIdx;
+                            }
+                        }
+
+                        uint uriLen = NativePdfiumLinks.FPDFAction_GetURIPath(docPtr, actionPtr, IntPtr.Zero, 0);
+                        if (uriLen > 1)
+                        {
+                            IntPtr buf = Marshal.AllocHGlobal((int)uriLen);
+                            try
+                            {
+                                NativePdfiumLinks.FPDFAction_GetURIPath(docPtr, actionPtr, buf, uriLen);
+                                var bytes = new byte[uriLen - 1];
+                                Marshal.Copy(buf, bytes, 0, bytes.Length);
+                                uri = Encoding.UTF8.GetString(bytes);
+                            }
+                            finally
+                            {
+                                Marshal.FreeHGlobal(buf);
+                            }
+                        }
+                    }
+
+                    if (destPage.HasValue || !string.IsNullOrWhiteSpace(uri))
+                    {
+                        links.Add(new PdfLinkItem(bounds, destPage, uri));
+                    }
+                }
+
+                return links;
+            }
+            finally
+            {
+                fpdfview.FPDF_ClosePage(page);
+            }
+        }, ct);
+    }
+
+    private static class NativePdfiumLinks
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        public struct FsRectF
+        {
+            public float Left;
+            public float Top;
+            public float Right;
+            public float Bottom;
+        }
+
+        [DllImport("pdfium", CallingConvention = CallingConvention.Cdecl)]
+        public static extern int FPDFLink_Enumerate(IntPtr page, ref int startPos, out IntPtr linkAnnot);
+
+        [DllImport("pdfium", CallingConvention = CallingConvention.Cdecl)]
+        public static extern int FPDFLink_GetAnnotRect(IntPtr linkAnnot, out FsRectF rect);
+
+        [DllImport("pdfium", CallingConvention = CallingConvention.Cdecl)]
+        public static extern IntPtr FPDFLink_GetDest(IntPtr document, IntPtr link);
+
+        [DllImport("pdfium", CallingConvention = CallingConvention.Cdecl)]
+        public static extern int FPDFDest_GetDestPageIndex(IntPtr document, IntPtr dest);
+
+        [DllImport("pdfium", CallingConvention = CallingConvention.Cdecl)]
+        public static extern IntPtr FPDFLink_GetAction(IntPtr link);
+
+        [DllImport("pdfium", CallingConvention = CallingConvention.Cdecl)]
+        public static extern IntPtr FPDFAction_GetDest(IntPtr document, IntPtr action);
+
+        [DllImport("pdfium", CallingConvention = CallingConvention.Cdecl)]
+        public static extern uint FPDFAction_GetURIPath(IntPtr document, IntPtr action, IntPtr buffer, uint buflen);
     }
 
     public Task CloseAsync()

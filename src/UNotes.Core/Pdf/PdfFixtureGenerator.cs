@@ -31,7 +31,9 @@ public static class PdfFixtureGenerator
             chapterPages.Add(p);
         }
 
-        int totalObjects = firstBookmarkObj + chapterPages.Count - 1;
+        int linkInternalObj = firstBookmarkObj + chapterPages.Count;
+        int linkExternalObj = linkInternalObj + 1;
+        int totalObjects = linkExternalObj;
         var offsets = new long[totalObjects + 1];
 
         using var ms = new MemoryStream(pageCount * 512);
@@ -68,10 +70,11 @@ public static class PdfFixtureGenerator
             int pageNum = i + 1;
 
             offsets[pageObj] = ms.Position;
+            string annotsEntry = i == 0 ? $" /Annots [{linkInternalObj} 0 R {linkExternalObj} 0 R]" : "";
             WriteAscii(ms,
                 $"{pageObj} 0 obj\n" +
                 $"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] " +
-                $"/Resources << /Font << /F1 4 0 R >> >> /Contents {contentObj} 0 R >>\n" +
+                $"/Resources << /Font << /F1 4 0 R >> >> /Contents {contentObj} 0 R{annotsEntry} >>\n" +
                 $"endobj\n");
 
             string content =
@@ -109,6 +112,23 @@ public static class PdfFixtureGenerator
                 $"/Dest [{targetPageObj} 0 R /XYZ 0 792 0] >>\n" +
                 $"endobj\n");
         }
+
+        // Link annotations on page 0 (internal jump to page 10 or last page, plus external URI)
+        int jumpTargetIdx = Math.Min(10, pageCount - 1);
+        int jumpTargetObj = firstPageObj + jumpTargetIdx * 2;
+        offsets[linkInternalObj] = ms.Position;
+        WriteAscii(ms,
+            $"{linkInternalObj} 0 obj\n" +
+            $"<< /Type /Annot /Subtype /Link /Rect [72 680 280 704] /Border [0 0 0] " +
+            $"/Dest [{jumpTargetObj} 0 R /XYZ 0 792 0] >>\n" +
+            $"endobj\n");
+
+        offsets[linkExternalObj] = ms.Position;
+        WriteAscii(ms,
+            $"{linkExternalObj} 0 obj\n" +
+            $"<< /Type /Annot /Subtype /Link /Rect [72 650 280 672] /Border [0 0 0] " +
+            $"/A << /S /URI /URI (https://example.com/unotes) >> >>\n" +
+            $"endobj\n");
 
         long xrefOffset = ms.Position;
         WriteAscii(ms, $"xref\n0 {totalObjects + 1}\n");
