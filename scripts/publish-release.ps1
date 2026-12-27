@@ -66,8 +66,13 @@ $files = Get-ChildItem -Path $releasesDir -File | ForEach-Object { $_.FullName }
 if ($files.Count -eq 0) { throw "No release assets found in $releasesDir" }
 
 Write-Host "==> Uploading $tag to GitHub Releases..."
-$existing = & gh release view $tag 2>$null
-if ($LASTEXITCODE -eq 0) {
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+& gh release view $tag 2>&1 | Out-Null
+$releaseExists = ($LASTEXITCODE -eq 0)
+$ErrorActionPreference = $prevEap
+
+if ($releaseExists) {
     & gh release upload $tag @files --clobber
     if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }
 } else {
