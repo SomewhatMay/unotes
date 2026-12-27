@@ -144,8 +144,8 @@ flowchart LR
 
 ## Install
 
-1. Download **`uNotesApp-win-Setup.exe`** from the [Latest Release](https://github.com/SomewhatMay/unotes/releases/latest).
-2. Run the installer — it installs per-user into `%LOCALAPPDATA%\uNotesApp` (no admin prompt required) while keeping your notes safely separate in `%LOCALAPPDATA%\uNotes`.
+1. Download **`uNotes-win-Setup.exe`** from the [Latest Release](https://github.com/SomewhatMay/unotes/releases/latest).
+2. Run the installer — it installs per-user into `%LOCALAPPDATA%\uNotes` (no admin prompt required) while keeping your notebooks and settings safely separate in `%APPDATA%\uNotes`.
 3. **Automatic updates:** uNotes checks GitHub Releases in the background on startup and stages delta updates automatically (or check manually via **Settings → Check for Updates**).
 
 > **Note on Windows SmartScreen:** Release binaries are currently unsigned while the project is in early open-source release. If Windows shows *"Windows protected your PC"*, click **More info → Run anyway** (or build directly from source below).

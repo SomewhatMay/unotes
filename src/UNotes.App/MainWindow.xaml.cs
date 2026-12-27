@@ -61,9 +61,9 @@ public sealed partial class MainWindow : Window
         }
         else
         {
+            AppSettings.MigrateLegacyDataIfNeeded();
             string appData = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "uNotes",
+                AppSettings.DefaultDataDirectory,
                 "library.db");
             _store = new SqliteStore(appData, synchronousFull: true);
         }
