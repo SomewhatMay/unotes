@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using Microsoft.Graphics.Canvas;
@@ -122,6 +123,7 @@ public sealed class TiledInkRenderer : IDisposable
     public const int MaxPdfCachedPages = 16;
     private const int WetChunkPoints = 32;
     private static readonly int[] LodBuckets = [1, 2, 4];
+    private static readonly long TileBudgetTicks = (long)(0.004 * Stopwatch.Frequency);
 
     private sealed class HotStrokeEntry : IDisposable
     {
@@ -197,6 +199,8 @@ public sealed class TiledInkRenderer : IDisposable
     private readonly List<HotStrokeEntry> _hotStrokes = new(MaxHotStrokes + 16);
     private readonly HashSet<Guid> _hotStrokeIds = new();
     private readonly HashSet<TileKey> _dirtyTileScratch = new();
+    private readonly Dictionary<TileKey, RectD> _eraseTileUnionScratch = new();
+    private Vector2[] _tessellateScratch = new Vector2[512];
 
     // Incremental O(1) chunked wet-stroke geometry cache (pre-tessellated GPU meshes)
     private Guid _wetStrokeId;
@@ -237,6 +241,7 @@ public sealed class TiledInkRenderer : IDisposable
     public float MainDpi => _mainDpi;
     public long ResidentBytes => _tileCache.CurrentBytes;
     public int ResidentTileCount => _tileCache.Count;
+    public bool HasPendingTileWork { get; private set; }
 
     public void SetBackdropColor(uint argb)
     {
@@ -470,6 +475,260 @@ public sealed class TiledInkRenderer : IDisposable
     public void InvalidateAllTiles() => _tileCache.Clear();
 
     public void InvalidateTiles(IEnumerable<TileKey> keys) => _tileCache.InvalidateMany(keys);
+
+    public void InvalidateTiles(HashSet<TileKey> keys) => _tileCache.InvalidateMany(keys);
+
+    public void RepaintOrInvalidateErasedRects(
+        int activeLod,
+        IReadOnlyList<RectD> erasedWorldRects,
+        RTreeIndex spatialIndex,
+        PaperTemplate paperTemplate,
+        PaperColor paperColor,
+        CanvasMode mode,
+        IReadOnlyList<PageLayoutRect>? pageLayouts,
+        IReadOnlyList<PageModel>? pages,
+        IReadOnlyList<CanvasObject>? canvasObjects)
+    {
+        if (erasedWorldRects.Count == 0) return;
+
+        // Always invalidate all OTHER LOD buckets so no stale adjacent-LOD fallback can ever draw erased ink.
+        _dirtyTileScratch.Clear();
+        for (int r = 0; r < erasedWorldRects.Count; r++)
+        {
+            var rect = erasedWorldRects[r];
+            if (rect.IsEmpty) continue;
+            for (int l = 0; l < LodBuckets.Length; l++)
+            {
+                int lod = LodBuckets[l];
+                if (lod == activeLod) continue;
+                TileKey.CollectIntersectingTiles(0, rect, lod, _dirtyTileScratch);
+            }
+        }
+        if (_dirtyTileScratch.Count > 0)
+        {
+            _tileCache.InvalidateMany(_dirtyTileScratch);
+        }
+
+        if (_device == null)
+        {
+            _dirtyTileScratch.Clear();
+            for (int r = 0; r < erasedWorldRects.Count; r++)
+            {
+                TileKey.CollectIntersectingTiles(0, erasedWorldRects[r], activeLod, _dirtyTileScratch);
+            }
+            if (_dirtyTileScratch.Count > 0) _tileCache.InvalidateMany(_dirtyTileScratch);
+            return;
+        }
+
+        double dpiScale = _mainDpi / 96.0;
+        float scale = (float)Math.Max(1, activeLod);
+        double worldSpan = (double)TileSize / Math.Max(1, activeLod);
+        double padWorld = 2.0 / Math.Max(1, activeLod);
+
+        // Union erased rects per cached tile so we open at most ONE drawing session per affected tile.
+        _eraseTileUnionScratch.Clear();
+        for (int r = 0; r < erasedWorldRects.Count; r++)
+        {
+            var rawRect = erasedWorldRects[r];
+            if (rawRect.IsEmpty) continue;
+            var inflated = rawRect.Inflate(padWorld);
+
+            int minTx = (int)Math.Floor(inflated.MinX / worldSpan);
+            int maxTx = (int)Math.Floor(inflated.MaxX / worldSpan);
+            int minTy = (int)Math.Floor(inflated.MinY / worldSpan);
+            int maxTy = (int)Math.Floor(inflated.MaxY / worldSpan);
+
+            for (int ty = minTy; ty <= maxTy; ty++)
+            {
+                for (int tx = minTx; tx <= maxTx; tx++)
+                {
+                    var tileKey = new TileKey(0, tx, ty, activeLod);
+                    if (!_tileCache.TryPeek(tileKey, out _))
+                        continue;
+
+                    var tileWorld = tileKey.GetWorldRect();
+                    double cMinX = Math.Max(tileWorld.MinX, inflated.MinX);
+                    double cMinY = Math.Max(tileWorld.MinY, inflated.MinY);
+                    double cMaxX = Math.Min(tileWorld.MaxX, inflated.MaxX);
+                    double cMaxY = Math.Min(tileWorld.MaxY, inflated.MaxY);
+                    if (cMaxX <= cMinX || cMaxY <= cMinY) continue;
+
+                    var clipped = RectD.FromMinMax(cMinX, cMinY, cMaxX, cMaxY);
+                    if (_eraseTileUnionScratch.TryGetValue(tileKey, out var existing))
+                    {
+                        _eraseTileUnionScratch[tileKey] = existing.Union(clipped);
+                    }
+                    else
+                    {
+                        _eraseTileUnionScratch[tileKey] = clipped;
+                    }
+                }
+            }
+        }
+
+        if (_eraseTileUnionScratch.Count == 0) return;
+
+        try
+        {
+            foreach (var kvp in _eraseTileUnionScratch)
+            {
+                var tileKey = kvp.Key;
+                var unionWorld = kvp.Value;
+                if (!_tileCache.TryPeek(tileKey, out var layers))
+                    continue;
+
+                var tileWorld = tileKey.GetWorldRect();
+                double x0 = Math.Clamp(Math.Floor(((unionWorld.MinX - tileWorld.MinX) * scale) * dpiScale) / dpiScale, 0.0, TileSize);
+                double y0 = Math.Clamp(Math.Floor(((unionWorld.MinY - tileWorld.MinY) * scale) * dpiScale) / dpiScale, 0.0, TileSize);
+                double x1 = Math.Clamp(Math.Ceiling(((unionWorld.MaxX - tileWorld.MinX) * scale) * dpiScale) / dpiScale, 0.0, TileSize);
+                double y1 = Math.Clamp(Math.Ceiling(((unionWorld.MaxY - tileWorld.MinY) * scale) * dpiScale) / dpiScale, 0.0, TileSize);
+                if (x1 <= x0 || y1 <= y0) continue;
+
+                double clipArea = (x1 - x0) * (y1 - y0);
+                if (clipArea >= TileSize * TileSize * 0.75)
+                {
+                    _tileCache.Invalidate(tileKey);
+                    continue;
+                }
+
+                var clipTileRect = new Rect(x0, y0, x1 - x0, y1 - y0);
+                var snappedClipWorld = RectD.FromMinMax(
+                    tileWorld.MinX + x0 / scale,
+                    tileWorld.MinY + y0 / scale,
+                    tileWorld.MinX + x1 / scale,
+                    tileWorld.MinY + y1 / scale);
+
+                RepaintTileSubRect(
+                    layers,
+                    tileWorld,
+                    snappedClipWorld,
+                    clipTileRect,
+                    scale,
+                    spatialIndex,
+                    paperTemplate,
+                    paperColor,
+                    mode,
+                    pageLayouts,
+                    pages,
+                    canvasObjects);
+            }
+        }
+        catch (Exception ex) when (_device != null && _device.IsDeviceLost(ex.HResult))
+        {
+            RecoverFromDeviceLost();
+        }
+    }
+
+    private void RepaintTileSubRect(
+        TileLayers layers,
+        RectD tileWorld,
+        RectD clipWorld,
+        Rect clipTileRect,
+        float scale,
+        RTreeIndex spatialIndex,
+        PaperTemplate template,
+        PaperColor paperColor,
+        CanvasMode mode,
+        IReadOnlyList<PageLayoutRect>? pageLayouts,
+        IReadOnlyList<PageModel>? pages,
+        IReadOnlyList<CanvasObject>? canvasObjects)
+    {
+        _queryBuffer.Clear();
+        spatialIndex.Query(in clipWorld, _queryBuffer);
+
+        bool hasHighlighter = false;
+        for (int i = 0; i < _queryBuffer.Count; i++)
+        {
+            var s = _queryBuffer[i].Stroke;
+            if (!s.IsDeleted && s.Tool == StrokeTool.Highlighter)
+            {
+                hasHighlighter = true;
+                break;
+            }
+        }
+
+        bool hasPdfHighlights = false;
+        if (!hasHighlighter && canvasObjects != null)
+        {
+            for (int i = 0; i < canvasObjects.Count; i++)
+            {
+                var o = canvasObjects[i];
+                if (!o.IsDeleted && o.Kind == CanvasObjectKind.PdfHighlight && o.GetBounds().Intersects(clipWorld))
+                {
+                    hasPdfHighlights = true;
+                    break;
+                }
+            }
+        }
+
+        if ((hasHighlighter || hasPdfHighlights) && _scratchPaper != null && _scratchHighlighter != null)
+        {
+            using (var pds = _scratchPaper.CreateDrawingSession())
+            using (pds.CreateLayer(1.0f, clipTileRect))
+            {
+                DrawTileBackground(pds, tileWorld, scale, template, paperColor, mode, pageLayouts, pages, clipTileRect);
+            }
+
+            using (var hds = _scratchHighlighter.CreateDrawingSession())
+            using (hds.CreateLayer(1.0f, clipTileRect))
+            {
+                hds.FillRectangle(clipTileRect, Color.FromArgb(255, 255, 255, 255));
+                if (canvasObjects != null)
+                {
+                    for (int i = 0; i < canvasObjects.Count; i++)
+                    {
+                        var o = canvasObjects[i];
+                        if (o.IsDeleted || o.Kind != CanvasObjectKind.PdfHighlight) continue;
+                        if (!o.GetBounds().Intersects(clipWorld)) continue;
+                        DrawPdfHighlightObject(hds, o, tileWorld.MinX, tileWorld.MinY, scale);
+                    }
+                }
+                for (int i = 0; i < _queryBuffer.Count; i++)
+                {
+                    var s = _queryBuffer[i].Stroke;
+                    if (s.IsDeleted || s.Tool != StrokeTool.Highlighter) continue;
+                    DrawStroke(hds, s, tileWorld.MinX, tileWorld.MinY, scale);
+                }
+            }
+
+            using var cds = layers.CompositeLayer.CreateDrawingSession();
+            using (cds.CreateLayer(1.0f, clipTileRect))
+            {
+                using var blend = new BlendEffect
+                {
+                    Background = _scratchPaper,
+                    Foreground = _scratchHighlighter,
+                    Mode = BlendEffectMode.Multiply
+                };
+                cds.DrawImage(blend, clipTileRect, clipTileRect);
+
+                DrawTileCanvasObjects(cds, canvasObjects, tileWorld, scale, aboveInk: false);
+                for (int i = 0; i < _queryBuffer.Count; i++)
+                {
+                    var s = _queryBuffer[i].Stroke;
+                    if (s.IsDeleted || s.Tool == StrokeTool.Highlighter || _hotStrokeIds.Contains(s.Id)) continue;
+                    DrawStroke(cds, s, tileWorld.MinX, tileWorld.MinY, scale);
+                }
+                DrawTileCanvasObjects(cds, canvasObjects, tileWorld, scale, aboveInk: true);
+            }
+        }
+        else
+        {
+            using var cds = layers.CompositeLayer.CreateDrawingSession();
+            using (cds.CreateLayer(1.0f, clipTileRect))
+            {
+                DrawTileBackground(cds, tileWorld, scale, template, paperColor, mode, pageLayouts, pages, clipTileRect);
+                DrawTileCanvasObjects(cds, canvasObjects, tileWorld, scale, aboveInk: false);
+                for (int i = 0; i < _queryBuffer.Count; i++)
+                {
+                    var s = _queryBuffer[i].Stroke;
+                    if (s.IsDeleted || s.Tool == StrokeTool.Highlighter || _hotStrokeIds.Contains(s.Id)) continue;
+                    DrawStroke(cds, s, tileWorld.MinX, tileWorld.MinY, scale);
+                }
+                DrawTileCanvasObjects(cds, canvasObjects, tileWorld, scale, aboveInk: true);
+            }
+        }
+    }
 
     public void InvalidateWorldRect(int pageIndex, RectD worldRect)
     {
@@ -758,6 +1017,7 @@ public sealed class TiledInkRenderer : IDisposable
         RulerState? rulerOverlay = null,
         BinderTabOverlayState? binderTabOverlay = null)
     {
+        HasPendingTileWork = false;
         if (_device == null || _mainSwapChain == null) return;
         RenderToSwapChain(
             _mainSwapChain, camera, spatialIndex, wetStroke, paperTemplate, paperColor,
@@ -816,23 +1076,50 @@ public sealed class TiledInkRenderer : IDisposable
             // Disable per-primitive antialiasing while blitting contiguous physical-pixel-snapped tiles
             // to prevent Direct2D edge-conflation dark seams at 512-DIP tile boundaries.
             ds.Antialiasing = CanvasAntialiasing.Aliased;
-            foreach (var tileKey in TileKey.EnumerateIntersectingTiles(0, visibleWorld, lod))
+            long tileBudgetStart = Stopwatch.GetTimestamp();
+            int tilesBuiltThisFrame = 0;
+
+            if (!visibleWorld.IsEmpty)
             {
-                if (!_tileCache.TryGet(tileKey, out var layers))
+                double worldSpan = (double)TileSize / Math.Max(1, lod);
+                int minTx = (int)Math.Floor(visibleWorld.MinX / worldSpan);
+                int maxTx = (int)Math.Floor(visibleWorld.MaxX / worldSpan);
+                int minTy = (int)Math.Floor(visibleWorld.MinY / worldSpan);
+                int maxTy = (int)Math.Floor(visibleWorld.MaxY / worldSpan);
+
+                for (int ty = minTy; ty <= maxTy; ty++)
                 {
-                    layers = BuildTile(tileKey, spatialIndex, paperTemplate, paperColor, camera.Mode, pageLayouts, pages, canvasObjects);
-                    _tileCache.Put(tileKey, layers, BytesPerCompositeTile);
+                    for (int tx = minTx; tx <= maxTx; tx++)
+                    {
+                        var tileKey = new TileKey(0, tx, ty, lod);
+                        var tileWorld = tileKey.GetWorldRect();
+                        var dest = TileLayoutMath.ComputeContiguousTileDestRect(
+                            tileWorld, camera.WorldX, camera.WorldY, camera.Zoom, dpiScale);
+                        var destRect = new Rect(dest.X, dest.Y, dest.Width, dest.Height);
+
+                        if (!_tileCache.TryGet(tileKey, out var layers))
+                        {
+                            bool withinBudget = (Stopwatch.GetTimestamp() - tileBudgetStart) < TileBudgetTicks;
+                            if (withinBudget || tilesBuiltThisFrame == 0)
+                            {
+                                layers = BuildTile(tileKey, spatialIndex, paperTemplate, paperColor, camera.Mode, pageLayouts, pages, canvasObjects);
+                                _tileCache.Put(tileKey, layers, BytesPerCompositeTile);
+                                tilesBuiltThisFrame++;
+                            }
+                            else
+                            {
+                                HasPendingTileWork = true;
+                                TryDrawFallbackTile(ds, tileKey, destRect, fullTileSrcRect);
+                                continue;
+                            }
+                        }
+
+                        var interp = isOneToOne
+                            ? CanvasImageInterpolation.NearestNeighbor
+                            : CanvasImageInterpolation.Linear;
+                        ds.DrawImage(layers.CompositeLayer, destRect, fullTileSrcRect, 1.0f, interp);
+                    }
                 }
-
-                var tileWorld = tileKey.GetWorldRect();
-                var dest = TileLayoutMath.ComputeContiguousTileDestRect(
-                    tileWorld, camera.WorldX, camera.WorldY, camera.Zoom, dpiScale);
-
-                var destRect = new Rect(dest.X, dest.Y, dest.Width, dest.Height);
-                var interp = isOneToOne
-                    ? CanvasImageInterpolation.NearestNeighbor
-                    : CanvasImageInterpolation.Linear;
-                ds.DrawImage(layers.CompositeLayer, destRect, fullTileSrcRect, 1.0f, interp);
             }
             ds.Antialiasing = CanvasAntialiasing.Antialiased;
 
@@ -954,6 +1241,76 @@ public sealed class TiledInkRenderer : IDisposable
         {
             RecoverFromDeviceLost();
         }
+    }
+
+    private static int FloorDiv(int a, int b)
+    {
+        int q = a / b;
+        int r = a % b;
+        if (r != 0 && a < 0) q--;
+        return q;
+    }
+
+    private bool TryDrawFallbackTile(CanvasDrawingSession ds, TileKey missingKey, Rect destRect, Rect fullTileSrcRect)
+    {
+        int lod = missingKey.LodBucket;
+
+        // 1. Coarser parent fallback (zooming in: prefer nearest coarser LOD first, e.g. 2 before 1 for lod=4)
+        for (int i = LodBuckets.Length - 1; i >= 0; i--)
+        {
+            int coarseLod = LodBuckets[i];
+            if (coarseLod >= lod) continue;
+
+            int ratio = lod / coarseLod;
+            int parentTx = FloorDiv(missingKey.TileX, ratio);
+            int parentTy = FloorDiv(missingKey.TileY, ratio);
+            var parentKey = new TileKey(missingKey.PageIndex, parentTx, parentTy, coarseLod);
+            if (_tileCache.TryPeek(parentKey, out var parentLayers))
+            {
+                double sub = (double)TileSize / ratio;
+                double srcX = (missingKey.TileX - parentTx * ratio) * sub;
+                double srcY = (missingKey.TileY - parentTy * ratio) * sub;
+                var srcRect = new Rect(srcX, srcY, sub, sub);
+                ds.DrawImage(parentLayers.CompositeLayer, destRect, srcRect, 1.0f, CanvasImageInterpolation.Linear);
+                return true;
+            }
+        }
+
+        // 2. Finer children fallback (zooming out: prefer nearest finer LOD first, e.g. 2 before 4 for lod=1)
+        for (int i = 0; i < LodBuckets.Length; i++)
+        {
+            int fineLod = LodBuckets[i];
+            if (fineLod <= lod) continue;
+
+            int ratio = fineLod / lod;
+            double childW = destRect.Width / ratio;
+            double childH = destRect.Height / ratio;
+            int baseChildTx = missingKey.TileX * ratio;
+            int baseChildTy = missingKey.TileY * ratio;
+            bool drewAny = false;
+
+            for (int dy = 0; dy < ratio; dy++)
+            {
+                for (int dx = 0; dx < ratio; dx++)
+                {
+                    var childKey = new TileKey(missingKey.PageIndex, baseChildTx + dx, baseChildTy + dy, fineLod);
+                    if (_tileCache.TryPeek(childKey, out var childLayers))
+                    {
+                        var childDest = new Rect(
+                            destRect.X + dx * childW,
+                            destRect.Y + dy * childH,
+                            childW,
+                            childH);
+                        ds.DrawImage(childLayers.CompositeLayer, childDest, fullTileSrcRect, 1.0f, CanvasImageInterpolation.Linear);
+                        drewAny = true;
+                    }
+                }
+            }
+
+            if (drewAny) return true;
+        }
+
+        return false;
     }
 
     private TileLayers BuildTile(
@@ -1078,12 +1435,16 @@ public sealed class TiledInkRenderer : IDisposable
         PaperColor defaultPaperColor,
         CanvasMode mode,
         IReadOnlyList<PageLayoutRect>? pageLayouts,
-        IReadOnlyList<PageModel>? pages)
+        IReadOnlyList<PageModel>? pages,
+        Rect? clipTileRect = null)
     {
         if (mode == CanvasMode.FixedPages && pageLayouts != null && pageLayouts.Count > 0)
         {
             var deskBg = _backdropColor;
-            ds.Clear(deskBg);
+            if (clipTileRect.HasValue)
+                ds.FillRectangle(clipTileRect.Value, deskBg);
+            else
+                ds.Clear(deskBg);
 
             for (int i = 0; i < pageLayouts.Count; i++)
             {
@@ -1131,7 +1492,11 @@ public sealed class TiledInkRenderer : IDisposable
         }
 
         // InfiniteCanvas or fallback single-surface mode
-        ds.Clear(GetPaperFillColor(defaultPaperColor));
+        var paperFill = GetPaperFillColor(defaultPaperColor);
+        if (clipTileRect.HasValue)
+            ds.FillRectangle(clipTileRect.Value, paperFill);
+        else
+            ds.Clear(paperFill);
         var fallbackPdf = TryGetPdfBitmap(0);
         if (fallbackPdf != null)
         {
@@ -2371,27 +2736,24 @@ public sealed class TiledInkRenderer : IDisposable
         int maxVerts = StrokeTessellator.GetMaxOutlineVertexCount(stroke.Points.Length);
         if (maxVerts <= 0) return;
 
-        var rented = ArrayPool<Vector2>.Shared.Rent(maxVerts);
-        try
+        if (_tessellateScratch.Length < maxVerts)
         {
-            int count = StrokeTessellator.TessellateOutline(stroke, originX, originY, scale, rented.AsSpan(0, maxVerts));
-            if (count < 3) return;
+            _tessellateScratch = new Vector2[Math.Max(maxVerts, _tessellateScratch.Length * 2)];
+        }
 
-            using var pb = new CanvasPathBuilder(_device!);
-            pb.SetFilledRegionDetermination(CanvasFilledRegionDetermination.Winding);
-            pb.BeginFigure(rented[0]);
-            for (int i = 1; i < count; i++)
-            {
-                pb.AddLine(rented[i]);
-            }
-            pb.EndFigure(CanvasFigureLoop.Closed);
-            using var geom = CanvasGeometry.CreatePath(pb);
-            ds.FillGeometry(geom, ComputeStrokeColor(stroke));
-        }
-        finally
+        int count = StrokeTessellator.TessellateOutline(stroke, originX, originY, scale, _tessellateScratch.AsSpan(0, maxVerts));
+        if (count < 3) return;
+
+        using var pb = new CanvasPathBuilder(_device!);
+        pb.SetFilledRegionDetermination(CanvasFilledRegionDetermination.Winding);
+        pb.BeginFigure(_tessellateScratch[0]);
+        for (int i = 1; i < count; i++)
         {
-            ArrayPool<Vector2>.Shared.Return(rented);
+            pb.AddLine(_tessellateScratch[i]);
         }
+        pb.EndFigure(CanvasFigureLoop.Closed);
+        using var geom = CanvasGeometry.CreatePath(pb);
+        ds.FillGeometry(geom, ComputeStrokeColor(stroke));
     }
 
     private static Color ArgbToColor(uint argb)

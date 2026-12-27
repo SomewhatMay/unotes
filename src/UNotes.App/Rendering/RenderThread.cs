@@ -169,6 +169,8 @@ public sealed class RenderThread : IDisposable
     private double _lastEraseWorldY;
     private readonly List<Stroke> _eraseGestureRemoved = new();
     private readonly List<Stroke> _eraseGestureAdded = new();
+    private readonly EraseResult _reusableEraseResult = new();
+    private readonly List<RectD> _eraseBakedDirtyRects = new(16);
 
     // Lasso state machine
     private LassoDragMode _lassoDragMode = LassoDragMode.None;
@@ -497,7 +499,7 @@ public sealed class RenderThread : IDisposable
                     _frameTimeIdx = (_frameTimeIdx + 1) % _frameTimesMs.Length;
                     if (_frameTimeCount < _frameTimesMs.Length) _frameTimeCount++;
                     _framesRendered++;
-                    dirty = false;
+                    dirty = _renderer.HasPendingTileWork;
 
                     RequestMissingVisiblePdfPages();
                     UpdateTelemetrySnapshot();
@@ -2522,28 +2524,41 @@ public sealed class RenderThread : IDisposable
             targetPageIndex = _pageLayout.WorldToPage(bx, by);
         }
         long t0 = Stopwatch.GetTimestamp();
-        var res = _eraseEngine.EraseSegment(_spatialIndex, targetPageIndex, ax, ay, bx, by, radius, _eraserMode, _highlighterOnly, lod);
+        _eraseEngine.EraseSegment(
+            _spatialIndex,
+            targetPageIndex,
+            ax, ay, bx, by,
+            radius,
+            _eraserMode,
+            _highlighterOnly,
+            _reusableEraseResult,
+            lod);
         long t1 = Stopwatch.GetTimestamp();
 
         _lastEraseMs = (t1 - t0) * (1000.0 / Stopwatch.Frequency);
-        if (res.AnyChanged)
+        if (_reusableEraseResult.AnyChanged)
         {
-            RectD bakedDirtyRect = RectD.Empty;
+            _eraseBakedDirtyRects.Clear();
             bool anyRemovedWasHot = false;
-            foreach (var rem in res.RemovedStrokes)
+            var removedStrokes = _reusableEraseResult.RemovedStrokes;
+            for (int i = 0; i < removedStrokes.Count; i++)
             {
+                var rem = removedStrokes[i];
                 _eraseGestureRemoved.Add(rem);
                 if (_renderer.RemoveFromHotRing(rem.Id))
                 {
                     anyRemovedWasHot = true;
                 }
-                else
+                else if (!rem.Bounds.IsEmpty)
                 {
-                    bakedDirtyRect = bakedDirtyRect.Union(rem.Bounds);
+                    _eraseBakedDirtyRects.Add(rem.Bounds);
                 }
             }
-            foreach (var frag in res.AddedFragments)
+
+            var addedFragments = _reusableEraseResult.AddedFragments;
+            for (int i = 0; i < addedFragments.Count; i++)
             {
+                var frag = addedFragments[i];
                 _strokes.Add(frag);
                 _strokesById[frag.Id] = frag;
                 _eraseGestureAdded.Add(frag);
@@ -2551,15 +2566,25 @@ public sealed class RenderThread : IDisposable
                 {
                     _renderer.PromoteToHotRing(frag);
                 }
-                else
+                else if (anyRemovedWasHot && !frag.Bounds.IsEmpty)
                 {
-                    bakedDirtyRect = bakedDirtyRect.Union(frag.Bounds);
+                    _eraseBakedDirtyRects.Add(frag.Bounds);
                 }
             }
-            _lastDirtyTiles = res.DirtyTiles.Count;
-            if (!bakedDirtyRect.IsEmpty)
+
+            _lastDirtyTiles = _reusableEraseResult.DirtyTiles.Count;
+            if (_eraseBakedDirtyRects.Count > 0)
             {
-                _renderer.InvalidateWorldRect(0, bakedDirtyRect);
+                _renderer.RepaintOrInvalidateErasedRects(
+                    lod,
+                    _eraseBakedDirtyRects,
+                    _spatialIndex,
+                    _paperTemplate,
+                    _paperColor,
+                    _mainCamera.Mode,
+                    _pageLayout.Layouts,
+                    _pages,
+                    _canvasObjects);
             }
         }
     }
