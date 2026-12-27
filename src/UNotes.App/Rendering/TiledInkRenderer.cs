@@ -117,6 +117,7 @@ public sealed class TiledInkRenderer : IDisposable
     private float _zoomWidth = 420;
     private float _zoomHeight = 200;
     private float _zoomDpi = 96;
+    private bool _zoomEnabled;
     private Color _backdropColor = Color.FromArgb(255, 230, 234, 242); // #E6EAF2 Light default
 
     public bool IsDeviceReady => _device != null && _mainSwapChain != null;
@@ -153,10 +154,20 @@ public sealed class TiledInkRenderer : IDisposable
 
     public void ResizeMain(float width, float height, float dpi)
     {
+        float newW = Math.Max(64, width);
+        float newH = Math.Max(64, height);
         float newDpi = Math.Max(96, dpi);
+        if (_device != null && _mainSwapChain != null &&
+            Math.Abs(newW - _mainWidth) < 0.5f &&
+            Math.Abs(newH - _mainHeight) < 0.5f &&
+            Math.Abs(newDpi - _mainDpi) < 0.1f)
+        {
+            return;
+        }
+
         bool dpiChanged = Math.Abs(newDpi - _mainDpi) > 0.1f;
-        _mainWidth = Math.Max(64, width);
-        _mainHeight = Math.Max(64, height);
+        _mainWidth = newW;
+        _mainHeight = newH;
         _mainDpi = newDpi;
 
         if (_device == null)
@@ -180,20 +191,36 @@ public sealed class TiledInkRenderer : IDisposable
         }
     }
 
+    public void SetZoomEnabled(bool enabled)
+    {
+        _zoomEnabled = enabled;
+        if (enabled && _device != null && _zoomSwapChain == null && _zoomWidth > 0 && _zoomHeight > 0)
+        {
+            _zoomSwapChain = new CanvasSwapChain(_device, _zoomWidth, _zoomHeight, _zoomDpi);
+            _attachZoomSwapChain(_zoomSwapChain);
+        }
+    }
+
     public void ResizeZoom(float width, float height, float dpi)
     {
-        _zoomWidth = Math.Max(64, width);
-        _zoomHeight = Math.Max(64, height);
-        _zoomDpi = Math.Max(96, dpi);
+        float newW = Math.Max(64, width);
+        float newH = Math.Max(64, height);
+        float newDpi = Math.Max(96, dpi);
+        bool unchanged = Math.Abs(newW - _zoomWidth) < 0.5f &&
+                         Math.Abs(newH - _zoomHeight) < 0.5f &&
+                         Math.Abs(newDpi - _zoomDpi) < 0.1f;
+        _zoomWidth = newW;
+        _zoomHeight = newH;
+        _zoomDpi = newDpi;
 
-        if (_device == null) return;
+        if (_device == null || !_zoomEnabled) return;
 
         if (_zoomSwapChain == null)
         {
             _zoomSwapChain = new CanvasSwapChain(_device, _zoomWidth, _zoomHeight, _zoomDpi);
             _attachZoomSwapChain(_zoomSwapChain);
         }
-        else
+        else if (!unchanged)
         {
             _zoomSwapChain.ResizeBuffers(_zoomWidth, _zoomHeight, _zoomDpi);
         }
@@ -497,8 +524,14 @@ public sealed class TiledInkRenderer : IDisposable
         _scratchHighlighter?.Dispose();
         _scratchHighlighter = null;
 
-        _attachMainSwapChain(null);
-        _attachZoomSwapChain(null);
+        if (_mainSwapChain != null)
+        {
+            _attachMainSwapChain(null);
+        }
+        if (_zoomSwapChain != null)
+        {
+            _attachZoomSwapChain(null);
+        }
 
         _mainSwapChain?.Dispose();
         _mainSwapChain = null;
@@ -517,7 +550,7 @@ public sealed class TiledInkRenderer : IDisposable
         _mainSwapChain.Present(0);
         _attachMainSwapChain(_mainSwapChain);
 
-        if (_zoomWidth > 0 && _zoomHeight > 0)
+        if (_zoomEnabled && _zoomWidth > 0 && _zoomHeight > 0)
         {
             _zoomSwapChain = new CanvasSwapChain(_device, _zoomWidth, _zoomHeight, _zoomDpi);
             _attachZoomSwapChain(_zoomSwapChain);

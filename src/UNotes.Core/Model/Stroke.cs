@@ -1,3 +1,6 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
 namespace UNotes.Core.Model;
 
 public sealed class Stroke
@@ -149,7 +152,13 @@ public sealed class Stroke
     public static StrokePoint[] DeserializePoints(ReadOnlySpan<byte> bytes)
     {
         int count = bytes.Length / StrokePoint.SerializedByteSize;
+        if (count == 0) return Array.Empty<StrokePoint>();
         var pts = new StrokePoint[count];
+        if (BitConverter.IsLittleEndian && Unsafe.SizeOf<StrokePoint>() == StrokePoint.SerializedByteSize)
+        {
+            MemoryMarshal.Cast<byte, StrokePoint>(bytes.Slice(0, count * StrokePoint.SerializedByteSize)).CopyTo(pts);
+            return pts;
+        }
         for (int i = 0; i < count; i++)
         {
             pts[i] = StrokePoint.ReadFrom(bytes.Slice(i * StrokePoint.SerializedByteSize, StrokePoint.SerializedByteSize));

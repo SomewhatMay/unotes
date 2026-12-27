@@ -24,6 +24,14 @@ public sealed partial class LibraryView : UserControl
     private Guid? _currentFolderId;
     private string _searchQuery = string.Empty;
 
+    private bool _hasRenderedOnce;
+    private SqliteStore? _lastRenderedStore;
+    private long _lastRenderedLibraryVersion = -1;
+    private LibrarySection _lastRenderedSection;
+    private Guid? _lastRenderedFolderId;
+    private string _lastRenderedSearchQuery = string.Empty;
+    private bool _lastRenderedThemeIsDark;
+
     private static readonly (string Name, uint Argb)[] CoverSwatches =
     [
         ("Cobalt Blue", 0xFF2563EB),
@@ -51,7 +59,8 @@ public sealed partial class LibraryView : UserControl
         _store = store;
         _hostWindow = hostWindow;
         _settings = settings ?? new AppSettings();
-        Refresh();
+        _hasRenderedOnce = false;
+        Refresh(force: true);
     }
 
     public void UpdateSettings(AppSettings settings)
@@ -59,9 +68,33 @@ public sealed partial class LibraryView : UserControl
         _settings = settings;
     }
 
-    public void Refresh()
+    public void Refresh(bool force = false)
     {
         if (_store == null) return;
+
+        long currentVersion = _store.LibraryVersion;
+        bool isDark = ActualTheme == ElementTheme.Dark;
+        string normalizedQuery = _searchQuery ?? string.Empty;
+
+        if (!force &&
+            _hasRenderedOnce &&
+            ReferenceEquals(_lastRenderedStore, _store) &&
+            _lastRenderedLibraryVersion == currentVersion &&
+            _lastRenderedSection == _activeSection &&
+            _lastRenderedFolderId == _currentFolderId &&
+            string.Equals(_lastRenderedSearchQuery, normalizedQuery, StringComparison.Ordinal) &&
+            _lastRenderedThemeIsDark == isDark)
+        {
+            return;
+        }
+
+        _hasRenderedOnce = true;
+        _lastRenderedStore = _store;
+        _lastRenderedLibraryVersion = currentVersion;
+        _lastRenderedSection = _activeSection;
+        _lastRenderedFolderId = _currentFolderId;
+        _lastRenderedSearchQuery = normalizedQuery;
+        _lastRenderedThemeIsDark = isDark;
 
         UpdateNavHighlight();
         RebuildBreadcrumb();

@@ -9,7 +9,8 @@ public sealed record AppLaunchOptions(
     bool Benchmark,
     bool SimulateDeviceLost,
     string? DiagnosticsOutPath,
-    bool ExitAfterDiagnostics)
+    bool ExitAfterDiagnostics,
+    bool SwiftnessBench = false)
 {
     public static AppLaunchOptions Parse(string[] args)
     {
@@ -19,6 +20,7 @@ public sealed record AppLaunchOptions(
         bool simDeviceLost = false;
         string? diagOut = null;
         bool exitAfter = false;
+        bool swiftnessBench = false;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -27,6 +29,7 @@ public sealed record AppLaunchOptions(
             else if (a.Equals("--benchmark", StringComparison.OrdinalIgnoreCase)) benchmark = true;
             else if (a.Equals("--simulate-device-lost", StringComparison.OrdinalIgnoreCase)) simDeviceLost = true;
             else if (a.Equals("--exit-after-diagnostics", StringComparison.OrdinalIgnoreCase)) exitAfter = true;
+            else if (a.Equals("--swiftness-bench", StringComparison.OrdinalIgnoreCase)) swiftnessBench = true;
             else if (a.Equals("--open-pdf", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) openPdf = args[++i];
             else if ((a.Equals("--diagnostics-out", StringComparison.OrdinalIgnoreCase) ||
                       a.Equals("--headless-report", StringComparison.OrdinalIgnoreCase)) && i + 1 < args.Length)
@@ -35,7 +38,7 @@ public sealed record AppLaunchOptions(
             }
         }
 
-        return new AppLaunchOptions(stress10k, openPdf, benchmark, simDeviceLost, diagOut, exitAfter);
+        return new AppLaunchOptions(stress10k, openPdf, benchmark, simDeviceLost, diagOut, exitAfter, swiftnessBench);
     }
 }
 
@@ -56,7 +59,7 @@ public partial class App : Application
         MainWindowInstance = _window;
         _window.Activate();
 
-        if (!options.ExitAfterDiagnostics && !options.Benchmark)
+        if (!options.ExitAfterDiagnostics && !options.Benchmark && !options.SwiftnessBench)
         {
             AppUpdateService.CheckInBackgroundFireAndForget();
         }

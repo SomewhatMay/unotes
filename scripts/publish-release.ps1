@@ -28,12 +28,13 @@ if (Test-Path $publishDir) { Remove-Item -Recurse -Force $publishDir }
 New-Item -ItemType Directory -Force -Path $publishDir | Out-Null
 New-Item -ItemType Directory -Force -Path $releasesDir | Out-Null
 
-Write-Host "==> Publishing uNotes v$Version (Release, win-x64)..."
+Write-Host "==> Publishing uNotes v$Version (Release, win-x64, ReadyToRun)..."
 dotnet publish $csprojPath `
     -c Release `
     -r win-x64 `
     --self-contained true `
     -p:Platform=x64 `
+    -p:PublishReadyToRun=true `
     -p:Version=$Version `
     -o $publishDir
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
