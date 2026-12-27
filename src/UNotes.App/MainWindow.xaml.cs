@@ -48,7 +48,7 @@ public sealed partial class MainWindow : Window
         {
             if (AppWindowTitleBar.IsCustomizationSupported())
             {
-                AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
+                AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Standard;
             }
         }
         catch { }
