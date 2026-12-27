@@ -74,6 +74,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
     // Lazily constructed heavy flyout controls (avoid instantiating on every WorkspaceView open)
     private ColorPicker? _customColorPicker;
+    private ElementTheme? _colorPickerFlyoutTheme;
     private Button? _btnShapeAutoSnap;
     private Button? _btnShapeLine;
     private Button? _btnShapeRect;
@@ -82,12 +83,18 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private ToggleSwitch? _tglShapeFill;
     private TextBlock? _txtShapeFillOpacity;
     private Slider? _sldShapeFillOpacity;
+    private ElementTheme? _shapesFlyoutTheme;
     private bool _shapeFillEnabled;
     private int _shapeFillOpacityPct = 20;
     private CheckBox? _chkLassoHandwriting;
     private CheckBox? _chkLassoImages;
     private CheckBox? _chkLassoTextBoxes;
     private CheckBox? _chkLassoTape;
+    private ElementTheme? _lassoFlyoutTheme;
+    private bool _lassoIncludeHandwriting = true;
+    private bool _lassoIncludeImages = true;
+    private bool _lassoIncludeTextBoxes = true;
+    private bool _lassoIncludeTape = true;
 
     // Live TextBox editing state
     private CanvasObject? _editingTextBoxOriginal;
@@ -2209,7 +2216,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
     private void OnShapesFlyoutOpening(object sender, object e)
     {
-        if (ShapesFlyout.Content == null)
+        if (ShapesFlyout.Content == null || _shapesFlyoutTheme != ActualTheme)
         {
             var panel = new StackPanel { Spacing = 6, Width = 228 };
             panel.Children.Add(new TextBlock
@@ -2313,6 +2320,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             panel.Children.Add(opacityStack);
 
             ShapesFlyout.Content = panel;
+            _shapesFlyoutTheme = ActualTheme;
         }
 
         UpdateShapeFlyoutHighlights();
@@ -2792,7 +2800,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
     private void OnLassoFlyoutOpening(object sender, object e)
     {
-        if (LassoFlyout.Content != null) return;
+        if (LassoFlyout.Content != null && _lassoFlyoutTheme == ActualTheme) return;
 
         var panel = new StackPanel { Spacing = 6, Width = 216 };
         panel.Children.Add(new TextBlock
@@ -2803,20 +2811,20 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             Foreground = ThemeHelper.GetBrush(this, "AppTextPrimaryBrush")
         });
 
-        CheckBox MakeFilterCheck(string glyph, string label)
+        CheckBox MakeFilterCheck(string glyph, string label, bool isChecked)
         {
             var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
             row.Children.Add(new FontIcon { Glyph = glyph, FontSize = 12, Foreground = ThemeHelper.GetBrush(this, "AppTextSecondaryBrush") });
             row.Children.Add(new TextBlock { Text = label });
-            var cb = new CheckBox { IsChecked = true, Content = row };
+            var cb = new CheckBox { IsChecked = isChecked, Content = row };
             cb.Click += OnLassoFilterChanged;
             return cb;
         }
 
-        _chkLassoHandwriting = MakeFilterCheck("\uEE56", "Handwriting");
-        _chkLassoImages = MakeFilterCheck("\uEB9F", "Images");
-        _chkLassoTextBoxes = MakeFilterCheck("\uE8D2", "Text Boxes");
-        _chkLassoTape = MakeFilterCheck("\uE8A1", "Tape");
+        _chkLassoHandwriting = MakeFilterCheck("\uEE56", "Handwriting", _lassoIncludeHandwriting);
+        _chkLassoImages = MakeFilterCheck("\uEB9F", "Images", _lassoIncludeImages);
+        _chkLassoTextBoxes = MakeFilterCheck("\uE8D2", "Text Boxes", _lassoIncludeTextBoxes);
+        _chkLassoTape = MakeFilterCheck("\uE8A1", "Tape", _lassoIncludeTape);
 
         panel.Children.Add(_chkLassoHandwriting);
         panel.Children.Add(_chkLassoImages);
@@ -2838,15 +2846,21 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         panel.Children.Add(pasteBtn);
 
         LassoFlyout.Content = panel;
+        _lassoFlyoutTheme = ActualTheme;
     }
 
     private void OnLassoFilterChanged(object sender, RoutedEventArgs e)
     {
+        _lassoIncludeHandwriting = _chkLassoHandwriting?.IsChecked == true;
+        _lassoIncludeImages = _chkLassoImages?.IsChecked == true;
+        _lassoIncludeTextBoxes = _chkLassoTextBoxes?.IsChecked == true;
+        _lassoIncludeTape = _chkLassoTape?.IsChecked == true;
+
         var filter = LassoFilter.None;
-        if (_chkLassoHandwriting?.IsChecked == true) filter |= LassoFilter.Handwriting;
-        if (_chkLassoImages?.IsChecked == true) filter |= LassoFilter.Images;
-        if (_chkLassoTextBoxes?.IsChecked == true) filter |= LassoFilter.TextBoxes;
-        if (_chkLassoTape?.IsChecked == true) filter |= LassoFilter.Tape;
+        if (_lassoIncludeHandwriting) filter |= LassoFilter.Handwriting;
+        if (_lassoIncludeImages) filter |= LassoFilter.Images;
+        if (_lassoIncludeTextBoxes) filter |= LassoFilter.TextBoxes;
+        if (_lassoIncludeTape) filter |= LassoFilter.Tape;
         _renderThread.Commands.TryWrite(new SetLassoFilterCmd(filter));
     }
 
@@ -2980,7 +2994,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
     private void OnColorPickerFlyoutOpening(object sender, object e)
     {
-        if (ColorPickerFlyout.Content == null)
+        if (ColorPickerFlyout.Content == null || _colorPickerFlyoutTheme != ActualTheme)
         {
             _customColorPicker = new ColorPicker
             {
@@ -3007,6 +3021,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             panel.Children.Add(_customColorPicker);
             panel.Children.Add(applyBtn);
             ColorPickerFlyout.Content = panel;
+            _colorPickerFlyoutTheme = ActualTheme;
         }
     }
 
