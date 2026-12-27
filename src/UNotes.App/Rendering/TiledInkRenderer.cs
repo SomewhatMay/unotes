@@ -208,7 +208,19 @@ public sealed class TiledInkRenderer : IDisposable
     private double _wetOriginX;
     private double _wetOriginY;
     private int _wetFrozenUpToIndex;
-    private readonly List<CanvasCachedGeometry> _wetFrozenChunks = new(16);
+    private readonly struct WetFrozenChunk : IDisposable
+    {
+        public required CanvasGeometry VectorGeom { get; init; }
+        public CanvasCachedGeometry? CachedFill { get; init; }
+
+        public void Dispose()
+        {
+            CachedFill?.Dispose();
+            VectorGeom.Dispose();
+        }
+    }
+
+    private readonly List<WetFrozenChunk> _wetFrozenChunks = new(16);
     private StrokeTool _wetFrozenTool;
     private uint _wetFrozenColor;
     private float _wetFrozenWidth;
@@ -700,7 +712,9 @@ public sealed class TiledInkRenderer : IDisposable
                     Foreground = _scratchHighlighter,
                     Mode = BlendEffectMode.Multiply
                 };
-                cds.DrawImage(blend, clipTileRect, clipTileRect);
+                cds.Antialiasing = CanvasAntialiasing.Aliased;
+                cds.DrawImage(blend, clipTileRect, clipTileRect, 1.0f, CanvasImageInterpolation.NearestNeighbor);
+                cds.Antialiasing = CanvasAntialiasing.Antialiased;
 
                 DrawTileCanvasObjects(cds, canvasObjects, tileWorld, scale, aboveInk: false);
                 for (int i = 0; i < _queryBuffer.Count; i++)
@@ -831,63 +845,78 @@ public sealed class TiledInkRenderer : IDisposable
             }
         }
 
-        if (_dirtyTileScratch.Count > 0)
+        bool recovered = false;
+        try
         {
-            foreach (var key in _dirtyTileScratch)
+            if (_dirtyTileScratch.Count > 0)
             {
-                if (!_tileCache.TryPeek(key, out var layers))
-                    continue;
-
-                if (layers.HasAboveInkObjects)
+                foreach (var key in _dirtyTileScratch)
                 {
-                    _tileCache.Invalidate(key);
-                    continue;
-                }
-
-                // Incrementally composite evicted hot strokes onto the already-cached tile
-                // in exact FIFO Z-order, avoiding full 1,000-stroke tile re-rasterization.
-                var tileWorld = key.GetWorldRect();
-                float scale = (float)key.LodBucket;
-                using var cds = layers.CompositeLayer.CreateDrawingSession();
-                for (int i = 0; i < toEvict; i++)
-                {
-                    var entry = _hotStrokes[i];
-                    if (entry.Stroke.IsDeleted || !entry.Stroke.Bounds.Intersects(tileWorld))
+                    if (!_tileCache.TryPeek(key, out var layers))
                         continue;
 
-                    float tx = (float)((entry.Stroke.OriginX - tileWorld.MinX) * scale);
-                    float ty = (float)((entry.Stroke.OriginY - tileWorld.MinY) * scale);
-                    cds.Transform = Matrix3x2.CreateScale(scale) * Matrix3x2.CreateTranslation(tx, ty);
-
-                    if (entry.IsGeometricShape)
+                    if (layers.HasAboveInkObjects)
                     {
-                        if (entry.Stroke.FillColorArgb != 0 && entry.IsClosedGeometric)
-                        {
-                            cds.FillGeometry(entry.LocalGeometry, entry.FillColor);
-                        }
-                        cds.DrawGeometry(
-                            entry.LocalGeometry,
-                            entry.Color,
-                            entry.Stroke.BaseWidth,
-                            entry.IsClosedGeometric ? _geometricClosedStrokeStyle : _geometricOpenStrokeStyle);
+                        _tileCache.Invalidate(key);
+                        continue;
                     }
-                    else
+
+                    // Incrementally composite evicted hot strokes onto the already-cached tile
+                    // in exact FIFO Z-order, avoiding full 1,000-stroke tile re-rasterization.
+                    var tileWorld = key.GetWorldRect();
+                    float scale = (float)key.LodBucket;
+                    using var cds = layers.CompositeLayer.CreateDrawingSession();
+                    for (int i = 0; i < toEvict; i++)
                     {
-                        if (entry.FillGeometry != null)
+                        var entry = _hotStrokes[i];
+                        if (entry.Stroke.IsDeleted || !entry.Stroke.Bounds.Intersects(tileWorld))
+                            continue;
+
+                        float tx = (float)((entry.Stroke.OriginX - tileWorld.MinX) * scale);
+                        float ty = (float)((entry.Stroke.OriginY - tileWorld.MinY) * scale);
+                        cds.Transform = Matrix3x2.CreateScale(scale) * Matrix3x2.CreateTranslation(tx, ty);
+
+                        if (entry.IsGeometricShape)
                         {
-                            cds.FillGeometry(entry.FillGeometry, entry.FillColor);
+                            if (entry.Stroke.FillColorArgb != 0 && entry.IsClosedGeometric)
+                            {
+                                cds.FillGeometry(entry.LocalGeometry, entry.FillColor);
+                            }
+                            cds.DrawGeometry(
+                                entry.LocalGeometry,
+                                entry.Color,
+                                entry.Stroke.BaseWidth,
+                                entry.IsClosedGeometric ? _geometricClosedStrokeStyle : _geometricOpenStrokeStyle);
                         }
-                        cds.FillGeometry(entry.LocalGeometry, entry.Color);
+                        else
+                        {
+                            if (entry.FillGeometry != null)
+                            {
+                                cds.FillGeometry(entry.FillGeometry, entry.FillColor);
+                            }
+                            cds.FillGeometry(entry.LocalGeometry, entry.Color);
+                        }
                     }
                 }
             }
         }
-
-        for (int i = 0; i < toEvict; i++)
+        catch (Exception ex) when (_device != null && _device.IsDeviceLost(ex.HResult))
         {
-            _hotStrokes[i].Dispose();
+            recovered = true;
+            RecoverFromDeviceLost();
+            return;
         }
-        _hotStrokes.RemoveRange(0, toEvict);
+        finally
+        {
+            if (!recovered && _hotStrokes.Count >= toEvict)
+            {
+                for (int i = 0; i < toEvict; i++)
+                {
+                    _hotStrokes[i].Dispose();
+                }
+                _hotStrokes.RemoveRange(0, toEvict);
+            }
+        }
     }
 
     public bool RemoveFromHotRing(Guid strokeId)
@@ -1952,7 +1981,7 @@ public sealed class TiledInkRenderer : IDisposable
         {
             int chunkStart = _wetFrozenUpToIndex;
             int chunkEnd = chunkStart + WetChunkPoints;
-            using var chunkGeom = BuildLocalSliceGeometry(
+            var chunkGeom = BuildLocalSliceGeometry(
                 pts,
                 chunkStart,
                 chunkEnd,
@@ -1961,7 +1990,21 @@ public sealed class TiledInkRenderer : IDisposable
                 wetStroke.TipSharpness);
             if (chunkGeom != null)
             {
-                _wetFrozenChunks.Add(CanvasCachedGeometry.CreateFill(chunkGeom));
+                CanvasCachedGeometry? cachedFill = null;
+                try
+                {
+                    cachedFill = CanvasCachedGeometry.CreateFill(chunkGeom);
+                }
+                catch
+                {
+                    chunkGeom.Dispose();
+                    throw;
+                }
+                _wetFrozenChunks.Add(new WetFrozenChunk
+                {
+                    VectorGeom = chunkGeom,
+                    CachedFill = cachedFill
+                });
             }
             // 1-segment overlap [chunkEnd - 1 .. chunkEnd] prevents Direct2D AA hairline seams between chunks.
             _wetFrozenUpToIndex = chunkEnd - 1;
@@ -1977,6 +2020,7 @@ public sealed class TiledInkRenderer : IDisposable
 
         Color effectiveColor = ComputeWetStrokeColor(wetStroke);
         float z = (float)camera.Zoom;
+        bool useCachedChunks = camera.Zoom <= 1.5;
         Vector2 screenOrigin = camera.WorldToScreen(wetStroke.OriginX, wetStroke.OriginY);
         ds.Transform = Matrix3x2.CreateScale(z) * Matrix3x2.CreateTranslation(screenOrigin.X, screenOrigin.Y);
 
@@ -1996,7 +2040,15 @@ public sealed class TiledInkRenderer : IDisposable
             {
                 for (int i = 0; i < _wetFrozenChunks.Count; i++)
                 {
-                    ds.DrawCachedGeometry(_wetFrozenChunks[i], opaqueColor);
+                    var chunk = _wetFrozenChunks[i];
+                    if (useCachedChunks && chunk.CachedFill != null)
+                    {
+                        ds.DrawCachedGeometry(chunk.CachedFill, opaqueColor);
+                    }
+                    else
+                    {
+                        ds.FillGeometry(chunk.VectorGeom, opaqueColor);
+                    }
                 }
                 if (tailGeom != null)
                 {
@@ -2008,7 +2060,15 @@ public sealed class TiledInkRenderer : IDisposable
         {
             for (int i = 0; i < _wetFrozenChunks.Count; i++)
             {
-                ds.DrawCachedGeometry(_wetFrozenChunks[i], effectiveColor);
+                var chunk = _wetFrozenChunks[i];
+                if (useCachedChunks && chunk.CachedFill != null)
+                {
+                    ds.DrawCachedGeometry(chunk.CachedFill, effectiveColor);
+                }
+                else
+                {
+                    ds.FillGeometry(chunk.VectorGeom, effectiveColor);
+                }
             }
             if (tailGeom != null)
             {
