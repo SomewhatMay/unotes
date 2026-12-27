@@ -188,6 +188,11 @@ public sealed class RenderThread : IDisposable
     private bool _deviceLostRecovered;
     private double _deviceLostRecoveryMs;
     private volatile bool _running;
+    private readonly object _suspendLock = new();
+    private readonly ManualResetEventSlim _resumeEvent = new(initialState: true);
+    private volatile bool _suspended;
+    private volatile bool _needsRedrawOnResume;
+    private volatile bool _disposed;
 
     private TelemetrySnapshot _latestTelemetry;
     private CameraViewportSnapshot _latestViewport;
@@ -247,6 +252,24 @@ public sealed class RenderThread : IDisposable
         _thread.Start();
     }
 
+    public void SetSuspended(bool suspended)
+    {
+        lock (_suspendLock)
+        {
+            if (_disposed || _suspended == suspended) return;
+            _suspended = suspended;
+            if (suspended)
+            {
+                _resumeEvent.Reset();
+            }
+            else
+            {
+                _needsRedrawOnResume = true;
+                _resumeEvent.Set();
+            }
+        }
+    }
+
     private void RunLoop()
     {
         try
@@ -257,6 +280,18 @@ public sealed class RenderThread : IDisposable
 
             while (_running)
             {
+                if (_suspended)
+                {
+                    _resumeEvent.Wait();
+                    if (!_running) break;
+                    if (_needsRedrawOnResume)
+                    {
+                        _needsRedrawOnResume = false;
+                        dirty = true;
+                    }
+                    continue;
+                }
+
                 Interlocked.Increment(ref _loopIterations);
                 bool processedAny = false;
 
@@ -2573,8 +2608,19 @@ public sealed class RenderThread : IDisposable
 
     public void Dispose()
     {
-        if (!_running) return;
-        _cmdChannel.Writer.TryWrite(new ShutdownCmd());
-        _thread.Join(TimeSpan.FromSeconds(3));
+        lock (_suspendLock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _running = false;
+            _suspended = false;
+            _cmdChannel.Writer.TryWrite(new ShutdownCmd());
+            _resumeEvent.Set();
+        }
+        if (_thread.IsAlive)
+        {
+            _thread.Join(TimeSpan.FromSeconds(3));
+        }
+        _resumeEvent.Dispose();
     }
 }

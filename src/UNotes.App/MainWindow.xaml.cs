@@ -314,6 +314,7 @@ public sealed partial class MainWindow : Window
         _openTabs[documentId] = tab;
         MainTabView.TabItems.Add(tab);
         MainTabView.SelectedItem = tab;
+        SyncWorkspaceTabActiveStates();
         return workspace;
     }
 
@@ -409,6 +410,7 @@ public sealed partial class MainWindow : Window
         UpdateSplitterVisuals();
         UpdateTitleBarInsets();
         SetTabStripVisibility(SplitTabView, !_isFullScreen);
+        SyncWorkspaceTabActiveStates();
     }
 
     private void OpenDocumentInSplitView(Guid documentId)
@@ -462,6 +464,7 @@ public sealed partial class MainWindow : Window
         _splitTabs[documentId] = tab;
         SplitTabView.TabItems.Add(tab);
         SplitTabView.SelectedItem = tab;
+        SyncWorkspaceTabActiveStates();
     }
 
     private void RefreshSplitChooserList()
@@ -568,6 +571,7 @@ public sealed partial class MainWindow : Window
 
     private void OnSplitTabSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        SyncWorkspaceTabActiveStates();
         if (ReferenceEquals(SplitTabView.SelectedItem, SplitChooserTabItem))
         {
             RefreshSplitChooserList();
@@ -586,6 +590,7 @@ public sealed partial class MainWindow : Window
             ws.Dispose();
         }
         SplitTabView.TabItems.Remove(tab);
+        SyncWorkspaceTabActiveStates();
     }
 
     private void CloseSplitView()
@@ -602,6 +607,7 @@ public sealed partial class MainWindow : Window
         _isHoveringSplitter = false;
         _isDraggingSplitter = false;
         UpdateTitleBarInsets();
+        SyncWorkspaceTabActiveStates();
     }
 
     private void UpdateTitleBarInsets()
@@ -778,14 +784,41 @@ public sealed partial class MainWindow : Window
             ws.Dispose();
         }
         MainTabView.TabItems.Remove(tab);
+        SyncWorkspaceTabActiveStates();
         LibraryViewControl.Refresh();
     }
 
     private void OnTabSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        SyncWorkspaceTabActiveStates();
         if (ReferenceEquals(MainTabView.SelectedItem, LibraryTabItem))
         {
             LibraryViewControl.Refresh();
+        }
+    }
+
+    private void SyncWorkspaceTabActiveStates()
+    {
+        var activeMainWs = (MainTabView.SelectedItem as TabViewItem)?.Content as WorkspaceView;
+        bool splitVisible = SplitViewPane.Visibility == Visibility.Visible;
+        var activeSplitWs = splitVisible
+            ? (SplitTabView.SelectedItem as TabViewItem)?.Content as WorkspaceView
+            : null;
+
+        foreach (var tab in _openTabs.Values)
+        {
+            if (tab.Content is WorkspaceView ws)
+            {
+                ws.SetTabActive(ReferenceEquals(ws, activeMainWs));
+            }
+        }
+
+        foreach (var tab in _splitTabs.Values)
+        {
+            if (tab.Content is WorkspaceView ws)
+            {
+                ws.SetTabActive(ReferenceEquals(ws, activeSplitWs));
+            }
         }
     }
 

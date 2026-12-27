@@ -90,12 +90,17 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private volatile bool _isSpaceHeld;
     private volatile bool _disposed;
     private bool _started;
+    private bool _isTabActive = true;
     private bool _suppressTemplateEvent;
     private bool _suppressScrollBarEvent;
     private bool _renderingHooked;
     private long _mainResizeGen;
     private long _zoomResizeGen;
     private long _pendingScrollGen;
+    private int _lastDisplayedPageIndex = -1;
+    private int _lastDisplayedPageCount = -1;
+    private int _lastDisplayedZoomPct = -1;
+    private CanvasMode? _lastDisplayedCanvasMode;
     private XamlRoot? _trackedXamlRoot;
     private double _lastRasterizationScale = 1.0;
     private AppSettings _settings;
@@ -258,6 +263,37 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         UpdateShapeFlyoutHighlights();
         RebuildFavoritePenChips();
         UpdateHeaderAndFooterIndicators();
+    }
+
+    public void SetTabActive(bool isActive)
+    {
+        if (_disposed) return;
+        if (_isTabActive == isActive) return;
+        _isTabActive = isActive;
+        _renderThread.SetSuspended(!isActive);
+        SyncHudTimerState();
+        if (isActive)
+        {
+            UpdateHeaderAndFooterIndicators();
+        }
+    }
+
+    private void SyncHudTimerState()
+    {
+        if (_disposed || !_started)
+        {
+            if (_hudTimer.IsRunning) _hudTimer.Stop();
+            return;
+        }
+
+        if (_isTabActive && TelemetryHud.Visibility == Visibility.Visible)
+        {
+            if (!_hudTimer.IsRunning) _hudTimer.Start();
+        }
+        else
+        {
+            if (_hudTimer.IsRunning) _hudTimer.Stop();
+        }
     }
 
     public void UpdateTitle(string newTitle)
@@ -450,7 +486,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
         _renderThread.Start();
         AttachInputAdapter(useIndependent: true);
-        _hudTimer.Start();
+        SyncHudTimerState();
 
         float w = (float)Math.Max(64, MainCanvasPanel.ActualWidth);
         float h = (float)Math.Max(64, MainCanvasPanel.ActualHeight);
@@ -536,6 +572,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     {
         TelemetryHud.Visibility = Visibility.Visible;
         TglTelemetryHud.IsChecked = true;
+        SyncHudTimerState();
 
         if (options.Stress10k)
         {
@@ -1470,9 +1507,36 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
     private void OnCompositionTargetRendering(object? sender, object e)
     {
-        if (_disposed || !_started) return;
+        if (_disposed || !_started || !_isTabActive) return;
         var vp = _renderThread.LatestViewport;
         SyncCanvasScrollBars(vp);
+        SyncHeaderIndicatorsIfChanged(vp);
+    }
+
+    private void SyncHeaderIndicatorsIfChanged(CameraViewportSnapshot vp)
+    {
+        int totalPages = Math.Max(1, _document.Pages.Count);
+        int currentPage = Math.Clamp(vp.ActivePageIndex, 0, totalPages - 1);
+        int zoomPct = (int)Math.Round(Math.Clamp(vp.Zoom, 0.25, 8.0) * 100.0);
+
+        if (currentPage == _lastDisplayedPageIndex &&
+            totalPages == _lastDisplayedPageCount &&
+            zoomPct == _lastDisplayedZoomPct &&
+            _document.CanvasMode == _lastDisplayedCanvasMode)
+        {
+            return;
+        }
+
+        _lastDisplayedPageIndex = currentPage;
+        _lastDisplayedPageCount = totalPages;
+        _lastDisplayedZoomPct = zoomPct;
+        _lastDisplayedCanvasMode = _document.CanvasMode;
+        _activePageIndex = currentPage;
+
+        TxtPageIndicator.Text = _document.CanvasMode == CanvasMode.InfiniteCanvas
+            ? "Infinite"
+            : $"{currentPage + 1} / {totalPages}";
+        TxtZoomPercent.Text = $"{zoomPct}%";
     }
 
     private void SyncCanvasScrollBars(CameraViewportSnapshot vp)
@@ -2974,14 +3038,22 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         await Task.Run(() => PdfVectorExporter.ExportAnnotatedPdf(outPath, exportPages, texts));
         TelemetryHud.Visibility = Visibility.Visible;
         TglTelemetryHud.IsChecked = true;
+        SyncHudTimerState();
         TelemetryText.Text = $"Exported vector PDF ({exportPages.Count}p): {outPath}";
     }
 
     private void OnToggleIndependentInputClick(object sender, RoutedEventArgs e) =>
         AttachInputAdapter(TglIndependentInput.IsChecked == true);
 
-    private void OnToggleTelemetryHudClick(object sender, RoutedEventArgs e) =>
+    private void OnToggleTelemetryHudClick(object sender, RoutedEventArgs e)
+    {
         TelemetryHud.Visibility = TglTelemetryHud.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        SyncHudTimerState();
+        if (TelemetryHud.Visibility == Visibility.Visible)
+        {
+            UpdateHudText();
+        }
+    }
 
     // -------------------------------------------------------------------------
     // Collapsible Left Sidebar (Pages / Outlines / Bookmarks)
