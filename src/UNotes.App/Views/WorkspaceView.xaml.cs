@@ -219,6 +219,433 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         }
     }
 
+    public sealed record InkPerfBenchResult(
+        double InputToPresentP50Ms,
+        double InputToPresentP95Ms,
+        double InputToPresentP99Ms,
+        double WetFramePrepShortStrokeP99Ms,
+        double WetFramePrepLongStrokeP99Ms,
+        double DrawEndCommitP95Ms,
+        double DrawEndCommitP99Ms,
+        double PanZoomFrameP95Ms,
+        double PanZoomFrameP99Ms,
+        double PanZoomMaxFrameMs,
+        double DroppedFrames120HzPct,
+        double DroppedFrames60HzPct,
+        double EraseFrameP95Ms,
+        double EraseFrameP99Ms,
+        int ErrorCount,
+        int Phase1Strokes,
+        int Phase1Samples,
+        int Phase2Strokes,
+        int Phase2ShortFrames,
+        int Phase2LongFrames,
+        int Phase3Strokes,
+        int Phase3DrawEndSamples,
+        int Phase4PanSteps,
+        int Phase4ZoomSteps,
+        int Phase5StrokeEraseSamples,
+        int Phase5PrecisionEraseSamples,
+        int StrokesBeforeErase,
+        int StrokesAfterErase);
+
+    public Task<InkPerfBenchResult> RunInkPerfBenchAsync(CancellationToken ct = default)
+    {
+        return Task.Run(() =>
+        {
+            double ticksToMs = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            long fourMsTicks = (long)(4.167 * System.Diagnostics.Stopwatch.Frequency / 1000.0);
+            int errorCount = 0;
+            uint pointerId = 9200;
+            long simTsUs = 1_000_000L;
+
+            static void PreciseWaitUntil(long targetTicks)
+            {
+                long rem = targetTicks - System.Diagnostics.Stopwatch.GetTimestamp();
+                if (rem <= 0) return;
+                double ms = rem * (1000.0 / System.Diagnostics.Stopwatch.Frequency);
+                if (ms > 18.0)
+                {
+                    Thread.Sleep((int)(ms - 16.0));
+                }
+                while (System.Diagnostics.Stopwatch.GetTimestamp() < targetTicks)
+                {
+                    Thread.SpinWait(32);
+                }
+            }
+
+            static double Percentile(List<double> values, double p)
+            {
+                if (values.Count == 0) return 0.0;
+                values.Sort();
+                int idx = (int)Math.Ceiling(p * values.Count) - 1;
+                idx = Math.Clamp(idx, 0, values.Count - 1);
+                return values[idx];
+            }
+
+            (bool Ok, long PresentTs, double WorkMs) SendCmdAndWaitFrame(RenderCmd cmd)
+            {
+                using var evt = new ManualResetEventSlim(false);
+                long targetCmd = _renderThread.ProcessedCmdCount + 1;
+                long presentTs = 0;
+                double workMs = 0;
+
+                void Handler(TelemetrySnapshot _, long ts)
+                {
+                    if (_renderThread.ProcessedCmdCount >= targetCmd)
+                    {
+                        presentTs = ts;
+                        workMs = _renderThread.LastFrameWorkMs;
+                        evt.Set();
+                    }
+                }
+
+                _renderThread.OnFramePresented += Handler;
+                try
+                {
+                    _renderThread.Commands.TryWrite(cmd);
+                    bool signaled = evt.Wait(5000, ct);
+                    if (!signaled) errorCount++;
+                    return (signaled, presentTs, workMs);
+                }
+                finally
+                {
+                    _renderThread.OnFramePresented -= Handler;
+                }
+            }
+
+            (bool Ok, long EnqueueTs, long PresentTs, double WorkMs) SendInputAndWaitFrame(in RawInputSample sample)
+            {
+                using var evt = new ManualResetEventSlim(false);
+                long targetInput = _renderThread.ProcessedInputCount + 1;
+                long presentTs = 0;
+                double workMs = 0;
+
+                void Handler(TelemetrySnapshot _, long ts)
+                {
+                    if (_renderThread.ProcessedInputCount >= targetInput)
+                    {
+                        presentTs = ts;
+                        workMs = _renderThread.LastFrameWorkMs;
+                        evt.Set();
+                    }
+                }
+
+                _renderThread.OnFramePresented += Handler;
+                try
+                {
+                    long enqueueTs = System.Diagnostics.Stopwatch.GetTimestamp();
+                    _renderThread.Inputs.TryWrite(sample);
+                    bool signaled = evt.Wait(5000, ct);
+                    if (!signaled) errorCount++;
+                    return (signaled, enqueueTs, presentTs, workMs);
+                }
+                finally
+                {
+                    _renderThread.OnFramePresented -= Handler;
+                }
+            }
+
+            (float ScreenX, float ScreenY) WorldToScreen(double wx, double wy)
+            {
+                var vp = _renderThread.LatestViewport;
+                return ((float)((wx - vp.WorldX) * vp.Zoom), (float)((wy - vp.WorldY) * vp.Zoom));
+            }
+
+            // Initialize deterministic camera & pen state on Page 0
+            SendCmdAndWaitFrame(new SetToolCmd(StrokeTool.FountainPen, IsEraser: false));
+            SendCmdAndWaitFrame(new SetCameraZoomCmd(1.0));
+            SendCmdAndWaitFrame(new NavigateToPageCmd(0));
+
+            // -----------------------------------------------------------------
+            // Phase 1: Idle->Active + Short Strokes (240 Hz)
+            // 10 short strokes x 30 pts, 4 ms cadence, 25 ms idle pause between strokes
+            // -----------------------------------------------------------------
+            const int phase1Strokes = 10;
+            const int phase1PtsPerStroke = 30;
+            var inputToPresentSamples = new List<double>(phase1Strokes * phase1PtsPerStroke);
+
+            for (int s = 0; s < phase1Strokes; s++)
+            {
+                Thread.Sleep(25);
+                uint pid = pointerId++;
+                double startX = 90.0 + (s % 5) * 120.0;
+                double startY = 140.0 + (s / 5) * 180.0;
+
+                for (int p = 0; p < phase1PtsPerStroke; p++)
+                {
+                    double t = p / (double)(phase1PtsPerStroke - 1);
+                    double wx = startX + t * 90.0;
+                    double wy = startY + Math.Sin(t * Math.Tau) * 18.0;
+                    var (sx, sy) = WorldToScreen(wx, wy);
+                    var action = p == 0
+                        ? PointerAction.Pressed
+                        : (p == phase1PtsPerStroke - 1 ? PointerAction.Released : PointerAction.Moved);
+                    float pressure = 0.45f + 0.35f * MathF.Sin((float)(t * Math.PI));
+                    simTsUs += 4166;
+
+                    var sample = new RawInputSample(
+                        pid, InputDeviceKind.Pen, action, sx, sy, pressure,
+                        0.1f, -0.1f, false, false, false, false, false, 0, simTsUs);
+
+                    var (ok, enqTs, presTs, _) = SendInputAndWaitFrame(in sample);
+                    if (ok && presTs >= enqTs)
+                    {
+                        inputToPresentSamples.Add((presTs - enqTs) * ticksToMs);
+                    }
+                    PreciseWaitUntil(enqTs + fourMsTicks);
+                }
+            }
+
+            // -----------------------------------------------------------------
+            // Phase 2: Long 500-pt Strokes (240 Hz)
+            // 3 long strokes x 500 pts (realistic sine/spiral handwriting curve, 4 ms cadence)
+            // Measure wetFramePrepShortStrokeP99Ms (pts <= 50) vs wetFramePrepLongStrokeP99Ms (pts >= 250)
+            // -----------------------------------------------------------------
+            const int phase2Strokes = 3;
+            const int phase2PtsPerStroke = 500;
+            var wetShortSamples = new List<double>(256);
+            var wetLongSamples = new List<double>(1024);
+            var wetLock = new object();
+
+            void Phase2FrameHandler(TelemetrySnapshot _, long __)
+            {
+                int wetPts = _renderThread.LastFrameWetPointCount;
+                double workMs = _renderThread.LastFrameWorkMs;
+                if (wetPts >= 1 && wetPts <= 50)
+                {
+                    lock (wetLock) wetShortSamples.Add(workMs);
+                }
+                else if (wetPts >= 250)
+                {
+                    lock (wetLock) wetLongSamples.Add(workMs);
+                }
+            }
+
+            _renderThread.OnFramePresented += Phase2FrameHandler;
+            try
+            {
+                for (int s = 0; s < phase2Strokes; s++)
+                {
+                    uint pid = pointerId++;
+                    double centerX = 240.0 + s * 140.0;
+                    double centerY = 360.0;
+
+                    for (int p = 0; p < phase2PtsPerStroke; p++)
+                    {
+                        double t = p / (double)(phase2PtsPerStroke - 1);
+                        double theta = t * Math.Tau * 6.0;
+                        double radius = 18.0 + t * 110.0;
+                        double wx = Math.Clamp(centerX + Math.Cos(theta) * radius, 60.0, 730.0);
+                        double wy = Math.Clamp(centerY + Math.Sin(theta) * radius + Math.Sin(t * Math.Tau * 14.0) * 6.0, 80.0, 680.0);
+                        var (sx, sy) = WorldToScreen(wx, wy);
+                        var action = p == 0
+                            ? PointerAction.Pressed
+                            : (p == phase2PtsPerStroke - 1 ? PointerAction.Released : PointerAction.Moved);
+                        float pressure = 0.40f + 0.45f * MathF.Sin((float)(t * Math.PI));
+                        simTsUs += 4166;
+
+                        var sample = new RawInputSample(
+                            pid, InputDeviceKind.Pen, action, sx, sy, pressure,
+                            0.12f, -0.08f, false, false, false, false, false, 0, simTsUs);
+
+                        if (p == phase2PtsPerStroke - 1)
+                        {
+                            SendInputAndWaitFrame(in sample);
+                        }
+                        else
+                        {
+                            long enqTs = System.Diagnostics.Stopwatch.GetTimestamp();
+                            _renderThread.Inputs.TryWrite(sample);
+                            PreciseWaitUntil(enqTs + fourMsTicks);
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                _renderThread.OnFramePresented -= Phase2FrameHandler;
+            }
+
+            // -----------------------------------------------------------------
+            // Phase 3: Continuous 100-Stroke Burst (Hot-Ring Flush Test)
+            // 100 spread-out short strokes (15 pts each) to trigger FlushOldestHotStrokes(32)
+            // Measure drawEndCommitP95Ms & drawEndCommitP99Ms
+            // -----------------------------------------------------------------
+            const int phase3Strokes = 100;
+            const int phase3PtsPerStroke = 15;
+            var drawEndCommitSamples = new List<double>(phase3Strokes);
+
+            for (int s = 0; s < phase3Strokes; s++)
+            {
+                uint pid = pointerId++;
+                int col = s % 10;
+                int row = s / 10;
+                double baseX = 70.0 + col * 62.0;
+                double baseY = 90.0 + row * 58.0;
+
+                for (int p = 0; p < phase3PtsPerStroke - 1; p++)
+                {
+                    double t = p / (double)(phase3PtsPerStroke - 1);
+                    double wx = baseX + t * 42.0;
+                    double wy = baseY + Math.Sin(t * Math.PI) * 10.0;
+                    var (sx, sy) = WorldToScreen(wx, wy);
+                    var action = p == 0 ? PointerAction.Pressed : PointerAction.Moved;
+                    simTsUs += 4166;
+
+                    var sample = new RawInputSample(
+                        pid, InputDeviceKind.Pen, action, sx, sy, 0.55f,
+                        0.05f, -0.05f, false, false, false, false, false, 0, simTsUs);
+
+                    if (p == phase3PtsPerStroke - 2)
+                    {
+                        SendInputAndWaitFrame(in sample);
+                    }
+                    else
+                    {
+                        _renderThread.Inputs.TryWrite(sample);
+                    }
+                }
+
+                // Measure DrawEnd (Released) enqueue -> Present() completion (incl. any hot-ring flush re-bake)
+                var (endSx, endSy) = WorldToScreen(baseX + 42.0, baseY);
+                simTsUs += 4166;
+                var endSample = new RawInputSample(
+                    pid, InputDeviceKind.Pen, PointerAction.Released, endSx, endSy, 0.35f,
+                    0.05f, -0.05f, false, false, false, false, false, 0, simTsUs);
+
+                var (ok, enqTs, presTs, _) = SendInputAndWaitFrame(in endSample);
+                if (ok && presTs >= enqTs)
+                {
+                    drawEndCommitSamples.Add((presTs - enqTs) * ticksToMs);
+                }
+            }
+
+            // -----------------------------------------------------------------
+            // Phase 4: Rapid Pan & LOD Zoom Burst over 10k Strokes
+            // 40 rapid pan steps across 4+ tiles + 40 continuous zoom steps (0.75 -> 1.0 -> 1.5 -> 2.5 -> 1.0)
+            // -----------------------------------------------------------------
+            const int phase4PanSteps = 40;
+            const int phase4ZoomSteps = 40;
+            var panZoomFrameSamples = new List<double>(phase4PanSteps + phase4ZoomSteps);
+            var baseVp = _renderThread.LatestViewport;
+            double baseWorldX = baseVp.WorldX;
+
+            for (int i = 0; i < phase4PanSteps; i++)
+            {
+                double wy = i * 95.0; // spans 0..3705 (> 7 tiles vertically across 10k strokes)
+                double wx = baseWorldX + Math.Sin(i * 0.45) * 80.0;
+                var (ok, _, workMs) = SendCmdAndWaitFrame(new SetCameraWorldPosCmd(wx, wy));
+                if (ok) panZoomFrameSamples.Add(workMs);
+            }
+
+            SendCmdAndWaitFrame(new SetCameraWorldPosCmd(baseWorldX, 600.0));
+            for (int i = 0; i < phase4ZoomSteps; i++)
+            {
+                double zoom;
+                if (i < 10)
+                    zoom = 0.75 + (1.0 - 0.75) * ((i + 1) / 10.0);
+                else if (i < 20)
+                    zoom = 1.0 + (1.5 - 1.0) * ((i - 9) / 10.0);
+                else if (i < 30)
+                    zoom = 1.5 + (2.5 - 1.5) * ((i - 19) / 10.0);
+                else
+                    zoom = 2.5 + (1.0 - 2.5) * ((i - 29) / 10.0);
+
+                var (ok, _, workMs) = SendCmdAndWaitFrame(new SetCameraZoomCmd(zoom));
+                if (ok) panZoomFrameSamples.Add(workMs);
+            }
+
+            // -----------------------------------------------------------------
+            // Phase 5: Dense Continuous Erase over 10k Strokes
+            // Stroke Eraser (30 move samples) + Precision Eraser (30 move samples)
+            // -----------------------------------------------------------------
+            const int eraseMovesPerMode = 30;
+            var eraseFrameSamples = new List<double>(eraseMovesPerMode * 2);
+
+            SendCmdAndWaitFrame(new SetCameraZoomCmd(1.0));
+            SendCmdAndWaitFrame(new SetCameraWorldPosCmd(baseWorldX, 120.0));
+            int strokesBeforeErase = _renderThread.LatestTelemetry.ActiveStrokeCount;
+
+            void RunEraseSweep(EraserMode mode, double startY)
+            {
+                SendCmdAndWaitFrame(new SetEraserModeCmd(mode));
+                uint pid = pointerId++;
+                var (pSx, pSy) = WorldToScreen(70.0, startY);
+                simTsUs += 4166;
+                SendInputAndWaitFrame(new RawInputSample(
+                    pid, InputDeviceKind.Pen, PointerAction.Pressed, pSx, pSy, 0.7f,
+                    0f, 0f, false, false, false, false, false, 0, simTsUs));
+
+                for (int m = 0; m < eraseMovesPerMode; m++)
+                {
+                    double t = (m + 1) / (double)eraseMovesPerMode;
+                    double wx = 70.0 + ((m % 2 == 0) ? t * 620.0 : (1.0 - t) * 620.0);
+                    double wy = startY + t * 280.0;
+                    var (sx, sy) = WorldToScreen(wx, wy);
+                    simTsUs += 4166;
+                    var sample = new RawInputSample(
+                        pid, InputDeviceKind.Pen, PointerAction.Moved, sx, sy, 0.7f,
+                        0f, 0f, false, false, false, false, false, 0, simTsUs);
+
+                    var (ok, enqTs, presTs, _) = SendInputAndWaitFrame(in sample);
+                    if (ok && presTs >= enqTs)
+                    {
+                        eraseFrameSamples.Add((presTs - enqTs) * ticksToMs);
+                    }
+                }
+
+                var (rSx, rSy) = WorldToScreen(690.0, startY + 280.0);
+                simTsUs += 4166;
+                SendInputAndWaitFrame(new RawInputSample(
+                    pid, InputDeviceKind.Pen, PointerAction.Released, rSx, rSy, 0.0f,
+                    0f, 0f, false, false, false, false, false, 0, simTsUs));
+            }
+
+            RunEraseSweep(EraserMode.Stroke, 160.0);
+            SendCmdAndWaitFrame(new SetCameraWorldPosCmd(baseWorldX, 500.0));
+            RunEraseSweep(EraserMode.Precision, 560.0);
+
+            int strokesAfterErase = _renderThread.LatestTelemetry.ActiveStrokeCount;
+
+            int dropped120 = panZoomFrameSamples.Count(ms => ms > 8.33);
+            int dropped60 = panZoomFrameSamples.Count(ms => ms > 16.67);
+            double dropped120Pct = panZoomFrameSamples.Count > 0 ? 100.0 * dropped120 / panZoomFrameSamples.Count : 0.0;
+            double dropped60Pct = panZoomFrameSamples.Count > 0 ? 100.0 * dropped60 / panZoomFrameSamples.Count : 0.0;
+            double panZoomMax = panZoomFrameSamples.Count > 0 ? panZoomFrameSamples.Max() : 0.0;
+
+            return new InkPerfBenchResult(
+                InputToPresentP50Ms: Percentile(new List<double>(inputToPresentSamples), 0.50),
+                InputToPresentP95Ms: Percentile(new List<double>(inputToPresentSamples), 0.95),
+                InputToPresentP99Ms: Percentile(new List<double>(inputToPresentSamples), 0.99),
+                WetFramePrepShortStrokeP99Ms: Percentile(new List<double>(wetShortSamples), 0.99),
+                WetFramePrepLongStrokeP99Ms: Percentile(new List<double>(wetLongSamples), 0.99),
+                DrawEndCommitP95Ms: Percentile(new List<double>(drawEndCommitSamples), 0.95),
+                DrawEndCommitP99Ms: Percentile(new List<double>(drawEndCommitSamples), 0.99),
+                PanZoomFrameP95Ms: Percentile(new List<double>(panZoomFrameSamples), 0.95),
+                PanZoomFrameP99Ms: Percentile(new List<double>(panZoomFrameSamples), 0.99),
+                PanZoomMaxFrameMs: panZoomMax,
+                DroppedFrames120HzPct: dropped120Pct,
+                DroppedFrames60HzPct: dropped60Pct,
+                EraseFrameP95Ms: Percentile(new List<double>(eraseFrameSamples), 0.95),
+                EraseFrameP99Ms: Percentile(new List<double>(eraseFrameSamples), 0.99),
+                ErrorCount: errorCount,
+                Phase1Strokes: phase1Strokes,
+                Phase1Samples: inputToPresentSamples.Count,
+                Phase2Strokes: phase2Strokes,
+                Phase2ShortFrames: wetShortSamples.Count,
+                Phase2LongFrames: wetLongSamples.Count,
+                Phase3Strokes: phase3Strokes,
+                Phase3DrawEndSamples: drawEndCommitSamples.Count,
+                Phase4PanSteps: phase4PanSteps,
+                Phase4ZoomSteps: phase4ZoomSteps,
+                Phase5StrokeEraseSamples: eraseMovesPerMode,
+                Phase5PrecisionEraseSamples: eraseMovesPerMode,
+                StrokesBeforeErase: strokesBeforeErase,
+                StrokesAfterErase: strokesAfterErase);
+        }, ct);
+    }
+
     public WorkspaceView(SqliteStore store, DocumentModel document, bool showHudByDefault = false, AppSettings? settings = null)
     {
         _store = store;

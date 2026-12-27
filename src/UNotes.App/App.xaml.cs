@@ -10,7 +10,8 @@ public sealed record AppLaunchOptions(
     bool SimulateDeviceLost,
     string? DiagnosticsOutPath,
     bool ExitAfterDiagnostics,
-    bool SwiftnessBench = false)
+    bool SwiftnessBench = false,
+    bool InkPerfBench = false)
 {
     public static AppLaunchOptions Parse(string[] args)
     {
@@ -21,6 +22,7 @@ public sealed record AppLaunchOptions(
         string? diagOut = null;
         bool exitAfter = false;
         bool swiftnessBench = false;
+        bool inkPerfBench = false;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -30,6 +32,7 @@ public sealed record AppLaunchOptions(
             else if (a.Equals("--simulate-device-lost", StringComparison.OrdinalIgnoreCase)) simDeviceLost = true;
             else if (a.Equals("--exit-after-diagnostics", StringComparison.OrdinalIgnoreCase)) exitAfter = true;
             else if (a.Equals("--swiftness-bench", StringComparison.OrdinalIgnoreCase)) swiftnessBench = true;
+            else if (a.Equals("--ink-perf-bench", StringComparison.OrdinalIgnoreCase)) inkPerfBench = true;
             else if (a.Equals("--open-pdf", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) openPdf = args[++i];
             else if ((a.Equals("--diagnostics-out", StringComparison.OrdinalIgnoreCase) ||
                       a.Equals("--headless-report", StringComparison.OrdinalIgnoreCase)) && i + 1 < args.Length)
@@ -38,7 +41,7 @@ public sealed record AppLaunchOptions(
             }
         }
 
-        return new AppLaunchOptions(stress10k, openPdf, benchmark, simDeviceLost, diagOut, exitAfter, swiftnessBench);
+        return new AppLaunchOptions(stress10k, openPdf, benchmark, simDeviceLost, diagOut, exitAfter, swiftnessBench, inkPerfBench);
     }
 }
 
@@ -59,7 +62,7 @@ public partial class App : Application
         MainWindowInstance = _window;
         _window.Activate();
 
-        if (!options.ExitAfterDiagnostics && !options.Benchmark && !options.SwiftnessBench)
+        if (!options.ExitAfterDiagnostics && !options.Benchmark && !options.SwiftnessBench && !options.InkPerfBench)
         {
             AppUpdateService.CheckInBackgroundFireAndForget();
         }

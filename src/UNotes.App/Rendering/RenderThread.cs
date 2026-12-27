@@ -183,6 +183,10 @@ public sealed class RenderThread : IDisposable
     private int _frameTimeCount;
     private long _framesRendered;
     private long _loopIterations;
+    private long _processedCmdCount;
+    private long _processedInputCount;
+    private double _lastFrameWorkMs;
+    private int _lastFrameWetPointCount;
     private long _inputSamplesInWindow;
     private long _inputWindowStartTicks = Stopwatch.GetTimestamp();
     private double _currentInputHz;
@@ -205,6 +209,10 @@ public sealed class RenderThread : IDisposable
     public TelemetrySnapshot LatestTelemetry => _latestTelemetry;
     public CameraViewportSnapshot LatestViewport => _latestViewport;
     public long LoopIterations => Interlocked.Read(ref _loopIterations);
+    public long ProcessedCmdCount => Volatile.Read(ref _processedCmdCount);
+    public long ProcessedInputCount => Volatile.Read(ref _processedInputCount);
+    public double LastFrameWorkMs => Volatile.Read(ref _lastFrameWorkMs);
+    public int LastFrameWetPointCount => Volatile.Read(ref _lastFrameWetPointCount);
     public event Action<TelemetrySnapshot, long>? OnFramePresented;
 
     public Action<Stroke, Guid?>? OnStrokeCommitted { get; set; }
@@ -301,6 +309,7 @@ public sealed class RenderThread : IDisposable
                 }
 
                 Interlocked.Increment(ref _loopIterations);
+                long iterWorkStart = Stopwatch.GetTimestamp();
                 bool processedAny = false;
 
                 while (_cmdChannel.Reader.TryRead(out var cmd))
@@ -312,6 +321,7 @@ public sealed class RenderThread : IDisposable
                         break;
                     }
                     HandleCommand(cmd);
+                    Volatile.Write(ref _processedCmdCount, _processedCmdCount + 1);
                     dirty = true;
                 }
 
@@ -322,6 +332,7 @@ public sealed class RenderThread : IDisposable
                     processedAny = true;
                     _inputSamplesInWindow++;
                     HandleInputSample(in sample);
+                    Volatile.Write(ref _processedInputCount, _processedInputCount + 1);
                     dirty = true;
                 }
 
@@ -391,6 +402,7 @@ public sealed class RenderThread : IDisposable
                 if (dirty && _renderer.IsDeviceReady)
                 {
                     long f0 = Stopwatch.GetTimestamp();
+                    Volatile.Write(ref _lastFrameWetPointCount, _wetPoints.Count);
                     RectD? zoomBox = _zoomWindowEnabled ? _zoomCamera.GetVisibleWorldRect() : null;
 
                     var lassoOverlay = BuildLassoOverlayState();
@@ -419,6 +431,7 @@ public sealed class RenderThread : IDisposable
                     long f1 = Stopwatch.GetTimestamp();
 
                     double frameMs = (f1 - f0) * ticksToMs;
+                    Volatile.Write(ref _lastFrameWorkMs, (f1 - iterWorkStart) * ticksToMs);
                     _frameTimesMs[_frameTimeIdx] = frameMs;
                     _frameTimeIdx = (_frameTimeIdx + 1) % _frameTimesMs.Length;
                     if (_frameTimeCount < _frameTimesMs.Length) _frameTimeCount++;
