@@ -66,19 +66,59 @@ public static class StrokeTessellator
         Span<Vector2> destination)
     {
         var pts = stroke.Points;
-        int n = pts.Length;
-        if (n == 0) return 0;
+        if (pts.Length == 0) return 0;
+        return TessellateOutlineSlice(
+            pts,
+            0,
+            pts.Length - 1,
+            stroke.OriginX,
+            stroke.OriginY,
+            cameraOriginX,
+            cameraOriginY,
+            scale,
+            stroke.Tool,
+            stroke.BaseWidth,
+            stroke.TipSharpness,
+            destination);
+    }
 
-        double relOriginX = stroke.OriginX - cameraOriginX;
-        double relOriginY = stroke.OriginY - cameraOriginY;
+    /// <summary>
+    /// Tessellates a contiguous slice [startIdx .. endIdx] (inclusive) of stroke points into a
+    /// closed outline polygon anchored relative to (cameraOriginX, cameraOriginY) at the given scale.
+    /// Uses central-difference tangents from pts[i - 1] and pts[i + 1] (clamped to [0, pts.Length - 1])
+    /// so adjacent chunks meet seamlessly with identical boundary normals and offset vertices.
+    /// </summary>
+    public static int TessellateOutlineSlice(
+        ReadOnlySpan<StrokePoint> pts,
+        int startIdx,
+        int endIdx,
+        double strokeOriginX,
+        double strokeOriginY,
+        double cameraOriginX,
+        double cameraOriginY,
+        float scale,
+        StrokeTool tool,
+        float baseWidth,
+        float tipSharpness,
+        Span<Vector2> destination)
+    {
+        int total = pts.Length;
+        if (total == 0) return 0;
 
-        if (n == 1)
+        startIdx = Math.Clamp(startIdx, 0, total - 1);
+        endIdx = Math.Clamp(endIdx, startIdx, total - 1);
+        int sliceLen = endIdx - startIdx + 1;
+
+        double relOriginX = strokeOriginX - cameraOriginX;
+        double relOriginY = strokeOriginY - cameraOriginY;
+
+        if (sliceLen == 1)
         {
             const int segs = 8;
             if (destination.Length < segs) return 0;
-            float cx = (float)((relOriginX + pts[0].X) * scale);
-            float cy = (float)((relOriginY + pts[0].Y) * scale);
-            float r = Math.Max(0.5f, ComputeHalfWidth(stroke.Tool, stroke.BaseWidth, stroke.TipSharpness, pts[0].Pressure, pts[0].TiltX, pts[0].TiltY) * scale);
+            float cx = (float)((relOriginX + pts[startIdx].X) * scale);
+            float cy = (float)((relOriginY + pts[startIdx].Y) * scale);
+            float r = Math.Max(0.5f, ComputeHalfWidth(tool, baseWidth, tipSharpness, pts[startIdx].Pressure, pts[startIdx].TiltX, pts[startIdx].TiltY) * scale);
             for (int i = 0; i < segs; i++)
             {
                 float a = (MathF.Tau * i) / segs;
@@ -87,37 +127,42 @@ public static class StrokeTessellator
             return segs;
         }
 
-        int required = n * 2;
+        int required = sliceLen * 2;
         if (destination.Length < required) return 0;
 
-        Vector2[]? rentedCenters = n > 256 ? ArrayPool<Vector2>.Shared.Rent(n) : null;
-        Span<Vector2> centers = rentedCenters != null ? rentedCenters.AsSpan(0, n) : stackalloc Vector2[n];
+        int ctxStart = Math.Max(0, startIdx - 1);
+        int ctxEnd = Math.Min(total - 1, endIdx + 1);
+        int ctxLen = ctxEnd - ctxStart + 1;
+
+        Vector2[]? rentedCenters = ctxLen > 256 ? ArrayPool<Vector2>.Shared.Rent(ctxLen) : null;
+        Span<Vector2> centers = rentedCenters != null ? rentedCenters.AsSpan(0, ctxLen) : stackalloc Vector2[ctxLen];
 
         try
         {
-            for (int i = 0; i < n; i++)
+            for (int i = ctxStart; i <= ctxEnd; i++)
             {
-                centers[i] = new Vector2(
+                centers[i - ctxStart] = new Vector2(
                     (float)((relOriginX + pts[i].X) * scale),
                     (float)((relOriginY + pts[i].Y) * scale));
             }
 
             Vector2 lastNormal = new(0, 1);
-            for (int i = 0; i < n; i++)
+            if (startIdx > 0)
             {
-                Vector2 tangent;
-                if (i == 0)
+                Vector2 seedTangent = centers[startIdx - ctxStart] - centers[startIdx - 1 - ctxStart];
+                float seedLenSq = seedTangent.LengthSquared();
+                if (seedLenSq > 1e-6f)
                 {
-                    tangent = centers[1] - centers[0];
+                    float inv = 1.0f / MathF.Sqrt(seedLenSq);
+                    lastNormal = new Vector2(-seedTangent.Y * inv, seedTangent.X * inv);
                 }
-                else if (i == n - 1)
-                {
-                    tangent = centers[n - 1] - centers[n - 2];
-                }
-                else
-                {
-                    tangent = centers[i + 1] - centers[i - 1];
-                }
+            }
+
+            for (int i = startIdx; i <= endIdx; i++)
+            {
+                int prev = Math.Max(0, i - 1);
+                int next = Math.Min(total - 1, i + 1);
+                Vector2 tangent = centers[next - ctxStart] - centers[prev - ctxStart];
 
                 float lenSq = tangent.LengthSquared();
                 Vector2 normal;
@@ -132,9 +177,11 @@ public static class StrokeTessellator
                     normal = lastNormal;
                 }
 
-                float hw = Math.Max(0.35f, ComputeHalfWidth(stroke.Tool, stroke.BaseWidth, stroke.TipSharpness, pts[i].Pressure, pts[i].TiltX, pts[i].TiltY) * scale);
-                destination[i] = centers[i] + normal * hw;
-                destination[required - 1 - i] = centers[i] - normal * hw;
+                float hw = Math.Max(0.35f, ComputeHalfWidth(tool, baseWidth, tipSharpness, pts[i].Pressure, pts[i].TiltX, pts[i].TiltY) * scale);
+                Vector2 center = centers[i - ctxStart];
+                int localIdx = i - startIdx;
+                destination[localIdx] = center + normal * hw;
+                destination[required - 1 - localIdx] = center - normal * hw;
             }
 
             return required;

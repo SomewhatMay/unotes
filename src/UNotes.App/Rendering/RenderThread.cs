@@ -154,7 +154,8 @@ public sealed class RenderThread : IDisposable
 
     // Wet active stroke & Hold-to-Snap state
     private readonly List<(double X, double Y, float Pressure, float TiltX, float TiltY, long TsUs)> _wetPoints = new(256);
-    private Stroke? _wetStrokePreview;
+    private readonly WetStrokeBuffer _wetStrokeBuffer = new();
+    private Guid _activeWetStrokeId;
     private bool _wetPreviewDirty;
     private float _holdAnchorScreenX;
     private float _holdAnchorScreenY;
@@ -410,7 +411,8 @@ public sealed class RenderThread : IDisposable
                             if (!sel.IsEmpty)
                             {
                                 _wetPoints.Clear();
-                                _wetStrokePreview = null;
+                                _wetStrokeBuffer.Clear();
+                                _activeWetStrokeId = Guid.Empty;
                                 _wetPreviewDirty = false;
                                 _holdStartTicks = 0;
                                 _lassoSelection = sel;
@@ -473,8 +475,9 @@ public sealed class RenderThread : IDisposable
                         ? new BinderTabOverlayState(_hoveredBinderTabPageIndex, _hoveredBinderTabButton, _pages.Count)
                         : null;
 
+                    var wetPreview = _wetStrokeBuffer.Count > 0 ? _wetStrokeBuffer : null;
                     _renderer.RenderMainFrame(
-                        _mainCamera, _spatialIndex, _wetStrokePreview, _paperTemplate, zoomBox,
+                        _mainCamera, _spatialIndex, wetPreview, _paperTemplate, zoomBox,
                         _paperColor, _pageLayout.Layouts, _pages, renderObjects,
                         lassoOverlay, _pdfTextSelectionRects, laserOverlay,
                         _ruler.IsVisible ? _ruler : null,
@@ -483,7 +486,7 @@ public sealed class RenderThread : IDisposable
                     if (_zoomWindowEnabled)
                     {
                         _renderer.RenderZoomFrame(
-                            _zoomCamera, _spatialIndex, _wetStrokePreview, _paperTemplate,
+                            _zoomCamera, _spatialIndex, wetPreview, _paperTemplate,
                             _paperColor, _pageLayout.Layouts, _pages, _zoomAutoAdvance, renderObjects);
                     }
                     long f1 = Stopwatch.GetTimestamp();
@@ -737,7 +740,8 @@ public sealed class RenderThread : IDisposable
                 if (ro.ReadOnly)
                 {
                     _wetPoints.Clear();
-                    _wetStrokePreview = null;
+                    _wetStrokeBuffer.Clear();
+                    _activeWetStrokeId = Guid.Empty;
                     _wetPreviewDirty = false;
                     _isErasing = false;
                     _hoveredBinderTabPageIndex = -1;
@@ -935,7 +939,8 @@ public sealed class RenderThread : IDisposable
                     }
                 }
                 _wetPoints.Clear();
-                _wetStrokePreview = null;
+                _wetStrokeBuffer.Clear();
+                _activeWetStrokeId = Guid.Empty;
                 _wetPreviewDirty = false;
                 ClearLassoSelectionInternal();
                 _renderer.ClearHotRing();
@@ -1167,7 +1172,7 @@ public sealed class RenderThread : IDisposable
                 if (ok)
                 {
                     _renderer.RenderMainFrame(
-                        _mainCamera, _spatialIndex, _wetStrokePreview, _paperTemplate,
+                        _mainCamera, _spatialIndex, _wetStrokeBuffer.Count > 0 ? _wetStrokeBuffer : null, _paperTemplate,
                         null, _paperColor, _pageLayout.Layouts, _pages, _canvasObjects);
                 }
                 sw.Stop();
@@ -1489,6 +1494,8 @@ public sealed class RenderThread : IDisposable
 
                 _stabilizer.Reset();
                 _wetPoints.Clear();
+                _wetStrokeBuffer.Clear();
+                _activeWetStrokeId = Guid.NewGuid();
                 _wetPreviewDirty = false;
                 _wetSnapped = false;
                 _wetSnappedIsClosed = false;
@@ -1633,7 +1640,8 @@ public sealed class RenderThread : IDisposable
                             TryScribbleEraseWetPoints())
                         {
                             _wetPoints.Clear();
-                            _wetStrokePreview = null;
+                            _wetStrokeBuffer.Clear();
+                            _activeWetStrokeId = Guid.Empty;
                             _wetPreviewDirty = false;
                             _wetSnapped = false;
                             _wetSnappedIsClosed = false;
@@ -1686,7 +1694,8 @@ public sealed class RenderThread : IDisposable
                     }
                 }
                 _wetPoints.Clear();
-                _wetStrokePreview = null;
+                _wetStrokeBuffer.Clear();
+                _activeWetStrokeId = Guid.Empty;
                 _wetPreviewDirty = false;
                 _wetSnapped = false;
                 _wetSnappedIsClosed = false;
@@ -1697,7 +1706,8 @@ public sealed class RenderThread : IDisposable
             }
             case ArbiterActionKind.DrawCancel:
                 _wetPoints.Clear();
-                _wetStrokePreview = null;
+                _wetStrokeBuffer.Clear();
+                _activeWetStrokeId = Guid.Empty;
                 _wetPreviewDirty = false;
                 _wetSnapped = false;
                 _wetSnappedIsClosed = false;
@@ -2557,7 +2567,90 @@ public sealed class RenderThread : IDisposable
     private void RebuildWetPreview()
     {
         _wetPreviewDirty = false;
-        _wetStrokePreview = BuildStrokeFromWetPoints();
+        if (_wetPoints.Count == 0)
+        {
+            _wetStrokeBuffer.Clear();
+            return;
+        }
+
+        if (_activeWetStrokeId == Guid.Empty)
+        {
+            _activeWetStrokeId = Guid.NewGuid();
+        }
+
+        bool isHl = _activePenOverrideHighlighter || (_activeTool == StrokeTool.Highlighter && _interactionMode != ActiveInteractionMode.Shapes);
+        var tool = _activePenOverrideHighlighter
+            ? StrokeTool.Highlighter
+            : (_interactionMode == ActiveInteractionMode.Shapes ? StrokeTool.BallPen : _activeTool);
+        uint color = isHl ? _highlighterColorArgb : _penColorArgb;
+        float width = isHl ? _highlighterBaseWidth : _penBaseWidth;
+        float sharp = tool == StrokeTool.FountainPen ? _penTipSharpness : 0.55f;
+
+        uint fillColor = 0u;
+        if (_wetSnapped && _wetSnappedIsClosed && _shapeFillEnabled)
+        {
+            byte alpha = (byte)Math.Clamp((int)Math.Round(_shapeFillOpacity * 255f), 1, 255);
+            fillColor = ((uint)alpha << 24) | (color & 0x00FFFFFFu);
+        }
+
+        bool useStraightSnap = isHl && _highlighterSnap && !_wetSnapped && _wetPoints.Count >= 2;
+        bool canAppendIncrementally =
+            !useStraightSnap &&
+            !_wetSnapped &&
+            _wetStrokeBuffer.Count > 0 &&
+            _wetStrokeBuffer.Id == _activeWetStrokeId &&
+            _wetStrokeBuffer.Count <= _wetPoints.Count &&
+            _wetStrokeBuffer.Tool == tool &&
+            _wetStrokeBuffer.ColorArgb == color &&
+            _wetStrokeBuffer.FillColorArgb == fillColor &&
+            MathF.Abs(_wetStrokeBuffer.BaseWidth - width) <= 1e-4f &&
+            MathF.Abs(_wetStrokeBuffer.TipSharpness - sharp) <= 1e-4f &&
+            !_wetStrokeBuffer.IsGeometricShape;
+
+        if (canAppendIncrementally)
+        {
+            for (int i = _wetStrokeBuffer.Count; i < _wetPoints.Count; i++)
+            {
+                var wp = _wetPoints[i];
+                _wetStrokeBuffer.AppendWorldPoint(wp.X, wp.Y, wp.Pressure, wp.TiltX, wp.TiltY, wp.TsUs);
+            }
+            return;
+        }
+
+        ReadOnlySpan<(double X, double Y, float Pressure, float TiltX, float TiltY, long TsUs)> span;
+        List<(double X, double Y, float Pressure, float TiltX, float TiltY, long TimestampUs)>? snapped = null;
+        if (useStraightSnap)
+        {
+            snapped = HighlighterSnap.SnapToStraightLine(CollectionsMarshal.AsSpan(_wetPoints), snapToAxis: true);
+            span = CollectionsMarshal.AsSpan(snapped);
+        }
+        else
+        {
+            span = CollectionsMarshal.AsSpan(_wetPoints);
+        }
+
+        int pageIndex = 0;
+        if (_mainCamera.Mode == CanvasMode.FixedPages && span.Length > 0 && _pageLayout.Layouts.Count > 0)
+        {
+            pageIndex = _pageLayout.WorldToPage(span[0].X, span[0].Y);
+        }
+
+        _wetStrokeBuffer.Begin(
+            _activeWetStrokeId,
+            pageIndex,
+            tool,
+            color,
+            width,
+            sharp,
+            fillColor,
+            _wetSnapped,
+            span[0].X,
+            span[0].Y);
+        for (int i = 0; i < span.Length; i++)
+        {
+            var wp = span[i];
+            _wetStrokeBuffer.AppendWorldPoint(wp.X, wp.Y, wp.Pressure, wp.TiltX, wp.TiltY, wp.TsUs);
+        }
     }
 
     private void PopulateDirectShapeWetPoints(DirectShapeTool shape, double x0, double y0, double x1, double y1, bool isShiftPressed, long tsUs)

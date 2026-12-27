@@ -29,6 +29,24 @@ public readonly record struct TileKey(int PageIndex, int TileX, int TileY, int L
             }
         }
     }
+
+    public static void CollectIntersectingTiles(int pageIndex, RectD worldRect, int lodBucket, HashSet<TileKey> destination)
+    {
+        if (worldRect.IsEmpty) return;
+        double worldSpan = (double)TileSizePx / Math.Max(1, lodBucket);
+        int minTx = (int)Math.Floor(worldRect.MinX / worldSpan);
+        int maxTx = (int)Math.Floor(worldRect.MaxX / worldSpan);
+        int minTy = (int)Math.Floor(worldRect.MinY / worldSpan);
+        int maxTy = (int)Math.Floor(worldRect.MaxY / worldSpan);
+
+        for (int ty = minTy; ty <= maxTy; ty++)
+        {
+            for (int tx = minTx; tx <= maxTx; tx++)
+            {
+                destination.Add(new TileKey(pageIndex, tx, ty, lodBucket));
+            }
+        }
+    }
 }
 
 /// <summary>
@@ -67,6 +85,17 @@ public sealed class LruTileCache<TValue> : IDisposable
         {
             _lru.Remove(entry.LruNode);
             _lru.AddFirst(entry.LruNode);
+            value = entry.Value;
+            return true;
+        }
+        value = default!;
+        return false;
+    }
+
+    public bool TryPeek(TileKey key, out TValue value)
+    {
+        if (_map.TryGetValue(key, out var entry))
+        {
             value = entry.Value;
             return true;
         }
@@ -120,6 +149,16 @@ public sealed class LruTileCache<TValue> : IDisposable
     }
 
     public int InvalidateMany(IEnumerable<TileKey> keys)
+    {
+        int removed = 0;
+        foreach (var k in keys)
+        {
+            if (Invalidate(k)) removed++;
+        }
+        return removed;
+    }
+
+    public int InvalidateMany(HashSet<TileKey> keys)
     {
         int removed = 0;
         foreach (var k in keys)
