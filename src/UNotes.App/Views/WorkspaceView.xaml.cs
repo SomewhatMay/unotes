@@ -72,6 +72,23 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private double _pdfDefaultHeightPt = 792.0;
     private Color _pendingCustomColor = Color.FromArgb(255, 37, 99, 235);
 
+    // Lazily constructed heavy flyout controls (avoid instantiating on every WorkspaceView open)
+    private ColorPicker? _customColorPicker;
+    private Button? _btnShapeAutoSnap;
+    private Button? _btnShapeLine;
+    private Button? _btnShapeRect;
+    private Button? _btnShapeCircle;
+    private Button? _btnShapeTriangle;
+    private ToggleSwitch? _tglShapeFill;
+    private TextBlock? _txtShapeFillOpacity;
+    private Slider? _sldShapeFillOpacity;
+    private bool _shapeFillEnabled;
+    private int _shapeFillOpacityPct = 20;
+    private CheckBox? _chkLassoHandwriting;
+    private CheckBox? _chkLassoImages;
+    private CheckBox? _chkLassoTextBoxes;
+    private CheckBox? _chkLassoTape;
+
     // Live TextBox editing state
     private CanvasObject? _editingTextBoxOriginal;
     private double _editingTextWorldX;
@@ -2190,45 +2207,162 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void OnSelectShapeTriangleClick(object sender, RoutedEventArgs e) =>
         SelectDirectShape(DirectShapeTool.Triangle, hideFlyout: true);
 
+    private void OnShapesFlyoutOpening(object sender, object e)
+    {
+        if (ShapesFlyout.Content == null)
+        {
+            var panel = new StackPanel { Spacing = 6, Width = 228 };
+            panel.Children.Add(new TextBlock
+            {
+                Text = "Shape Mode",
+                FontWeight = FontWeights.SemiBold,
+                FontSize = 13,
+                Foreground = ThemeHelper.GetBrush(this, "AppTextPrimaryBrush")
+            });
+
+            Button MakeShapeBtn(string label, string pathData, RoutedEventHandler click)
+            {
+                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+                row.Children.Add(new PathIcon
+                {
+                    Width = 14,
+                    Height = 14,
+                    Data = (Geometry)XamlBindingHelper.ConvertValue(typeof(Geometry), pathData)
+                });
+                row.Children.Add(new TextBlock { Text = label });
+                var btn = new Button
+                {
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Left,
+                    CornerRadius = new CornerRadius(8),
+                    Content = row
+                };
+                btn.Click += click;
+                return btn;
+            }
+
+            _btnShapeAutoSnap = MakeShapeBtn("Auto-Snap (Freehand)",
+                "F0 M 1,7.2 L 6.8,7.2 L 6.8,13 L 1,13 Z M 2.2,8.4 L 5.6,8.4 L 5.6,11.8 L 2.2,11.8 Z M 10,1 A 3,3 0 1 1 10,7 A 3,3 0 1 1 10,1 Z M 10,2.2 A 1.8,1.8 0 1 1 10,5.8 A 1.8,1.8 0 1 1 10,2.2 Z",
+                OnSelectShapeAutoSnapClick);
+            _btnShapeLine = MakeShapeBtn("Line",
+                "M 1.5,11.4 L 11.4,1.5 L 12.5,2.6 L 2.6,12.5 Z",
+                OnSelectShapeLineClick);
+            _btnShapeRect = MakeShapeBtn("Rectangle / Square",
+                "F0 M 1.5,2.5 L 12.5,2.5 L 12.5,11.5 L 1.5,11.5 Z M 2.9,3.9 L 11.1,3.9 L 11.1,10.1 L 2.9,10.1 Z",
+                OnSelectShapeRectClick);
+            _btnShapeCircle = MakeShapeBtn("Circle / Ellipse",
+                "F0 M 7,1.5 A 5.5,5.5 0 1 1 7,12.5 A 5.5,5.5 0 1 1 7,1.5 Z M 7,2.9 A 4.1,4.1 0 1 1 7,11.1 A 4.1,4.1 0 1 1 7,2.9 Z",
+                OnSelectShapeCircleClick);
+            _btnShapeTriangle = MakeShapeBtn("Triangle",
+                "F0 M 7,1.5 L 12.5,12 L 1.5,12 Z M 7,4.3 L 3.8,10.6 L 10.2,10.6 Z",
+                OnSelectShapeTriangleClick);
+
+            panel.Children.Add(_btnShapeAutoSnap);
+            panel.Children.Add(_btnShapeLine);
+            panel.Children.Add(_btnShapeRect);
+            panel.Children.Add(_btnShapeCircle);
+            panel.Children.Add(_btnShapeTriangle);
+            panel.Children.Add(new Border
+            {
+                Height = 1,
+                Background = ThemeHelper.GetBrush(this, "AppBorderHairlineBrush"),
+                Margin = new Thickness(0, 2, 0, 2)
+            });
+
+            var fillHeader = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+            fillHeader.Children.Add(new FontIcon { Glyph = "\uE790", FontSize = 12, Foreground = ThemeHelper.GetBrush(this, "AppTextSecondaryBrush") });
+            fillHeader.Children.Add(new TextBlock { Text = "Fill Closed Shapes", FontSize = 12.5 });
+            _tglShapeFill = new ToggleSwitch
+            {
+                Header = fillHeader,
+                IsOn = _shapeFillEnabled,
+                OnContent = $"{_shapeFillOpacityPct}% Fill On",
+                OffContent = "Outline Only"
+            };
+            _tglShapeFill.Toggled += OnShapeFillToggled;
+            panel.Children.Add(_tglShapeFill);
+
+            var opacityStack = new StackPanel { Spacing = 2, Margin = new Thickness(0, 2, 0, 0) };
+            var opacityHeader = new Grid();
+            var opacityLabel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+            opacityLabel.Children.Add(new FontIcon { Glyph = "\uE793", FontSize = 12, Foreground = ThemeHelper.GetBrush(this, "AppTextSecondaryBrush") });
+            opacityLabel.Children.Add(new TextBlock { Text = "Fill Opacity", FontSize = 12, Foreground = ThemeHelper.GetBrush(this, "AppTextSecondaryBrush"), VerticalAlignment = VerticalAlignment.Center });
+            _txtShapeFillOpacity = new TextBlock
+            {
+                Text = $"{_shapeFillOpacityPct}%",
+                FontSize = 12,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = ThemeHelper.GetBrush(this, "AppAccentTextBrush"),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            opacityHeader.Children.Add(opacityLabel);
+            opacityHeader.Children.Add(_txtShapeFillOpacity);
+            opacityStack.Children.Add(opacityHeader);
+
+            _sldShapeFillOpacity = new Slider
+            {
+                Minimum = 5,
+                Maximum = 100,
+                Value = _shapeFillOpacityPct,
+                StepFrequency = 5
+            };
+            AutomationProperties.SetAutomationId(_sldShapeFillOpacity, "SldShapeFillOpacity");
+            _sldShapeFillOpacity.ValueChanged += OnShapeFillOpacityChanged;
+            opacityStack.Children.Add(_sldShapeFillOpacity);
+            panel.Children.Add(opacityStack);
+
+            ShapesFlyout.Content = panel;
+        }
+
+        UpdateShapeFlyoutHighlights();
+    }
+
     private void OnShapeFillToggled(object sender, RoutedEventArgs e)
     {
-        _renderThread.Commands.TryWrite(new SetShapeFillCmd(TglShapeFill.IsOn));
+        if (_tglShapeFill == null) return;
+        _shapeFillEnabled = _tglShapeFill.IsOn;
+        _renderThread.Commands.TryWrite(new SetShapeFillCmd(_shapeFillEnabled));
         SelectDirectShape(_selectedDirectShape, hideFlyout: false);
     }
 
     private void OnShapeFillOpacityChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
         int pct = (int)Math.Round(e.NewValue);
-        if (TxtShapeFillOpacity != null)
+        _shapeFillOpacityPct = pct;
+        if (_txtShapeFillOpacity != null)
         {
-            TxtShapeFillOpacity.Text = $"{pct}%";
+            _txtShapeFillOpacity.Text = $"{pct}%";
         }
-        if (TglShapeFill != null)
+        if (_tglShapeFill != null)
         {
-            TglShapeFill.OnContent = $"{pct}% Fill On";
+            _tglShapeFill.OnContent = $"{pct}% Fill On";
         }
         _renderThread?.Commands.TryWrite(new SetShapeFillOpacityCmd((float)(pct / 100.0)));
     }
 
     private void UpdateShapeFlyoutHighlights()
     {
+        if (_btnShapeAutoSnap == null) return;
+
         var accentSoftBg = ThemeHelper.GetBrush(this, "AppAccentSoftBgBrush");
         var accentText = ThemeHelper.GetBrush(this, "AppAccentTextBrush");
         var transparent = new SolidColorBrush(Colors.Transparent);
         var defaultFg = ThemeHelper.GetBrush(this, "AppTextPrimaryBrush");
 
-        void Style(Button btn, DirectShapeTool shape)
+        void Style(Button? btn, DirectShapeTool shape)
         {
+            if (btn == null) return;
             bool active = _selectedDirectShape == shape;
             btn.Background = active ? accentSoftBg : transparent;
             btn.Foreground = active ? accentText : defaultFg;
         }
 
-        Style(BtnShapeAutoSnap, DirectShapeTool.AutoSnap);
-        Style(BtnShapeLine, DirectShapeTool.Line);
-        Style(BtnShapeRect, DirectShapeTool.Rectangle);
-        Style(BtnShapeCircle, DirectShapeTool.Circle);
-        Style(BtnShapeTriangle, DirectShapeTool.Triangle);
+        Style(_btnShapeAutoSnap, DirectShapeTool.AutoSnap);
+        Style(_btnShapeLine, DirectShapeTool.Line);
+        Style(_btnShapeRect, DirectShapeTool.Rectangle);
+        Style(_btnShapeCircle, DirectShapeTool.Circle);
+        Style(_btnShapeTriangle, DirectShapeTool.Triangle);
     }
 
     private void OnToolLassoClick(SplitButton sender, SplitButtonClickEventArgs args)
@@ -2656,13 +2790,63 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         ApplyTemplateToAllPages(newTemplate);
     }
 
+    private void OnLassoFlyoutOpening(object sender, object e)
+    {
+        if (LassoFlyout.Content != null) return;
+
+        var panel = new StackPanel { Spacing = 6, Width = 216 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = "Lasso Selection Filter",
+            FontWeight = FontWeights.SemiBold,
+            FontSize = 13,
+            Foreground = ThemeHelper.GetBrush(this, "AppTextPrimaryBrush")
+        });
+
+        CheckBox MakeFilterCheck(string glyph, string label)
+        {
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+            row.Children.Add(new FontIcon { Glyph = glyph, FontSize = 12, Foreground = ThemeHelper.GetBrush(this, "AppTextSecondaryBrush") });
+            row.Children.Add(new TextBlock { Text = label });
+            var cb = new CheckBox { IsChecked = true, Content = row };
+            cb.Click += OnLassoFilterChanged;
+            return cb;
+        }
+
+        _chkLassoHandwriting = MakeFilterCheck("\uEE56", "Handwriting");
+        _chkLassoImages = MakeFilterCheck("\uEB9F", "Images");
+        _chkLassoTextBoxes = MakeFilterCheck("\uE8D2", "Text Boxes");
+        _chkLassoTape = MakeFilterCheck("\uE8A1", "Tape");
+
+        panel.Children.Add(_chkLassoHandwriting);
+        panel.Children.Add(_chkLassoImages);
+        panel.Children.Add(_chkLassoTextBoxes);
+        panel.Children.Add(_chkLassoTape);
+
+        var pasteRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        pasteRow.Children.Add(new FontIcon { Glyph = "\uE77F", FontSize = 13 });
+        pasteRow.Children.Add(new TextBlock { Text = "Paste Clipboard" });
+        var pasteBtn = new Button
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Left,
+            CornerRadius = new CornerRadius(8),
+            Margin = new Thickness(0, 4, 0, 0),
+            Content = pasteRow
+        };
+        pasteBtn.Click += OnLassoPasteClick;
+        panel.Children.Add(pasteBtn);
+
+        LassoFlyout.Content = panel;
+    }
+
     private void OnLassoFilterChanged(object sender, RoutedEventArgs e)
     {
         var filter = LassoFilter.None;
-        if (ChkLassoHandwriting.IsChecked == true) filter |= LassoFilter.Handwriting;
-        if (ChkLassoImages.IsChecked == true) filter |= LassoFilter.Images;
-        if (ChkLassoTextBoxes.IsChecked == true) filter |= LassoFilter.TextBoxes;
-        if (ChkLassoTape.IsChecked == true) filter |= LassoFilter.Tape;
+        if (_chkLassoHandwriting?.IsChecked == true) filter |= LassoFilter.Handwriting;
+        if (_chkLassoImages?.IsChecked == true) filter |= LassoFilter.Images;
+        if (_chkLassoTextBoxes?.IsChecked == true) filter |= LassoFilter.TextBoxes;
+        if (_chkLassoTape?.IsChecked == true) filter |= LassoFilter.Tape;
         _renderThread.Commands.TryWrite(new SetLassoFilterCmd(filter));
     }
 
@@ -2793,6 +2977,38 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void OnColorPreset0Click(object sender, RoutedEventArgs e) => SelectColorSlot(0);
     private void OnColorPreset1Click(object sender, RoutedEventArgs e) => SelectColorSlot(1);
     private void OnColorPreset2Click(object sender, RoutedEventArgs e) => SelectColorSlot(2);
+
+    private void OnColorPickerFlyoutOpening(object sender, object e)
+    {
+        if (ColorPickerFlyout.Content == null)
+        {
+            _customColorPicker = new ColorPicker
+            {
+                IsColorSliderVisible = true,
+                IsColorChannelTextInputVisible = false,
+                IsHexInputVisible = true,
+                IsAlphaEnabled = false,
+                Color = _pendingCustomColor
+            };
+            _customColorPicker.ColorChanged += OnCustomColorChanged;
+
+            var applyBtn = new Button
+            {
+                Content = "Apply to Active Slot",
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Background = ThemeHelper.GetBrush(this, "AppAccentBrush"),
+                Foreground = new SolidColorBrush(Colors.White),
+                BorderThickness = new Thickness(0),
+                CornerRadius = new CornerRadius(8)
+            };
+            applyBtn.Click += OnApplyCustomColorClick;
+
+            var panel = new StackPanel { Spacing = 10 };
+            panel.Children.Add(_customColorPicker);
+            panel.Children.Add(applyBtn);
+            ColorPickerFlyout.Content = panel;
+        }
+    }
 
     private void OnCustomColorChanged(ColorPicker sender, ColorChangedEventArgs args) =>
         _pendingCustomColor = args.NewColor;

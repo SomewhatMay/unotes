@@ -562,6 +562,8 @@ public sealed class UndoRedoManager
 /// </summary>
 public sealed class SqliteStore : IDisposable
 {
+    private const int CurrentSchemaVersion = 1;
+
     private readonly SqliteConnection _conn;
     private readonly object _sync = new();
     private SqliteTransaction? _activeTx;
@@ -606,8 +608,23 @@ public sealed class SqliteStore : IDisposable
         }
     }
 
+    private int GetUserVersion()
+    {
+        lock (_sync)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = "PRAGMA user_version;";
+            return Convert.ToInt32(cmd.ExecuteScalar());
+        }
+    }
+
     private void EnsureSchema()
     {
+        if (GetUserVersion() >= CurrentSchemaVersion)
+        {
+            return;
+        }
+
         ExecuteNonQuery("""
             CREATE TABLE IF NOT EXISTS folders (
                 id TEXT PRIMARY KEY,
@@ -767,6 +784,8 @@ public sealed class SqliteStore : IDisposable
 
         // Materialize real pages rows for any migrated notebooks lacking pages, and backfill strokes.page_id
         MigrateMissingPagesAndBackfillStrokePageIds();
+
+        ExecuteNonQuery($"PRAGMA user_version = {CurrentSchemaVersion};");
     }
 
     private void MigrateMissingPagesAndBackfillStrokePageIds()

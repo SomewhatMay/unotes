@@ -28,6 +28,7 @@ public sealed partial class MainWindow : Window
     private bool _isDraggingSplitter;
     private bool _isHoveringSplitter;
     private bool _isFullScreen;
+    private bool _splitViewLoaded;
     private double _lastTitleBarLeftInset = -1;
     private double _lastTitleBarRightInset = -1;
     private bool? _lastTitleBarSplitOpen;
@@ -83,7 +84,7 @@ public sealed partial class MainWindow : Window
             ThemeHelper.SyncTitleBar(this, ThemeHelper.IsDark(RootSplitGrid, _settings.ThemeMode));
             PushCanvasBackdropToAllWorkspaces();
             UpdateSplitterVisuals();
-            if (SplitViewPane.Visibility == Visibility.Visible) RefreshSplitChooserList();
+            if (IsSplitViewVisible) RefreshSplitChooserList();
         };
         RootSplitGrid.Loaded += (_, _) => UpdateTitleBarInsets();
         RootSplitGrid.SizeChanged += (_, _) => UpdateTitleBarInsets();
@@ -96,7 +97,6 @@ public sealed partial class MainWindow : Window
 
         MainTabView.Loaded += OnMainTabViewLoaded;
         MainTabView.BringIntoViewRequested += (_, e) => e.Handled = true;
-        SplitTabView.BringIntoViewRequested += (_, e) => e.Handled = true;
         Activated += OnWindowActivated;
         Closed += OnWindowClosed;
 
@@ -365,7 +365,7 @@ public sealed partial class MainWindow : Window
                 if (splitTab.Content is WorkspaceView sws) sws.UpdateTitle(trimmed);
             }
             LibraryViewControl.Refresh();
-            if (SplitViewPane.Visibility == Visibility.Visible) RefreshSplitChooserList();
+            if (IsSplitViewVisible) RefreshSplitChooserList();
         }
     }
 
@@ -385,9 +385,20 @@ public sealed partial class MainWindow : Window
     // Symmetric Dual-Pane Split View (Full TabView + Embedded Document Chooser)
     // -------------------------------------------------------------------------
 
+    private bool IsSplitViewVisible => _splitViewLoaded && SplitViewPane?.Visibility == Visibility.Visible;
+
+    private void EnsureSplitViewLoaded()
+    {
+        if (_splitViewLoaded) return;
+        RootSplitGrid.FindName(nameof(SplitViewSplitter));
+        RootSplitGrid.FindName(nameof(SplitViewPane));
+        SplitTabView.BringIntoViewRequested += (_, e) => e.Handled = true;
+        _splitViewLoaded = true;
+    }
+
     private void ToggleSplitView()
     {
-        if (SplitViewPane.Visibility == Visibility.Visible)
+        if (IsSplitViewVisible)
         {
             CloseSplitView();
         }
@@ -401,6 +412,7 @@ public sealed partial class MainWindow : Window
 
     private void ShowSplitViewPane()
     {
+        EnsureSplitViewLoaded();
         if (SplitViewPane.Visibility == Visibility.Visible) return;
         PrimaryPaneColumn.Width = new GridLength(1, GridUnitType.Star);
         SplitPaneColumn.MinWidth = 340;
@@ -595,6 +607,7 @@ public sealed partial class MainWindow : Window
 
     private void CloseSplitView()
     {
+        if (!_splitViewLoaded) return;
         foreach (var tab in _splitTabs.Values.ToList())
         {
             CloseSplitTabInternal(tab);
@@ -619,7 +632,7 @@ public sealed partial class MainWindow : Window
             if (scale <= 0.1) scale = 1.0;
             double leftInset = AppWindow.TitleBar.LeftInset / scale;
             double rightInset = AppWindow.TitleBar.RightInset / scale;
-            bool splitOpen = SplitViewPane.Visibility == Visibility.Visible;
+            bool splitOpen = IsSplitViewVisible;
 
             if (_lastTitleBarSplitOpen == splitOpen &&
                 Math.Abs(_lastTitleBarLeftInset - leftInset) < 0.5 &&
@@ -635,12 +648,18 @@ public sealed partial class MainWindow : Window
             if (splitOpen)
             {
                 AppTitleBarDragRegion.Margin = new Thickness(leftInset, 0, 0, 0);
-                SplitTitleBarFooter.Margin = new Thickness(0, 0, rightInset, 0);
+                if (SplitTitleBarFooter != null)
+                {
+                    SplitTitleBarFooter.Margin = new Thickness(0, 0, rightInset, 0);
+                }
             }
             else
             {
                 AppTitleBarDragRegion.Margin = new Thickness(0, 0, rightInset, 0);
-                SplitTitleBarFooter.Margin = new Thickness(0);
+                if (SplitTitleBarFooter != null)
+                {
+                    SplitTitleBarFooter.Margin = new Thickness(0);
+                }
             }
         }
         catch { }
@@ -660,7 +679,7 @@ public sealed partial class MainWindow : Window
         catch { }
 
         SetTabStripVisibility(MainTabView, !enable);
-        if (SplitViewPane.Visibility == Visibility.Visible)
+        if (IsSplitViewVisible)
         {
             SetTabStripVisibility(SplitTabView, !enable);
         }
@@ -800,7 +819,7 @@ public sealed partial class MainWindow : Window
     private void SyncWorkspaceTabActiveStates()
     {
         var activeMainWs = (MainTabView.SelectedItem as TabViewItem)?.Content as WorkspaceView;
-        bool splitVisible = SplitViewPane.Visibility == Visibility.Visible;
+        bool splitVisible = IsSplitViewVisible;
         var activeSplitWs = splitVisible
             ? (SplitTabView.SelectedItem as TabViewItem)?.Content as WorkspaceView
             : null;
@@ -1120,7 +1139,7 @@ public sealed partial class MainWindow : Window
         if (args.WindowActivationState == WindowActivationState.Deactivated)
         {
             ActiveWorkspace?.OnWindowFocusLost();
-            if ((SplitTabView.SelectedItem as TabViewItem)?.Content is WorkspaceView sws)
+            if (_splitViewLoaded && (SplitTabView?.SelectedItem as TabViewItem)?.Content is WorkspaceView sws)
             {
                 sws.OnWindowFocusLost();
             }
