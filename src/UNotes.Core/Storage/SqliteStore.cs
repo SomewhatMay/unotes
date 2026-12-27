@@ -562,11 +562,17 @@ public sealed class UndoRedoManager
 /// </summary>
 public sealed class SqliteStore : IDisposable
 {
+    private const int CurrentSchemaVersion = 1;
+
     private readonly SqliteConnection _conn;
     private readonly object _sync = new();
     private SqliteTransaction? _activeTx;
+    private long _libraryVersion;
 
     public string DatabasePath { get; }
+    public long LibraryVersion => Volatile.Read(ref _libraryVersion);
+
+    private void BumpLibraryVersion() => Interlocked.Increment(ref _libraryVersion);
 
     public SqliteStore(string databasePath, bool synchronousFull = true)
     {
@@ -602,8 +608,23 @@ public sealed class SqliteStore : IDisposable
         }
     }
 
+    private int GetUserVersion()
+    {
+        lock (_sync)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = "PRAGMA user_version;";
+            return Convert.ToInt32(cmd.ExecuteScalar());
+        }
+    }
+
     private void EnsureSchema()
     {
+        if (GetUserVersion() >= CurrentSchemaVersion)
+        {
+            return;
+        }
+
         ExecuteNonQuery("""
             CREATE TABLE IF NOT EXISTS folders (
                 id TEXT PRIMARY KEY,
@@ -763,6 +784,8 @@ public sealed class SqliteStore : IDisposable
 
         // Materialize real pages rows for any migrated notebooks lacking pages, and backfill strokes.page_id
         MigrateMissingPagesAndBackfillStrokePageIds();
+
+        ExecuteNonQuery($"PRAGMA user_version = {CurrentSchemaVersion};");
     }
 
     private void MigrateMissingPagesAndBackfillStrokePageIds()
@@ -925,6 +948,7 @@ public sealed class SqliteStore : IDisposable
             cmd.Parameters.AddWithValue("$updated", folder.UpdatedAtUtcMs);
             cmd.ExecuteNonQuery();
         }
+        BumpLibraryVersion();
         return folder;
     }
 
@@ -938,6 +962,7 @@ public sealed class SqliteStore : IDisposable
             cmd.Parameters.AddWithValue("$id", folderId.ToString("D"));
             cmd.ExecuteNonQuery();
         }
+        BumpLibraryVersion();
     }
 
     public IReadOnlyList<Guid> SoftDeleteFolder(Guid folderId)
@@ -992,6 +1017,7 @@ public sealed class SqliteStore : IDisposable
             nbCmd.Parameters.AddWithValue("$id", folderId.ToString("D"));
             nbCmd.ExecuteNonQuery();
         });
+        BumpLibraryVersion();
         return affectedNotebooks;
     }
 
@@ -1038,6 +1064,7 @@ public sealed class SqliteStore : IDisposable
             nbCmd.Parameters.AddWithValue("$id", folderId.ToString("D"));
             nbCmd.ExecuteNonQuery();
         });
+        BumpLibraryVersion();
     }
 
     public List<FolderModel> ListFolders(Guid? parentFolderId, bool trashOnly = false)
@@ -1207,6 +1234,7 @@ public sealed class SqliteStore : IDisposable
 
             IndexSearchText(doc.Id, null, doc.Title, string.Empty);
         });
+        BumpLibraryVersion();
     }
 
     public void RenameNotebook(Guid notebookId, string newTitle)
@@ -1222,6 +1250,7 @@ public sealed class SqliteStore : IDisposable
 
             IndexSearchText(notebookId, null, newTitle.Trim(), string.Empty);
         });
+        BumpLibraryVersion();
     }
 
     public void SetNotebookFavorite(Guid notebookId, bool isFavorite)
@@ -1234,6 +1263,7 @@ public sealed class SqliteStore : IDisposable
             cmd.Parameters.AddWithValue("$id", notebookId.ToString("D"));
             cmd.ExecuteNonQuery();
         }
+        BumpLibraryVersion();
     }
 
     public void SetNotebookPaperTemplate(Guid notebookId, PaperTemplate template)
@@ -1252,6 +1282,7 @@ public sealed class SqliteStore : IDisposable
             nbCmd.Parameters.AddWithValue("$id", notebookId.ToString("D"));
             nbCmd.ExecuteNonQuery();
         }
+        BumpLibraryVersion();
     }
 
     public void SetSinglePagePaperTemplate(Guid pageId, PaperTemplate template)
@@ -1310,6 +1341,7 @@ public sealed class SqliteStore : IDisposable
                 pgCmd.ExecuteNonQuery();
             }
         });
+        BumpLibraryVersion();
         return previous;
     }
 
@@ -1337,6 +1369,7 @@ public sealed class SqliteStore : IDisposable
                 TranslateStrokesForLayoutChangeInternal(notebookId, oldRects, pages, scrollDirection);
             }
         });
+        BumpLibraryVersion();
     }
 
     public void MoveNotebook(Guid notebookId, Guid? targetFolderId)
@@ -1349,6 +1382,7 @@ public sealed class SqliteStore : IDisposable
             cmd.Parameters.AddWithValue("$id", notebookId.ToString("D"));
             cmd.ExecuteNonQuery();
         }
+        BumpLibraryVersion();
     }
 
     public void SoftDeleteNotebook(Guid notebookId)
@@ -1361,6 +1395,7 @@ public sealed class SqliteStore : IDisposable
             cmd.Parameters.AddWithValue("$id", notebookId.ToString("D"));
             cmd.ExecuteNonQuery();
         }
+        BumpLibraryVersion();
     }
 
     public void RestoreNotebook(Guid notebookId)
@@ -1373,6 +1408,7 @@ public sealed class SqliteStore : IDisposable
             cmd.Parameters.AddWithValue("$id", notebookId.ToString("D"));
             cmd.ExecuteNonQuery();
         }
+        BumpLibraryVersion();
     }
 
     public void EmptyTrash()
@@ -1415,6 +1451,7 @@ public sealed class SqliteStore : IDisposable
             using var folderDel = CreateCommand("DELETE FROM folders WHERE deleted_at_ms IS NOT NULL;");
             folderDel.ExecuteNonQuery();
         });
+        BumpLibraryVersion();
     }
 
     public List<NotebookModel> ListNotebooks(
@@ -1819,6 +1856,7 @@ public sealed class SqliteStore : IDisposable
             cmd.Parameters.AddWithValue("$id", pageId.ToString("D"));
             cmd.ExecuteNonQuery();
         }
+        BumpLibraryVersion();
     }
 
     public void SoftDeletePage(Guid notebookId, Guid pageId)
@@ -2074,6 +2112,7 @@ public sealed class SqliteStore : IDisposable
         cmd.Parameters.AddWithValue("$ts", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         cmd.Parameters.AddWithValue("$id", notebookId.ToString("D"));
         cmd.ExecuteNonQuery();
+        BumpLibraryVersion();
     }
 
     // -------------------------------------------------------------------------
@@ -2182,7 +2221,7 @@ public sealed class SqliteStore : IDisposable
         float sharp = (float)reader.GetDouble(6);
         double ox = reader.GetDouble(7);
         double oy = reader.GetDouble(8);
-        byte[] blob = (byte[])reader[9];
+        byte[] blob = reader.GetFieldValue<byte[]>(9);
         long z = reader.GetInt64(10);
         bool deleted = reader.GetInt32(11) != 0;
         bool isGeometric = reader.FieldCount > 12 && !reader.IsDBNull(12) && reader.GetInt32(12) != 0;
@@ -2699,6 +2738,7 @@ public sealed class SqliteStore : IDisposable
                 ins.ExecuteNonQuery();
             }
         }
+        BumpLibraryVersion();
     }
 
     public void IndexSearchText(Guid documentId, int? pageIndex, string title, string body)
@@ -2723,6 +2763,7 @@ public sealed class SqliteStore : IDisposable
             ins.Parameters.AddWithValue("$body", body);
             ins.ExecuteNonQuery();
         }
+        BumpLibraryVersion();
     }
 
     public List<SearchHit> Search(string ftsQuery, int limit = 50)

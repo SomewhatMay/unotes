@@ -470,41 +470,10 @@
                                     Click="OnToolLassoClick">
                                     <FontIcon Glyph="&#xEF20;" FontSize="14" />
                                     <SplitButton.Flyout>
-                                        <Flyout FlyoutPresenterStyle="{StaticResource UnifiedFlyoutPresenterStyle}">
-                                            <StackPanel Spacing="6" Width="216">
-                                                <TextBlock Text="Lasso Selection Filter" FontWeight="SemiBold" FontSize="13" Foreground="{ThemeResource AppTextPrimaryBrush}" />
-                                                <CheckBox x:Name="ChkLassoHandwriting" IsChecked="True" Click="OnLassoFilterChanged">
-                                                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                                        <FontIcon Glyph="&#xEE56;" FontSize="12" Foreground="{ThemeResource AppTextSecondaryBrush}" />
-                                                        <TextBlock Text="Handwriting" />
-                                                    </StackPanel>
-                                                </CheckBox>
-                                                <CheckBox x:Name="ChkLassoImages" IsChecked="True" Click="OnLassoFilterChanged">
-                                                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                                        <FontIcon Glyph="&#xEB9F;" FontSize="12" Foreground="{ThemeResource AppTextSecondaryBrush}" />
-                                                        <TextBlock Text="Images" />
-                                                    </StackPanel>
-                                                </CheckBox>
-                                                <CheckBox x:Name="ChkLassoTextBoxes" IsChecked="True" Click="OnLassoFilterChanged">
-                                                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                                        <FontIcon Glyph="&#xE8D2;" FontSize="12" Foreground="{ThemeResource AppTextSecondaryBrush}" />
-                                                        <TextBlock Text="Text Boxes" />
-                                                    </StackPanel>
-                                                </CheckBox>
-                                                <CheckBox x:Name="ChkLassoTape" IsChecked="True" Click="OnLassoFilterChanged">
-                                                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                                        <FontIcon Glyph="&#xE8A1;" FontSize="12" Foreground="{ThemeResource AppTextSecondaryBrush}" />
-                                                        <TextBlock Text="Tape" />
-                                                    </StackPanel>
-                                                </CheckBox>
-                                                <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" CornerRadius="8" Click="OnLassoPasteClick" Margin="0,4,0,0">
-                                                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                                        <FontIcon Glyph="&#xE77F;" FontSize="13" />
-                                                        <TextBlock Text="Paste Clipboard" />
-                                                    </StackPanel>
-                                                </Button>
-                                            </StackPanel>
-                                        </Flyout>
+                                        <Flyout
+                                            x:Name="LassoFlyout"
+                                            FlyoutPresenterStyle="{StaticResource UnifiedFlyoutPresenterStyle}"
+                                            Opening="OnLassoFlyoutOpening" />
                                     </SplitButton.Flyout>
                                 </SplitButton>
 
@@ -570,18 +539,10 @@
                                     ToolTipService.ToolTip="Custom Color / HEX">
                                     <FontIcon Glyph="&#xE790;" FontSize="12" />
                                     <Button.Flyout>
-                                        <Flyout FlyoutPresenterStyle="{StaticResource UnifiedFlyoutPresenterStyle}">
-                                            <StackPanel Spacing="10">
-                                                <ColorPicker
-                                                    x:Name="CustomColorPicker"
-                                                    IsColorSliderVisible="True"
-                                                    IsColorChannelTextInputVisible="False"
-                                                    IsHexInputVisible="True"
-                                                    IsAlphaEnabled="False"
-                                                    ColorChanged="OnCustomColorChanged" />
-                                                <Button Content="Apply to Active Slot" HorizontalAlignment="Stretch" Background="{ThemeResource AppAccentBrush}" Foreground="White" BorderThickness="0" CornerRadius="8" Click="OnApplyCustomColorClick" />
-                                            </StackPanel>
-                                        </Flyout>
+                                        <Flyout
+                                            x:Name="ColorPickerFlyout"
+                                            FlyoutPresenterStyle="{StaticResource UnifiedFlyoutPresenterStyle}"
+                                            Opening="OnColorPickerFlyoutOpening" />
                                     </Button.Flyout>
                                 </Button>
 
@@ -879,71 +840,10 @@
                                 Height="14"
                                 Data="F0 M 1,7.2 L 6.8,7.2 L 6.8,13 L 1,13 Z M 2.2,8.4 L 5.6,8.4 L 5.6,11.8 L 2.2,11.8 Z M 10,1 A 3,3 0 1 1 10,7 A 3,3 0 1 1 10,1 Z M 10,2.2 A 1.8,1.8 0 1 1 10,5.8 A 1.8,1.8 0 1 1 10,2.2 Z" />
                             <SplitButton.Flyout>
-                                <Flyout FlyoutPresenterStyle="{StaticResource UnifiedFlyoutPresenterStyle}">
-                                    <StackPanel Spacing="6" Width="228">
-                                        <TextBlock Text="Shape Mode" FontWeight="SemiBold" FontSize="13" Foreground="{ThemeResource AppTextPrimaryBrush}" />
-                                        <Button x:Name="BtnShapeAutoSnap" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" CornerRadius="8" Click="OnSelectShapeAutoSnapClick">
-                                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                                <PathIcon Width="14" Height="14" Data="F0 M 1,7.2 L 6.8,7.2 L 6.8,13 L 1,13 Z M 2.2,8.4 L 5.6,8.4 L 5.6,11.8 L 2.2,11.8 Z M 10,1 A 3,3 0 1 1 10,7 A 3,3 0 1 1 10,1 Z M 10,2.2 A 1.8,1.8 0 1 1 10,5.8 A 1.8,1.8 0 1 1 10,2.2 Z" />
-                                                <TextBlock Text="Auto-Snap (Freehand)" />
-                                            </StackPanel>
-                                        </Button>
-                                        <Button x:Name="BtnShapeLine" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" CornerRadius="8" Click="OnSelectShapeLineClick">
-                                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                                <PathIcon Width="14" Height="14" Data="M 1.5,11.4 L 11.4,1.5 L 12.5,2.6 L 2.6,12.5 Z" />
-                                                <TextBlock Text="Line" />
-                                            </StackPanel>
-                                        </Button>
-                                        <Button x:Name="BtnShapeRect" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" CornerRadius="8" Click="OnSelectShapeRectClick">
-                                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                                <PathIcon Width="14" Height="14" Data="F0 M 1.5,2.5 L 12.5,2.5 L 12.5,11.5 L 1.5,11.5 Z M 2.9,3.9 L 11.1,3.9 L 11.1,10.1 L 2.9,10.1 Z" />
-                                                <TextBlock Text="Rectangle / Square" />
-                                            </StackPanel>
-                                        </Button>
-                                        <Button x:Name="BtnShapeCircle" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" CornerRadius="8" Click="OnSelectShapeCircleClick">
-                                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                                <PathIcon Width="14" Height="14" Data="F0 M 7,1.5 A 5.5,5.5 0 1 1 7,12.5 A 5.5,5.5 0 1 1 7,1.5 Z M 7,2.9 A 4.1,4.1 0 1 1 7,11.1 A 4.1,4.1 0 1 1 7,2.9 Z" />
-                                                <TextBlock Text="Circle / Ellipse" />
-                                            </StackPanel>
-                                        </Button>
-                                        <Button x:Name="BtnShapeTriangle" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" CornerRadius="8" Click="OnSelectShapeTriangleClick">
-                                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                                <PathIcon Width="14" Height="14" Data="F0 M 7,1.5 L 12.5,12 L 1.5,12 Z M 7,4.3 L 3.8,10.6 L 10.2,10.6 Z" />
-                                                <TextBlock Text="Triangle" />
-                                            </StackPanel>
-                                        </Button>
-                                        <Border Height="1" Background="{ThemeResource AppBorderHairlineBrush}" Margin="0,2" />
-                                        <ToggleSwitch
-                                            x:Name="TglShapeFill"
-                                            OnContent="20% Fill On"
-                                            OffContent="Outline Only"
-                                            Toggled="OnShapeFillToggled">
-                                            <ToggleSwitch.Header>
-                                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                                    <FontIcon Glyph="&#xE790;" FontSize="12" Foreground="{ThemeResource AppTextSecondaryBrush}" />
-                                                    <TextBlock Text="Fill Closed Shapes" FontSize="12.5" />
-                                                </StackPanel>
-                                            </ToggleSwitch.Header>
-                                        </ToggleSwitch>
-                                        <StackPanel Spacing="2" Margin="0,2,0,0">
-                                            <Grid>
-                                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                                    <FontIcon Glyph="&#xE793;" FontSize="12" Foreground="{ThemeResource AppTextSecondaryBrush}" />
-                                                    <TextBlock Text="Fill Opacity" FontSize="12" Foreground="{ThemeResource AppTextSecondaryBrush}" VerticalAlignment="Center" />
-                                                </StackPanel>
-                                                <TextBlock x:Name="TxtShapeFillOpacity" Text="20%" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AppAccentTextBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
-                                            </Grid>
-                                            <Slider
-                                                x:Name="SldShapeFillOpacity"
-                                                AutomationProperties.AutomationId="SldShapeFillOpacity"
-                                                Minimum="5"
-                                                Maximum="100"
-                                                Value="20"
-                                                StepFrequency="5"
-                                                ValueChanged="OnShapeFillOpacityChanged" />
-                                        </StackPanel>
-                                    </StackPanel>
-                                </Flyout>
+                                <Flyout
+                                    x:Name="ShapesFlyout"
+                                    FlyoutPresenterStyle="{StaticResource UnifiedFlyoutPresenterStyle}"
+                                    Opening="OnShapesFlyoutOpening" />
                             </SplitButton.Flyout>
                         </SplitButton>
 

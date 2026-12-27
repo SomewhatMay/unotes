@@ -72,6 +72,30 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private double _pdfDefaultHeightPt = 792.0;
     private Color _pendingCustomColor = Color.FromArgb(255, 37, 99, 235);
 
+    // Lazily constructed heavy flyout controls (avoid instantiating on every WorkspaceView open)
+    private ColorPicker? _customColorPicker;
+    private ElementTheme? _colorPickerFlyoutTheme;
+    private Button? _btnShapeAutoSnap;
+    private Button? _btnShapeLine;
+    private Button? _btnShapeRect;
+    private Button? _btnShapeCircle;
+    private Button? _btnShapeTriangle;
+    private ToggleSwitch? _tglShapeFill;
+    private TextBlock? _txtShapeFillOpacity;
+    private Slider? _sldShapeFillOpacity;
+    private ElementTheme? _shapesFlyoutTheme;
+    private bool _shapeFillEnabled;
+    private int _shapeFillOpacityPct = 20;
+    private CheckBox? _chkLassoHandwriting;
+    private CheckBox? _chkLassoImages;
+    private CheckBox? _chkLassoTextBoxes;
+    private CheckBox? _chkLassoTape;
+    private ElementTheme? _lassoFlyoutTheme;
+    private bool _lassoIncludeHandwriting = true;
+    private bool _lassoIncludeImages = true;
+    private bool _lassoIncludeTextBoxes = true;
+    private bool _lassoIncludeTape = true;
+
     // Live TextBox editing state
     private CanvasObject? _editingTextBoxOriginal;
     private double _editingTextWorldX;
@@ -90,12 +114,18 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private volatile bool _isSpaceHeld;
     private volatile bool _disposed;
     private bool _started;
+    private bool _isTabActive = true;
+    private bool _sidebarDirty = true;
     private bool _suppressTemplateEvent;
     private bool _suppressScrollBarEvent;
     private bool _renderingHooked;
     private long _mainResizeGen;
     private long _zoomResizeGen;
     private long _pendingScrollGen;
+    private int _lastDisplayedPageIndex = -1;
+    private int _lastDisplayedPageCount = -1;
+    private int _lastDisplayedZoomPct = -1;
+    private CanvasMode? _lastDisplayedCanvasMode;
     private XamlRoot? _trackedXamlRoot;
     private double _lastRasterizationScale = 1.0;
     private AppSettings _settings;
@@ -108,6 +138,86 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     public Guid DocumentId => _document.Id;
     public string DocumentTitle => _document.Title;
     public bool IsEditingTextBox => TextBoxEditorHost.Visibility == Visibility.Visible;
+    public long RenderLoopIterations => _renderThread.LoopIterations;
+    public TelemetrySnapshot LatestTelemetry => _renderThread.LatestTelemetry;
+
+    public Task<long> WaitForFirstPresentedFrameTimestampAsync(int expectedMinStrokes, CancellationToken ct = default)
+    {
+        var tcs = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        void OnFrame(TelemetrySnapshot snap, long ts)
+        {
+            if (snap.SwapChainAttached && snap.FramesRendered >= 1 && snap.ActiveStrokeCount >= expectedMinStrokes)
+            {
+                _renderThread.OnFramePresented -= OnFrame;
+                tcs.TrySetResult(ts);
+            }
+        }
+
+        _renderThread.OnFramePresented += OnFrame;
+
+        var cur = _renderThread.LatestTelemetry;
+        if (cur.SwapChainAttached && cur.FramesRendered >= 1 && cur.ActiveStrokeCount >= expectedMinStrokes)
+        {
+            _renderThread.OnFramePresented -= OnFrame;
+            tcs.TrySetResult(System.Diagnostics.Stopwatch.GetTimestamp());
+        }
+
+        if (ct.CanBeCanceled)
+        {
+            ct.Register(() =>
+            {
+                _renderThread.OnFramePresented -= OnFrame;
+                tcs.TrySetCanceled(ct);
+            });
+        }
+
+        return tcs.Task;
+    }
+
+    public async Task RunSteadyFrameBurstAsync(int steps = 30)
+    {
+        _renderThread.Commands.TryWrite(new ResetFrameStatsCmd());
+        long startFrames = _renderThread.LatestTelemetry.FramesRendered;
+        long baseTs = System.Diagnostics.Stopwatch.GetTimestamp();
+
+        for (int s = 0; s < steps; s++)
+        {
+            var action = s == 0
+                ? PointerAction.Pressed
+                : (s == steps - 1 ? PointerAction.Released : PointerAction.Moved);
+            float sx = 180f + s * 6.0f;
+            float sy = 220f + MathF.Sin(s * 0.25f) * 24f;
+            float pressure = 0.45f + 0.4f * MathF.Sin((s / (float)steps) * MathF.PI);
+            long tsUs = (long)((baseTs + s * 4166L) * 1_000_000.0 / System.Diagnostics.Stopwatch.Frequency);
+
+            _renderThread.Inputs.TryWrite(new RawInputSample(
+                pointerId: 9101,
+                deviceKind: InputDeviceKind.Pen,
+                action: action,
+                screenX: sx,
+                screenY: sy,
+                pressure: pressure,
+                tiltX: 0.1f,
+                tiltY: -0.1f,
+                isBarrelButtonPressed: false,
+                isEraserTail: false,
+                isMiddleButtonPressed: false,
+                isCtrlPressed: false,
+                isSpacePressed: false,
+                wheelDelta: 0,
+                timestampUs: tsUs));
+
+            await Task.Delay(4);
+        }
+
+        for (int i = 0; i < 25; i++)
+        {
+            if (_renderThread.LatestTelemetry.FramesRendered >= startFrames + Math.Max(10, steps / 2))
+                break;
+            await Task.Delay(12);
+        }
+    }
 
     public WorkspaceView(SqliteStore store, DocumentModel document, bool showHudByDefault = false, AppSettings? settings = null)
     {
@@ -178,6 +288,37 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         UpdateShapeFlyoutHighlights();
         RebuildFavoritePenChips();
         UpdateHeaderAndFooterIndicators();
+    }
+
+    public void SetTabActive(bool isActive)
+    {
+        if (_disposed) return;
+        if (_isTabActive == isActive) return;
+        _isTabActive = isActive;
+        _renderThread.SetSuspended(!isActive);
+        SyncHudTimerState();
+        if (isActive)
+        {
+            UpdateHeaderAndFooterIndicators();
+        }
+    }
+
+    private void SyncHudTimerState()
+    {
+        if (_disposed || !_started)
+        {
+            if (_hudTimer.IsRunning) _hudTimer.Stop();
+            return;
+        }
+
+        if (_isTabActive && TelemetryHud.Visibility == Visibility.Visible)
+        {
+            if (!_hudTimer.IsRunning) _hudTimer.Start();
+        }
+        else
+        {
+            if (_hudTimer.IsRunning) _hudTimer.Stop();
+        }
     }
 
     public void UpdateTitle(string newTitle)
@@ -368,15 +509,14 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         if (_started) return;
         _started = true;
 
-        _renderThread.Start();
-        AttachInputAdapter(useIndependent: true);
-        _hudTimer.Start();
-
         float w = (float)Math.Max(64, MainCanvasPanel.ActualWidth);
         float h = (float)Math.Max(64, MainCanvasPanel.ActualHeight);
         _lastRasterizationScale = MainCanvasPanel.XamlRoot?.RasterizationScale ?? 1.0;
         float dpi = (float)(96.0 * _lastRasterizationScale);
-        _renderThread.Commands.TryWrite(new ResizeCmd(w, h, dpi, Interlocked.Increment(ref _mainResizeGen), IsZoomWindow: false));
+
+        _renderThread.Start(w, h, dpi);
+        AttachInputAdapter(useIndependent: true);
+        SyncHudTimerState();
 
         // Push initial document state & settings into RenderThread
         _renderThread.Commands.TryWrite(new SetPenButtonMappingsCmd(_settings.PenButton1Action, _settings.PenButton2Action));
@@ -394,10 +534,24 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         }
         PushActivePenStyle();
 
-        var existingStrokes = _document.Pages.SelectMany(p => p.Strokes).Where(s => !s.IsDeleted).ToList();
-        if (existingStrokes.Count > 0)
+        int totalStrokes = 0;
+        for (int i = 0; i < _document.Pages.Count; i++) totalStrokes += _document.Pages[i].Strokes.Count;
+        if (totalStrokes > 0)
         {
-            _renderThread.Commands.TryWrite(new LoadStrokesCmd(existingStrokes, ReplaceExisting: true));
+            var existingStrokes = new List<Stroke>(totalStrokes);
+            for (int i = 0; i < _document.Pages.Count; i++)
+            {
+                var pageStrokes = _document.Pages[i].Strokes;
+                for (int j = 0; j < pageStrokes.Count; j++)
+                {
+                    var s = pageStrokes[j];
+                    if (!s.IsDeleted) existingStrokes.Add(s);
+                }
+            }
+            if (existingStrokes.Count > 0)
+            {
+                _renderThread.Commands.TryWrite(new LoadStrokesCmd(existingStrokes, ReplaceExisting: true, TakeOwnership: true));
+            }
         }
 
         var docId = _document.Id;
@@ -456,11 +610,12 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     {
         TelemetryHud.Visibility = Visibility.Visible;
         TglTelemetryHud.IsChecked = true;
+        SyncHudTimerState();
 
         if (options.Stress10k)
         {
             var strokes = StressFixtures.GenerateRealistic10kStrokes(10_000);
-            _renderThread.Commands.TryWrite(new LoadStrokesCmd(strokes, ReplaceExisting: true));
+            _renderThread.Commands.TryWrite(new LoadStrokesCmd(strokes, ReplaceExisting: true, TakeOwnership: true));
         }
 
         if (!string.IsNullOrWhiteSpace(options.OpenPdfPath) && File.Exists(options.OpenPdfPath))
@@ -899,7 +1054,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         }
 
         _renderThread.Commands.TryWrite(new SetPagesCmd(_document.Pages.Select(p => p.CloneMetadata(p.PageIndex, p.PageId)).ToList(), _document.ScrollDirection));
-        _renderThread.Commands.TryWrite(new LoadStrokesCmd(freshStrokes, ReplaceExisting: true));
+        _renderThread.Commands.TryWrite(new LoadStrokesCmd(freshStrokes, ReplaceExisting: true, TakeOwnership: true));
         _renderThread.Commands.TryWrite(new LoadCanvasObjectsCmd(freshObjects, ReplaceExisting: true));
         RebuildSidebar();
     }
@@ -1390,9 +1545,36 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
     private void OnCompositionTargetRendering(object? sender, object e)
     {
-        if (_disposed || !_started) return;
+        if (_disposed || !_started || !_isTabActive) return;
         var vp = _renderThread.LatestViewport;
         SyncCanvasScrollBars(vp);
+        SyncHeaderIndicatorsIfChanged(vp);
+    }
+
+    private void SyncHeaderIndicatorsIfChanged(CameraViewportSnapshot vp)
+    {
+        int totalPages = Math.Max(1, _document.Pages.Count);
+        int currentPage = Math.Clamp(vp.ActivePageIndex, 0, totalPages - 1);
+        int zoomPct = (int)Math.Round(Math.Clamp(vp.Zoom, 0.25, 8.0) * 100.0);
+
+        if (currentPage == _lastDisplayedPageIndex &&
+            totalPages == _lastDisplayedPageCount &&
+            zoomPct == _lastDisplayedZoomPct &&
+            _document.CanvasMode == _lastDisplayedCanvasMode)
+        {
+            return;
+        }
+
+        _lastDisplayedPageIndex = currentPage;
+        _lastDisplayedPageCount = totalPages;
+        _lastDisplayedZoomPct = zoomPct;
+        _lastDisplayedCanvasMode = _document.CanvasMode;
+        _activePageIndex = currentPage;
+
+        TxtPageIndicator.Text = _document.CanvasMode == CanvasMode.InfiniteCanvas
+            ? "Infinite"
+            : $"{currentPage + 1} / {totalPages}";
+        TxtZoomPercent.Text = $"{zoomPct}%";
     }
 
     private void SyncCanvasScrollBars(CameraViewportSnapshot vp)
@@ -2032,45 +2214,163 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void OnSelectShapeTriangleClick(object sender, RoutedEventArgs e) =>
         SelectDirectShape(DirectShapeTool.Triangle, hideFlyout: true);
 
+    private void OnShapesFlyoutOpening(object sender, object e)
+    {
+        if (ShapesFlyout.Content == null || _shapesFlyoutTheme != ActualTheme)
+        {
+            var panel = new StackPanel { Spacing = 6, Width = 228 };
+            panel.Children.Add(new TextBlock
+            {
+                Text = "Shape Mode",
+                FontWeight = FontWeights.SemiBold,
+                FontSize = 13,
+                Foreground = ThemeHelper.GetBrush(this, "AppTextPrimaryBrush")
+            });
+
+            Button MakeShapeBtn(string label, string pathData, RoutedEventHandler click)
+            {
+                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+                row.Children.Add(new PathIcon
+                {
+                    Width = 14,
+                    Height = 14,
+                    Data = (Geometry)XamlBindingHelper.ConvertValue(typeof(Geometry), pathData)
+                });
+                row.Children.Add(new TextBlock { Text = label });
+                var btn = new Button
+                {
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Left,
+                    CornerRadius = new CornerRadius(8),
+                    Content = row
+                };
+                btn.Click += click;
+                return btn;
+            }
+
+            _btnShapeAutoSnap = MakeShapeBtn("Auto-Snap (Freehand)",
+                "F0 M 1,7.2 L 6.8,7.2 L 6.8,13 L 1,13 Z M 2.2,8.4 L 5.6,8.4 L 5.6,11.8 L 2.2,11.8 Z M 10,1 A 3,3 0 1 1 10,7 A 3,3 0 1 1 10,1 Z M 10,2.2 A 1.8,1.8 0 1 1 10,5.8 A 1.8,1.8 0 1 1 10,2.2 Z",
+                OnSelectShapeAutoSnapClick);
+            _btnShapeLine = MakeShapeBtn("Line",
+                "M 1.5,11.4 L 11.4,1.5 L 12.5,2.6 L 2.6,12.5 Z",
+                OnSelectShapeLineClick);
+            _btnShapeRect = MakeShapeBtn("Rectangle / Square",
+                "F0 M 1.5,2.5 L 12.5,2.5 L 12.5,11.5 L 1.5,11.5 Z M 2.9,3.9 L 11.1,3.9 L 11.1,10.1 L 2.9,10.1 Z",
+                OnSelectShapeRectClick);
+            _btnShapeCircle = MakeShapeBtn("Circle / Ellipse",
+                "F0 M 7,1.5 A 5.5,5.5 0 1 1 7,12.5 A 5.5,5.5 0 1 1 7,1.5 Z M 7,2.9 A 4.1,4.1 0 1 1 7,11.1 A 4.1,4.1 0 1 1 7,2.9 Z",
+                OnSelectShapeCircleClick);
+            _btnShapeTriangle = MakeShapeBtn("Triangle",
+                "F0 M 7,1.5 L 12.5,12 L 1.5,12 Z M 7,4.3 L 3.8,10.6 L 10.2,10.6 Z",
+                OnSelectShapeTriangleClick);
+
+            panel.Children.Add(_btnShapeAutoSnap);
+            panel.Children.Add(_btnShapeLine);
+            panel.Children.Add(_btnShapeRect);
+            panel.Children.Add(_btnShapeCircle);
+            panel.Children.Add(_btnShapeTriangle);
+            panel.Children.Add(new Border
+            {
+                Height = 1,
+                Background = ThemeHelper.GetBrush(this, "AppBorderHairlineBrush"),
+                Margin = new Thickness(0, 2, 0, 2)
+            });
+
+            var fillHeader = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+            fillHeader.Children.Add(new FontIcon { Glyph = "\uE790", FontSize = 12, Foreground = ThemeHelper.GetBrush(this, "AppTextSecondaryBrush") });
+            fillHeader.Children.Add(new TextBlock { Text = "Fill Closed Shapes", FontSize = 12.5 });
+            _tglShapeFill = new ToggleSwitch
+            {
+                Header = fillHeader,
+                IsOn = _shapeFillEnabled,
+                OnContent = $"{_shapeFillOpacityPct}% Fill On",
+                OffContent = "Outline Only"
+            };
+            _tglShapeFill.Toggled += OnShapeFillToggled;
+            panel.Children.Add(_tglShapeFill);
+
+            var opacityStack = new StackPanel { Spacing = 2, Margin = new Thickness(0, 2, 0, 0) };
+            var opacityHeader = new Grid();
+            var opacityLabel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+            opacityLabel.Children.Add(new FontIcon { Glyph = "\uE793", FontSize = 12, Foreground = ThemeHelper.GetBrush(this, "AppTextSecondaryBrush") });
+            opacityLabel.Children.Add(new TextBlock { Text = "Fill Opacity", FontSize = 12, Foreground = ThemeHelper.GetBrush(this, "AppTextSecondaryBrush"), VerticalAlignment = VerticalAlignment.Center });
+            _txtShapeFillOpacity = new TextBlock
+            {
+                Text = $"{_shapeFillOpacityPct}%",
+                FontSize = 12,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = ThemeHelper.GetBrush(this, "AppAccentTextBrush"),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            opacityHeader.Children.Add(opacityLabel);
+            opacityHeader.Children.Add(_txtShapeFillOpacity);
+            opacityStack.Children.Add(opacityHeader);
+
+            _sldShapeFillOpacity = new Slider
+            {
+                Minimum = 5,
+                Maximum = 100,
+                Value = _shapeFillOpacityPct,
+                StepFrequency = 5
+            };
+            AutomationProperties.SetAutomationId(_sldShapeFillOpacity, "SldShapeFillOpacity");
+            _sldShapeFillOpacity.ValueChanged += OnShapeFillOpacityChanged;
+            opacityStack.Children.Add(_sldShapeFillOpacity);
+            panel.Children.Add(opacityStack);
+
+            ShapesFlyout.Content = panel;
+            _shapesFlyoutTheme = ActualTheme;
+        }
+
+        UpdateShapeFlyoutHighlights();
+    }
+
     private void OnShapeFillToggled(object sender, RoutedEventArgs e)
     {
-        _renderThread.Commands.TryWrite(new SetShapeFillCmd(TglShapeFill.IsOn));
+        if (_tglShapeFill == null) return;
+        _shapeFillEnabled = _tglShapeFill.IsOn;
+        _renderThread.Commands.TryWrite(new SetShapeFillCmd(_shapeFillEnabled));
         SelectDirectShape(_selectedDirectShape, hideFlyout: false);
     }
 
     private void OnShapeFillOpacityChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
         int pct = (int)Math.Round(e.NewValue);
-        if (TxtShapeFillOpacity != null)
+        _shapeFillOpacityPct = pct;
+        if (_txtShapeFillOpacity != null)
         {
-            TxtShapeFillOpacity.Text = $"{pct}%";
+            _txtShapeFillOpacity.Text = $"{pct}%";
         }
-        if (TglShapeFill != null)
+        if (_tglShapeFill != null)
         {
-            TglShapeFill.OnContent = $"{pct}% Fill On";
+            _tglShapeFill.OnContent = $"{pct}% Fill On";
         }
         _renderThread?.Commands.TryWrite(new SetShapeFillOpacityCmd((float)(pct / 100.0)));
     }
 
     private void UpdateShapeFlyoutHighlights()
     {
+        if (_btnShapeAutoSnap == null) return;
+
         var accentSoftBg = ThemeHelper.GetBrush(this, "AppAccentSoftBgBrush");
         var accentText = ThemeHelper.GetBrush(this, "AppAccentTextBrush");
         var transparent = new SolidColorBrush(Colors.Transparent);
         var defaultFg = ThemeHelper.GetBrush(this, "AppTextPrimaryBrush");
 
-        void Style(Button btn, DirectShapeTool shape)
+        void Style(Button? btn, DirectShapeTool shape)
         {
+            if (btn == null) return;
             bool active = _selectedDirectShape == shape;
             btn.Background = active ? accentSoftBg : transparent;
             btn.Foreground = active ? accentText : defaultFg;
         }
 
-        Style(BtnShapeAutoSnap, DirectShapeTool.AutoSnap);
-        Style(BtnShapeLine, DirectShapeTool.Line);
-        Style(BtnShapeRect, DirectShapeTool.Rectangle);
-        Style(BtnShapeCircle, DirectShapeTool.Circle);
-        Style(BtnShapeTriangle, DirectShapeTool.Triangle);
+        Style(_btnShapeAutoSnap, DirectShapeTool.AutoSnap);
+        Style(_btnShapeLine, DirectShapeTool.Line);
+        Style(_btnShapeRect, DirectShapeTool.Rectangle);
+        Style(_btnShapeCircle, DirectShapeTool.Circle);
+        Style(_btnShapeTriangle, DirectShapeTool.Triangle);
     }
 
     private void OnToolLassoClick(SplitButton sender, SplitButtonClickEventArgs args)
@@ -2498,13 +2798,69 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         ApplyTemplateToAllPages(newTemplate);
     }
 
+    private void OnLassoFlyoutOpening(object sender, object e)
+    {
+        if (LassoFlyout.Content != null && _lassoFlyoutTheme == ActualTheme) return;
+
+        var panel = new StackPanel { Spacing = 6, Width = 216 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = "Lasso Selection Filter",
+            FontWeight = FontWeights.SemiBold,
+            FontSize = 13,
+            Foreground = ThemeHelper.GetBrush(this, "AppTextPrimaryBrush")
+        });
+
+        CheckBox MakeFilterCheck(string glyph, string label, bool isChecked)
+        {
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+            row.Children.Add(new FontIcon { Glyph = glyph, FontSize = 12, Foreground = ThemeHelper.GetBrush(this, "AppTextSecondaryBrush") });
+            row.Children.Add(new TextBlock { Text = label });
+            var cb = new CheckBox { IsChecked = isChecked, Content = row };
+            cb.Click += OnLassoFilterChanged;
+            return cb;
+        }
+
+        _chkLassoHandwriting = MakeFilterCheck("\uEE56", "Handwriting", _lassoIncludeHandwriting);
+        _chkLassoImages = MakeFilterCheck("\uEB9F", "Images", _lassoIncludeImages);
+        _chkLassoTextBoxes = MakeFilterCheck("\uE8D2", "Text Boxes", _lassoIncludeTextBoxes);
+        _chkLassoTape = MakeFilterCheck("\uE8A1", "Tape", _lassoIncludeTape);
+
+        panel.Children.Add(_chkLassoHandwriting);
+        panel.Children.Add(_chkLassoImages);
+        panel.Children.Add(_chkLassoTextBoxes);
+        panel.Children.Add(_chkLassoTape);
+
+        var pasteRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        pasteRow.Children.Add(new FontIcon { Glyph = "\uE77F", FontSize = 13 });
+        pasteRow.Children.Add(new TextBlock { Text = "Paste Clipboard" });
+        var pasteBtn = new Button
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Left,
+            CornerRadius = new CornerRadius(8),
+            Margin = new Thickness(0, 4, 0, 0),
+            Content = pasteRow
+        };
+        pasteBtn.Click += OnLassoPasteClick;
+        panel.Children.Add(pasteBtn);
+
+        LassoFlyout.Content = panel;
+        _lassoFlyoutTheme = ActualTheme;
+    }
+
     private void OnLassoFilterChanged(object sender, RoutedEventArgs e)
     {
+        _lassoIncludeHandwriting = _chkLassoHandwriting?.IsChecked == true;
+        _lassoIncludeImages = _chkLassoImages?.IsChecked == true;
+        _lassoIncludeTextBoxes = _chkLassoTextBoxes?.IsChecked == true;
+        _lassoIncludeTape = _chkLassoTape?.IsChecked == true;
+
         var filter = LassoFilter.None;
-        if (ChkLassoHandwriting.IsChecked == true) filter |= LassoFilter.Handwriting;
-        if (ChkLassoImages.IsChecked == true) filter |= LassoFilter.Images;
-        if (ChkLassoTextBoxes.IsChecked == true) filter |= LassoFilter.TextBoxes;
-        if (ChkLassoTape.IsChecked == true) filter |= LassoFilter.Tape;
+        if (_lassoIncludeHandwriting) filter |= LassoFilter.Handwriting;
+        if (_lassoIncludeImages) filter |= LassoFilter.Images;
+        if (_lassoIncludeTextBoxes) filter |= LassoFilter.TextBoxes;
+        if (_lassoIncludeTape) filter |= LassoFilter.Tape;
         _renderThread.Commands.TryWrite(new SetLassoFilterCmd(filter));
     }
 
@@ -2635,6 +2991,39 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void OnColorPreset0Click(object sender, RoutedEventArgs e) => SelectColorSlot(0);
     private void OnColorPreset1Click(object sender, RoutedEventArgs e) => SelectColorSlot(1);
     private void OnColorPreset2Click(object sender, RoutedEventArgs e) => SelectColorSlot(2);
+
+    private void OnColorPickerFlyoutOpening(object sender, object e)
+    {
+        if (ColorPickerFlyout.Content == null || _colorPickerFlyoutTheme != ActualTheme)
+        {
+            _customColorPicker = new ColorPicker
+            {
+                IsColorSliderVisible = true,
+                IsColorChannelTextInputVisible = false,
+                IsHexInputVisible = true,
+                IsAlphaEnabled = false,
+                Color = _pendingCustomColor
+            };
+            _customColorPicker.ColorChanged += OnCustomColorChanged;
+
+            var applyBtn = new Button
+            {
+                Content = "Apply to Active Slot",
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Background = ThemeHelper.GetBrush(this, "AppAccentBrush"),
+                Foreground = new SolidColorBrush(Colors.White),
+                BorderThickness = new Thickness(0),
+                CornerRadius = new CornerRadius(8)
+            };
+            applyBtn.Click += OnApplyCustomColorClick;
+
+            var panel = new StackPanel { Spacing = 10 };
+            panel.Children.Add(_customColorPicker);
+            panel.Children.Add(applyBtn);
+            ColorPickerFlyout.Content = panel;
+            _colorPickerFlyoutTheme = ActualTheme;
+        }
+    }
 
     private void OnCustomColorChanged(ColorPicker sender, ColorChangedEventArgs args) =>
         _pendingCustomColor = args.NewColor;
@@ -2866,7 +3255,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void OnLoad10kClick(object sender, RoutedEventArgs e)
     {
         var strokes = StressFixtures.GenerateRealistic10kStrokes(10_000);
-        _renderThread.Commands.TryWrite(new LoadStrokesCmd(strokes, ReplaceExisting: true));
+        _renderThread.Commands.TryWrite(new LoadStrokesCmd(strokes, ReplaceExisting: true, TakeOwnership: true));
     }
 
     private async void OnExportPdfClick(object sender, RoutedEventArgs e)
@@ -2894,14 +3283,22 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         await Task.Run(() => PdfVectorExporter.ExportAnnotatedPdf(outPath, exportPages, texts));
         TelemetryHud.Visibility = Visibility.Visible;
         TglTelemetryHud.IsChecked = true;
+        SyncHudTimerState();
         TelemetryText.Text = $"Exported vector PDF ({exportPages.Count}p): {outPath}";
     }
 
     private void OnToggleIndependentInputClick(object sender, RoutedEventArgs e) =>
         AttachInputAdapter(TglIndependentInput.IsChecked == true);
 
-    private void OnToggleTelemetryHudClick(object sender, RoutedEventArgs e) =>
+    private void OnToggleTelemetryHudClick(object sender, RoutedEventArgs e)
+    {
         TelemetryHud.Visibility = TglTelemetryHud.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        SyncHudTimerState();
+        if (TelemetryHud.Visibility == Visibility.Visible)
+        {
+            UpdateHudText();
+        }
+    }
 
     // -------------------------------------------------------------------------
     // Collapsible Left Sidebar (Pages / Outlines / Bookmarks)
@@ -2910,7 +3307,10 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void OnTogglePageSidebarClick(object sender, RoutedEventArgs e)
     {
         PageSidebar.Visibility = TglPageSidebar.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        if (PageSidebar.Visibility == Visibility.Visible) RebuildSidebar();
+        if (PageSidebar.Visibility == Visibility.Visible && (_sidebarDirty || SidebarItemsHost.Children.Count == 0))
+        {
+            RebuildSidebar();
+        }
     }
 
     private void OnSidebarPagesTabClick(object sender, RoutedEventArgs e) { _sidebarTab = SidebarTab.Pages; RebuildSidebar(); }
@@ -2970,6 +3370,13 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
     private void RebuildSidebar()
     {
+        if (PageSidebar.Visibility != Visibility.Visible)
+        {
+            _sidebarDirty = true;
+            return;
+        }
+
+        _sidebarDirty = false;
         SidebarItemsHost.Children.Clear();
         PageActionsBar.Visibility = _sidebarTab == SidebarTab.Pages ? Visibility.Visible : Visibility.Collapsed;
 

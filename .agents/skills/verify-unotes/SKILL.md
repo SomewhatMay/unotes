@@ -48,5 +48,5 @@ Use `-DryRun` on `cleanup` to inspect what would be stopped/removed without muta
 
 - `scripts/verify-unotes.ps1` — single composable CLI with JSON output:
   - `powershell -NoProfile -ExecutionPolicy Bypass -File .agents/skills/verify-unotes/scripts/verify-unotes.ps1 --help`
-  - Subcommands: `doctor`, `build`, `test-core`, `benchmark`, `smoke`, `cleanup`
-  - Common flags: `-Configuration Release|Debug`, `-DryRun` (for `cleanup`), `-KeepArtifacts` (for `smoke`/`benchmark`).
+  - Subcommands: `doctor`, `build`, `test-core`, `benchmark`, `smoke`, `swiftness`, `cleanup`
+  - Common flags: `-Configuration Release|Debug`, `-Runs <N>` (for `swiftness`, default 5), `-DryRun` (for `cleanup`), `-KeepArtifacts` (for `smoke`/`benchmark`/`swiftness`).

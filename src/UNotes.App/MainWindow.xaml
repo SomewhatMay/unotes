@@ -52,6 +52,7 @@
         <!-- Draggable 8 DIP Split View Divider with SizeWestEast cursor & Windows 11-style hover grip -->
         <controls:SplitterHost
             x:Name="SplitViewSplitter"
+            x:Load="False"
             Grid.Column="1"
             Width="8"
             Visibility="Collapsed"
@@ -77,6 +78,7 @@
         <!-- Symmetric Right-Pane Split View TabView -->
         <Border
             x:Name="SplitViewPane"
+            x:Load="False"
             Grid.Column="2"
             Visibility="Collapsed"
             Background="{ThemeResource AppChromeBgBrush}">

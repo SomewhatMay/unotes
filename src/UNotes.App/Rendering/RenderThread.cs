@@ -102,6 +102,9 @@ public sealed class RenderThread : IDisposable
     private long _latestMainResizeGen;
     private long _latestZoomResizeGen;
     private long _lastCameraPosGen;
+    private float _initialMainWidth = 1280f;
+    private float _initialMainHeight = 800f;
+    private float _initialMainDpi = 96f;
 
     // Wet active stroke & Hold-to-Snap state
     private readonly List<(double X, double Y, float Pressure, float TiltX, float TiltY, long TsUs)> _wetPoints = new(256);
@@ -179,6 +182,7 @@ public sealed class RenderThread : IDisposable
     private int _frameTimeIdx;
     private int _frameTimeCount;
     private long _framesRendered;
+    private long _loopIterations;
     private long _inputSamplesInWindow;
     private long _inputWindowStartTicks = Stopwatch.GetTimestamp();
     private double _currentInputHz;
@@ -187,6 +191,11 @@ public sealed class RenderThread : IDisposable
     private bool _deviceLostRecovered;
     private double _deviceLostRecoveryMs;
     private volatile bool _running;
+    private readonly object _suspendLock = new();
+    private readonly ManualResetEventSlim _resumeEvent = new(initialState: true);
+    private volatile bool _suspended;
+    private volatile bool _needsRedrawOnResume;
+    private volatile bool _disposed;
 
     private TelemetrySnapshot _latestTelemetry;
     private CameraViewportSnapshot _latestViewport;
@@ -195,6 +204,8 @@ public sealed class RenderThread : IDisposable
     public ChannelWriter<RawInputSample> Inputs => _inputChannel.Writer;
     public TelemetrySnapshot LatestTelemetry => _latestTelemetry;
     public CameraViewportSnapshot LatestViewport => _latestViewport;
+    public long LoopIterations => Interlocked.Read(ref _loopIterations);
+    public event Action<TelemetrySnapshot, long>? OnFramePresented;
 
     public Action<Stroke, Guid?>? OnStrokeCommitted { get; set; }
     public Action<IReadOnlyList<Stroke>, IReadOnlyList<Stroke>>? OnEraseCommitted { get; set; }
@@ -237,23 +248,59 @@ public sealed class RenderThread : IDisposable
         };
     }
 
-    public void Start()
+    public void Start(float initialWidthDip = 1280f, float initialHeightDip = 800f, float initialDpi = 96f)
     {
         if (_running) return;
+        _initialMainWidth = Math.Max(64f, initialWidthDip);
+        _initialMainHeight = Math.Max(64f, initialHeightDip);
+        _initialMainDpi = Math.Max(96f, initialDpi);
+        _mainCamera.ViewportWidthDip = _initialMainWidth;
+        _mainCamera.ViewportHeightDip = _initialMainHeight;
         _running = true;
         _thread.Start();
+    }
+
+    public void SetSuspended(bool suspended)
+    {
+        lock (_suspendLock)
+        {
+            if (_disposed || _suspended == suspended) return;
+            _suspended = suspended;
+            if (suspended)
+            {
+                _resumeEvent.Reset();
+            }
+            else
+            {
+                _needsRedrawOnResume = true;
+                _resumeEvent.Set();
+            }
+        }
     }
 
     private void RunLoop()
     {
         try
         {
-            _renderer.InitializeDevice(1280, 800, 96);
+            _renderer.InitializeDevice(_initialMainWidth, _initialMainHeight, _initialMainDpi);
             double ticksToMs = 1000.0 / Stopwatch.Frequency;
             bool dirty = true;
 
             while (_running)
             {
+                if (_suspended)
+                {
+                    _resumeEvent.Wait();
+                    if (!_running) break;
+                    if (_needsRedrawOnResume)
+                    {
+                        _needsRedrawOnResume = false;
+                        dirty = true;
+                    }
+                    continue;
+                }
+
+                Interlocked.Increment(ref _loopIterations);
                 bool processedAny = false;
 
                 while (_cmdChannel.Reader.TryRead(out var cmd))
@@ -380,6 +427,7 @@ public sealed class RenderThread : IDisposable
 
                     RequestMissingVisiblePdfPages();
                     UpdateTelemetrySnapshot();
+                    OnFramePresented?.Invoke(_latestTelemetry, Stopwatch.GetTimestamp());
                 }
 
                 if (!processedAny)
@@ -640,9 +688,15 @@ public sealed class RenderThread : IDisposable
                     _strokesById.Clear();
                     _spatialIndex.Clear();
                 }
-                foreach (var incoming in load.Strokes)
+                if (_strokes.Capacity < _strokes.Count + load.Strokes.Count)
                 {
-                    var s = incoming.Clone();
+                    _strokes.Capacity = _strokes.Count + load.Strokes.Count;
+                }
+                _strokesById.EnsureCapacity(_strokesById.Count + load.Strokes.Count);
+                for (int i = 0; i < load.Strokes.Count; i++)
+                {
+                    var incoming = load.Strokes[i];
+                    var s = load.TakeOwnership ? incoming : incoming.Clone();
                     _strokes.Add(s);
                     _strokesById[s.Id] = s;
                     if (s.ZOrder >= _nextZOrder) _nextZOrder = s.ZOrder + 1;
@@ -901,6 +955,7 @@ public sealed class RenderThread : IDisposable
 
             case SetZoomWindowEnabledCmd z:
                 _zoomWindowEnabled = z.Enabled;
+                _renderer.SetZoomEnabled(z.Enabled);
                 break;
 
             case AdvanceZoomWindowCmd adv:
@@ -2568,8 +2623,19 @@ public sealed class RenderThread : IDisposable
 
     public void Dispose()
     {
-        if (!_running) return;
-        _cmdChannel.Writer.TryWrite(new ShutdownCmd());
-        _thread.Join(TimeSpan.FromSeconds(3));
+        lock (_suspendLock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _running = false;
+            _suspended = false;
+            _cmdChannel.Writer.TryWrite(new ShutdownCmd());
+            _resumeEvent.Set();
+        }
+        if (_thread.IsAlive)
+        {
+            _thread.Join(TimeSpan.FromSeconds(3));
+        }
+        _resumeEvent.Dispose();
     }
 }

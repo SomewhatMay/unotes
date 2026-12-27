@@ -1,6 +1,7 @@
 using System.Reflection;
 using UNotes.Core.Settings;
 using Velopack;
+using Velopack.Locators;
 using Velopack.Sources;
 
 namespace UNotes.App.Services;
@@ -16,9 +17,28 @@ public static class AppUpdateService
 {
     public const string GitHubRepoUrl = "https://github.com/SomewhatMay/unotes";
 
+    private static readonly object _velopackInitLock = new();
+    private static volatile bool _velopackInitialized;
     private static UpdateInfo? _cachedUpdate;
 
     public static UpdateInfo? CachedUpdate => _cachedUpdate;
+
+    private static void EnsureVelopackInitialized()
+    {
+        if (_velopackInitialized) return;
+        lock (_velopackInitLock)
+        {
+            if (_velopackInitialized) return;
+            if (!VelopackLocator.IsCurrentSet)
+            {
+                VelopackApp.Build()
+                    .SetArgs(Array.Empty<string>())
+                    .SetAutoApplyOnStartup(false)
+                    .Run();
+            }
+            _velopackInitialized = true;
+        }
+    }
 
     public static string CurrentVersionDisplay
     {
@@ -48,6 +68,7 @@ public static class AppUpdateService
 
     public static UpdateManager CreateManager()
     {
+        EnsureVelopackInitialized();
         var source = new GithubSource(GitHubRepoUrl, accessToken: null, prerelease: false);
         return new UpdateManager(source);
     }
