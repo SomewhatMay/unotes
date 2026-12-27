@@ -108,6 +108,86 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     public Guid DocumentId => _document.Id;
     public string DocumentTitle => _document.Title;
     public bool IsEditingTextBox => TextBoxEditorHost.Visibility == Visibility.Visible;
+    public long RenderLoopIterations => _renderThread.LoopIterations;
+    public TelemetrySnapshot LatestTelemetry => _renderThread.LatestTelemetry;
+
+    public Task<long> WaitForFirstPresentedFrameTimestampAsync(int expectedMinStrokes, CancellationToken ct = default)
+    {
+        var tcs = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        void OnFrame(TelemetrySnapshot snap, long ts)
+        {
+            if (snap.SwapChainAttached && snap.FramesRendered >= 1 && snap.ActiveStrokeCount >= expectedMinStrokes)
+            {
+                _renderThread.OnFramePresented -= OnFrame;
+                tcs.TrySetResult(ts);
+            }
+        }
+
+        _renderThread.OnFramePresented += OnFrame;
+
+        var cur = _renderThread.LatestTelemetry;
+        if (cur.SwapChainAttached && cur.FramesRendered >= 1 && cur.ActiveStrokeCount >= expectedMinStrokes)
+        {
+            _renderThread.OnFramePresented -= OnFrame;
+            tcs.TrySetResult(System.Diagnostics.Stopwatch.GetTimestamp());
+        }
+
+        if (ct.CanBeCanceled)
+        {
+            ct.Register(() =>
+            {
+                _renderThread.OnFramePresented -= OnFrame;
+                tcs.TrySetCanceled(ct);
+            });
+        }
+
+        return tcs.Task;
+    }
+
+    public async Task RunSteadyFrameBurstAsync(int steps = 30)
+    {
+        _renderThread.Commands.TryWrite(new ResetFrameStatsCmd());
+        long startFrames = _renderThread.LatestTelemetry.FramesRendered;
+        long baseTs = System.Diagnostics.Stopwatch.GetTimestamp();
+
+        for (int s = 0; s < steps; s++)
+        {
+            var action = s == 0
+                ? PointerAction.Pressed
+                : (s == steps - 1 ? PointerAction.Released : PointerAction.Moved);
+            float sx = 180f + s * 6.0f;
+            float sy = 220f + MathF.Sin(s * 0.25f) * 24f;
+            float pressure = 0.45f + 0.4f * MathF.Sin((s / (float)steps) * MathF.PI);
+            long tsUs = (long)((baseTs + s * 4166L) * 1_000_000.0 / System.Diagnostics.Stopwatch.Frequency);
+
+            _renderThread.Inputs.TryWrite(new RawInputSample(
+                pointerId: 9101,
+                deviceKind: InputDeviceKind.Pen,
+                action: action,
+                screenX: sx,
+                screenY: sy,
+                pressure: pressure,
+                tiltX: 0.1f,
+                tiltY: -0.1f,
+                isBarrelButtonPressed: false,
+                isEraserTail: false,
+                isMiddleButtonPressed: false,
+                isCtrlPressed: false,
+                isSpacePressed: false,
+                wheelDelta: 0,
+                timestampUs: tsUs));
+
+            await Task.Delay(4);
+        }
+
+        for (int i = 0; i < 25; i++)
+        {
+            if (_renderThread.LatestTelemetry.FramesRendered >= startFrames + Math.Max(10, steps / 2))
+                break;
+            await Task.Delay(12);
+        }
+    }
 
     public WorkspaceView(SqliteStore store, DocumentModel document, bool showHudByDefault = false, AppSettings? settings = null)
     {

@@ -1,3 +1,6 @@
+using System.Diagnostics;
+using System.Text.Json;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Input;
 using Microsoft.UI.Text;
 using Microsoft.UI.Windowing;
@@ -6,6 +9,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using UNotes.App.Views;
+using UNotes.Core.Benchmarks;
 using UNotes.Core.Model;
 using UNotes.Core.Settings;
 using UNotes.Core.Storage;
@@ -17,7 +21,7 @@ namespace UNotes.App;
 public sealed partial class MainWindow : Window
 {
     private readonly AppLaunchOptions _options;
-    private readonly SqliteStore _store;
+    private SqliteStore _store;
     private readonly string? _ephemeralDbPath;
     private readonly Dictionary<Guid, TabViewItem> _openTabs = new();
     private readonly Dictionary<Guid, TabViewItem> _splitTabs = new();
@@ -29,11 +33,15 @@ public sealed partial class MainWindow : Window
     private bool? _lastTitleBarSplitOpen;
     private AppSettings _settings;
     private bool _diagnosticsStarted;
+    private bool _hasActivated;
+    private bool _hasLibraryLoaded;
+    private readonly TaskCompletionSource<double> _launchReadyTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private bool IsAutomatedDiagnosticsLaunch =>
         _options.Benchmark ||
         _options.Stress10k ||
         _options.SimulateDeviceLost ||
+        _options.SwiftnessBench ||
         !string.IsNullOrWhiteSpace(_options.DiagnosticsOutPath) ||
         _options.ExitAfterDiagnostics;
 
@@ -81,6 +89,7 @@ public sealed partial class MainWindow : Window
         RootSplitGrid.SizeChanged += (_, _) => UpdateTitleBarInsets();
 
         LibraryViewControl.Initialize(_store, this, _settings);
+        LibraryViewControl.Loaded += OnLibraryViewFirstLoaded;
         LibraryViewControl.OpenNotebookRequested += OpenNotebookInTab;
         LibraryViewControl.NotebookTrashed += CloseTabIfOpen;
         LibraryViewControl.SettingsRequested += OpenSettingsDialogAsync;
@@ -117,6 +126,14 @@ public sealed partial class MainWindow : Window
     private async void OnMainTabViewLoaded(object sender, RoutedEventArgs e)
     {
         if (_diagnosticsStarted) return;
+
+        if (_options.SwiftnessBench)
+        {
+            _diagnosticsStarted = true;
+            await RunSwiftnessBenchAsync();
+            Close();
+            return;
+        }
 
         if (IsAutomatedDiagnosticsLaunch || !string.IsNullOrWhiteSpace(_options.OpenPdfPath))
         {
@@ -775,8 +792,298 @@ public sealed partial class MainWindow : Window
     private WorkspaceView? ActiveWorkspace =>
         (MainTabView.SelectedItem as TabViewItem)?.Content as WorkspaceView;
 
+    private void OnLibraryViewFirstLoaded(object sender, RoutedEventArgs e)
+    {
+        if (!_hasLibraryLoaded)
+        {
+            _hasLibraryLoaded = true;
+            TryCompleteLaunchReady();
+        }
+    }
+
+    private void TryCompleteLaunchReady()
+    {
+        if (_hasActivated && _hasLibraryLoaded)
+        {
+            _launchReadyTcs.TrySetResult(Program.AppLaunchStopwatch.Elapsed.TotalMilliseconds);
+        }
+    }
+
+    private Task WaitForUiIdleAsync()
+    {
+        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => tcs.TrySetResult());
+        return tcs.Task;
+    }
+
+    private static double Median(IReadOnlyList<double> values)
+    {
+        if (values.Count == 0) return 0.0;
+        var sorted = values.OrderBy(v => v).ToArray();
+        int mid = sorted.Length / 2;
+        return sorted.Length % 2 == 1
+            ? sorted[mid]
+            : (sorted[mid - 1] + sorted[mid]) * 0.5;
+    }
+
+    private async Task RunSwiftnessBenchAsync()
+    {
+        int errorCount = 0;
+        double appLaunchToActivatedMs = 0;
+        double sqliteOpenExistingDbMs = 0;
+        double notebookOpenSmallMs = 0;
+        double notebookOpen10kMs = 0;
+        double tabSwitchToLibraryMs = 0;
+        double tabSwitchToNotebookMs = 0;
+        double inactiveTabWakeupsPerSec = 0;
+        double steadyWorkingSetMb = 0;
+        double peakWorkingSetMb = 0;
+        double residentVramMb = 0;
+        double framePrepP99Ms = 0;
+
+        int seededNotebooks = 0;
+        int smallActiveStrokes = 0;
+        int heavyActiveStrokes = 0;
+        bool heavySwapChainAttached = false;
+        long inactiveWakeupCount = 0;
+        double inactiveSampleActualMs = 0;
+        const int lightCount = 23;
+        const int smallStrokeCount = 100;
+        const int heavyStrokeCount = 10_000;
+        const int tabSwitchRuns = 5;
+        const int inactiveSampleMs = 400;
+
+        try
+        {
+            // 1. Wait for Window.Activated + first LibraryView loaded
+            try
+            {
+                appLaunchToActivatedMs = await _launchReadyTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            catch (TimeoutException)
+            {
+                appLaunchToActivatedMs = Program.AppLaunchStopwatch.Elapsed.TotalMilliseconds;
+                errorCount++;
+            }
+
+            // 2. Seed realistic library in ephemeral SQLite DB: 25 notebooks (23 light + 1 small 100-stroke + 1 heavy 10k-stroke)
+            Guid warmupId = Guid.Empty;
+            Guid smallId = Guid.Empty;
+            Guid heavy10kId = Guid.Empty;
+
+            await Task.Run(() =>
+            {
+                for (int i = 0; i < lightCount; i++)
+                {
+                    var lightDoc = _store.CreateNotebook(new NotebookModel
+                    {
+                        Title = $"Lecture Notes {i + 1:D2}",
+                        PaperTemplate = PaperTemplate.Ruled,
+                        PaperColor = PaperColor.White,
+                        CanvasMode = CanvasMode.FixedPages
+                    }, initialPageCount: 1);
+                    if (i == 0) warmupId = lightDoc.Id;
+                    seededNotebooks++;
+                }
+
+                var smallDoc = _store.CreateNotebook(new NotebookModel
+                {
+                    Title = "Small Notebook 100",
+                    PaperTemplate = PaperTemplate.Ruled,
+                    PaperColor = PaperColor.White,
+                    CanvasMode = CanvasMode.FixedPages
+                }, initialPageCount: 1);
+                smallId = smallDoc.Id;
+                var smallPageId = smallDoc.Pages[0].PageId;
+                var smallStrokes = StressFixtures.GenerateRealistic10kStrokes(smallStrokeCount, pageIndex: 0, seed: 101);
+                _store.ExecuteInTransaction(() =>
+                {
+                    foreach (var s in smallStrokes) _store.UpsertStroke(smallId, s, smallPageId);
+                });
+                seededNotebooks++;
+
+                var heavyDoc = _store.CreateNotebook(new NotebookModel
+                {
+                    Title = "Heavy Notebook 10k",
+                    PaperTemplate = PaperTemplate.Ruled,
+                    PaperColor = PaperColor.White,
+                    CanvasMode = CanvasMode.FixedPages
+                }, initialPageCount: 1);
+                heavy10kId = heavyDoc.Id;
+                var heavyPageId = heavyDoc.Pages[0].PageId;
+                var heavyStrokes = StressFixtures.GenerateRealistic10kStrokes(heavyStrokeCount, pageIndex: 0, seed: 42);
+                _store.ExecuteInTransaction(() =>
+                {
+                    foreach (var s in heavyStrokes) _store.UpsertStroke(heavy10kId, s, heavyPageId);
+                });
+                seededNotebooks++;
+            });
+
+            // 3. Reopen SqliteStore fresh against the populated DB to simulate real launch
+            _store.Dispose();
+            var swSqlite = Stopwatch.StartNew();
+            _store = new SqliteStore(_ephemeralDbPath!, synchronousFull: true);
+            swSqlite.Stop();
+            sqliteOpenExistingDbMs = swSqlite.Elapsed.TotalMilliseconds;
+
+            LibraryViewControl.Initialize(_store, this, _settings);
+            await WaitForUiIdleAsync();
+
+            double ticksToMs = 1000.0 / Stopwatch.Frequency;
+
+            // Warm up WorkspaceView XAML/Win2D/JIT once so small vs 10k open timings are measured on equal warm footing
+            using (var ctsWarmup = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
+            {
+                var warmupWs = OpenNotebookInTabAndReturn(warmupId, showHudByDefault: false);
+                await warmupWs.WaitForFirstPresentedFrameTimestampAsync(0, ctsWarmup.Token);
+            }
+            if (_openTabs.TryGetValue(warmupId, out var warmupTab))
+            {
+                CloseTabInternal(warmupTab);
+                await WaitForUiIdleAsync();
+            }
+
+            // 4. Open small 100-stroke notebook -> first presented SwapChain frame
+            using (var ctsSmall = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
+            {
+                long t0 = Stopwatch.GetTimestamp();
+                var smallWs = OpenNotebookInTabAndReturn(smallId, showHudByDefault: false);
+                long tFrame = await smallWs.WaitForFirstPresentedFrameTimestampAsync(smallStrokeCount, ctsSmall.Token);
+                notebookOpenSmallMs = (tFrame - t0) * ticksToMs;
+                smallActiveStrokes = smallWs.LatestTelemetry.ActiveStrokeCount;
+            }
+
+            // Close small tab so the 10k measurement runs as a clean single-tab open + memory snapshot
+            if (_openTabs.TryGetValue(smallId, out var smallTab))
+            {
+                CloseTabInternal(smallTab);
+                await WaitForUiIdleAsync();
+            }
+
+            // 5. Open heavy 10k-stroke notebook -> first presented SwapChain frame
+            WorkspaceView heavyWs;
+            using (var ctsHeavy = new CancellationTokenSource(TimeSpan.FromSeconds(20)))
+            {
+                long t0 = Stopwatch.GetTimestamp();
+                heavyWs = OpenNotebookInTabAndReturn(heavy10kId, showHudByDefault: false);
+                long tFrame = await heavyWs.WaitForFirstPresentedFrameTimestampAsync(heavyStrokeCount, ctsHeavy.Token);
+                notebookOpen10kMs = (tFrame - t0) * ticksToMs;
+                heavyActiveStrokes = heavyWs.LatestTelemetry.ActiveStrokeCount;
+                heavySwapChainAttached = heavyWs.LatestTelemetry.SwapChainAttached;
+            }
+
+            if (!heavySwapChainAttached || heavyActiveStrokes < heavyStrokeCount)
+            {
+                errorCount++;
+            }
+
+            var heavyTab = _openTabs[heavy10kId];
+            await WaitForUiIdleAsync();
+
+            // 6. Measure tab switching: 5x (10k tab -> Library tab) and 5x (Library tab -> 10k tab)
+            var toLibrarySamples = new List<double>(tabSwitchRuns);
+            var toNotebookSamples = new List<double>(tabSwitchRuns);
+            var swTab = new Stopwatch();
+
+            for (int i = 0; i < tabSwitchRuns; i++)
+            {
+                swTab.Restart();
+                MainTabView.SelectedItem = LibraryTabItem;
+                await WaitForUiIdleAsync();
+                swTab.Stop();
+                toLibrarySamples.Add(swTab.Elapsed.TotalMilliseconds);
+
+                swTab.Restart();
+                MainTabView.SelectedItem = heavyTab;
+                await WaitForUiIdleAsync();
+                swTab.Stop();
+                toNotebookSamples.Add(swTab.Elapsed.TotalMilliseconds);
+            }
+
+            tabSwitchToLibraryMs = Median(toLibrarySamples);
+            tabSwitchToNotebookMs = Median(toNotebookSamples);
+
+            // 7. Measure inactive tab render-loop wakeups while switched to Library tab for 400 ms
+            MainTabView.SelectedItem = LibraryTabItem;
+            await WaitForUiIdleAsync();
+            await Task.Delay(50);
+
+            long iterStart = heavyWs.RenderLoopIterations;
+            long wakeT0 = Stopwatch.GetTimestamp();
+            await Task.Delay(inactiveSampleMs);
+            long iterEnd = heavyWs.RenderLoopIterations;
+            long wakeT1 = Stopwatch.GetTimestamp();
+
+            inactiveWakeupCount = iterEnd - iterStart;
+            inactiveSampleActualMs = (wakeT1 - wakeT0) * ticksToMs;
+            inactiveTabWakeupsPerSec = inactiveSampleActualMs > 0
+                ? inactiveWakeupCount / (inactiveSampleActualMs / 1000.0)
+                : 0.0;
+
+            // 8. Switch back to 10k tab, run a brief steady-state frame burst, and snapshot frozen resource metrics
+            MainTabView.SelectedItem = heavyTab;
+            await WaitForUiIdleAsync();
+            await heavyWs.RunSteadyFrameBurstAsync(30);
+
+            var snap = heavyWs.LatestTelemetry;
+            residentVramMb = snap.ResidentVramMb;
+            framePrepP99Ms = snap.FrameP99Ms;
+
+            using var proc = Process.GetCurrentProcess();
+            proc.Refresh();
+            steadyWorkingSetMb = proc.WorkingSet64 / (1024.0 * 1024.0);
+            peakWorkingSetMb = proc.PeakWorkingSet64 / (1024.0 * 1024.0);
+        }
+        catch
+        {
+            errorCount++;
+        }
+
+        var report = new
+        {
+            appLaunchToActivatedMs = Math.Round(appLaunchToActivatedMs, 2),
+            sqliteOpenExistingDbMs = Math.Round(sqliteOpenExistingDbMs, 2),
+            notebookOpenSmallMs = Math.Round(notebookOpenSmallMs, 2),
+            notebookOpen10kMs = Math.Round(notebookOpen10kMs, 2),
+            tabSwitchToLibraryMs = Math.Round(tabSwitchToLibraryMs, 2),
+            tabSwitchToNotebookMs = Math.Round(tabSwitchToNotebookMs, 2),
+            inactiveTabWakeupsPerSec = Math.Round(inactiveTabWakeupsPerSec, 1),
+            steadyWorkingSetMb = Math.Round(steadyWorkingSetMb, 2),
+            peakWorkingSetMb = Math.Round(peakWorkingSetMb, 2),
+            residentVramMb = Math.Round(residentVramMb, 2),
+            framePrepP99Ms = Math.Round(framePrepP99Ms, 2),
+            errorCount,
+            workDone = new
+            {
+                seededNotebooks,
+                smallStrokeCount,
+                smallActiveStrokes,
+                heavyStrokeCount,
+                heavyActiveStrokes,
+                heavySwapChainAttached,
+                tabSwitchRuns,
+                inactiveWakeupCount,
+                inactiveSampleActualMs = Math.Round(inactiveSampleActualMs, 1)
+            }
+        };
+
+        if (!string.IsNullOrWhiteSpace(_options.DiagnosticsOutPath))
+        {
+            var dir = Path.GetDirectoryName(_options.DiagnosticsOutPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            string json = JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true });
+            await File.WriteAllTextAsync(_options.DiagnosticsOutPath, json);
+        }
+    }
+
     private void OnWindowActivated(object sender, WindowActivatedEventArgs args)
     {
+        if (!_hasActivated)
+        {
+            _hasActivated = true;
+            TryCompleteLaunchReady();
+        }
+
         if (args.WindowActivationState == WindowActivationState.Deactivated)
         {
             ActiveWorkspace?.OnWindowFocusLost();

@@ -179,6 +179,7 @@ public sealed class RenderThread : IDisposable
     private int _frameTimeIdx;
     private int _frameTimeCount;
     private long _framesRendered;
+    private long _loopIterations;
     private long _inputSamplesInWindow;
     private long _inputWindowStartTicks = Stopwatch.GetTimestamp();
     private double _currentInputHz;
@@ -195,6 +196,8 @@ public sealed class RenderThread : IDisposable
     public ChannelWriter<RawInputSample> Inputs => _inputChannel.Writer;
     public TelemetrySnapshot LatestTelemetry => _latestTelemetry;
     public CameraViewportSnapshot LatestViewport => _latestViewport;
+    public long LoopIterations => Interlocked.Read(ref _loopIterations);
+    public event Action<TelemetrySnapshot, long>? OnFramePresented;
 
     public Action<Stroke, Guid?>? OnStrokeCommitted { get; set; }
     public Action<IReadOnlyList<Stroke>, IReadOnlyList<Stroke>>? OnEraseCommitted { get; set; }
@@ -254,6 +257,7 @@ public sealed class RenderThread : IDisposable
 
             while (_running)
             {
+                Interlocked.Increment(ref _loopIterations);
                 bool processedAny = false;
 
                 while (_cmdChannel.Reader.TryRead(out var cmd))
@@ -380,6 +384,7 @@ public sealed class RenderThread : IDisposable
 
                     RequestMissingVisiblePdfPages();
                     UpdateTelemetrySnapshot();
+                    OnFramePresented?.Invoke(_latestTelemetry, Stopwatch.GetTimestamp());
                 }
 
                 if (!processedAny)
