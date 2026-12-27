@@ -35,10 +35,56 @@ public sealed class RenderThread : IDisposable
         Rotating = 2
     }
 
+    private sealed class WakingChannelWriter<T> : ChannelWriter<T>
+    {
+        private readonly ChannelWriter<T> _inner;
+        private readonly ManualResetEventSlim _wakeEvent;
+
+        public WakingChannelWriter(ChannelWriter<T> inner, ManualResetEventSlim wakeEvent)
+        {
+            _inner = inner;
+            _wakeEvent = wakeEvent;
+        }
+
+        public override bool TryWrite(T item)
+        {
+            if (_inner.TryWrite(item))
+            {
+                SignalWake();
+                return true;
+            }
+            return false;
+        }
+
+        public override ValueTask<bool> WaitToWriteAsync(CancellationToken cancellationToken = default)
+            => _inner.WaitToWriteAsync(cancellationToken);
+
+        public override bool TryComplete(Exception? error = null)
+        {
+            bool ok = _inner.TryComplete(error);
+            if (ok) SignalWake();
+            return ok;
+        }
+
+        private void SignalWake()
+        {
+            try
+            {
+                _wakeEvent.Set();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+    }
+
     private readonly Channel<RenderCmd> _cmdChannel = Channel.CreateUnbounded<RenderCmd>(
         new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
     private readonly Channel<RawInputSample> _inputChannel = Channel.CreateUnbounded<RawInputSample>(
         new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
+    private readonly ManualResetEventSlim _wakeEvent = new(false);
+    private readonly WakingChannelWriter<RenderCmd> _cmdWriter;
+    private readonly WakingChannelWriter<RawInputSample> _inputWriter;
 
     private readonly TiledInkRenderer _renderer;
     private readonly Thread _thread;
@@ -109,6 +155,7 @@ public sealed class RenderThread : IDisposable
     // Wet active stroke & Hold-to-Snap state
     private readonly List<(double X, double Y, float Pressure, float TiltX, float TiltY, long TsUs)> _wetPoints = new(256);
     private Stroke? _wetStrokePreview;
+    private bool _wetPreviewDirty;
     private float _holdAnchorScreenX;
     private float _holdAnchorScreenY;
     private long _holdStartTicks;
@@ -204,8 +251,8 @@ public sealed class RenderThread : IDisposable
     private TelemetrySnapshot _latestTelemetry;
     private CameraViewportSnapshot _latestViewport;
 
-    public ChannelWriter<RenderCmd> Commands => _cmdChannel.Writer;
-    public ChannelWriter<RawInputSample> Inputs => _inputChannel.Writer;
+    public ChannelWriter<RenderCmd> Commands => _cmdWriter;
+    public ChannelWriter<RawInputSample> Inputs => _inputWriter;
     public TelemetrySnapshot LatestTelemetry => _latestTelemetry;
     public CameraViewportSnapshot LatestViewport => _latestViewport;
     public long LoopIterations => Interlocked.Read(ref _loopIterations);
@@ -235,6 +282,8 @@ public sealed class RenderThread : IDisposable
         Action<CanvasSwapChain?> attachMainSwapChain,
         Action<CanvasSwapChain?> attachZoomSwapChain)
     {
+        _cmdWriter = new WakingChannelWriter<RenderCmd>(_cmdChannel.Writer, _wakeEvent);
+        _inputWriter = new WakingChannelWriter<RawInputSample>(_inputChannel.Writer, _wakeEvent);
         _renderer = new TiledInkRenderer(attachMainSwapChain, attachZoomSwapChain);
         _zoomCamera.SetZoomDirect(2.5);
         _zoomCamera.WorldX = 60;
@@ -277,11 +326,13 @@ public sealed class RenderThread : IDisposable
             if (suspended)
             {
                 _resumeEvent.Reset();
+                _wakeEvent.Set();
             }
             else
             {
                 _needsRedrawOnResume = true;
                 _resumeEvent.Set();
+                _wakeEvent.Set();
             }
         }
     }
@@ -308,6 +359,7 @@ public sealed class RenderThread : IDisposable
                     continue;
                 }
 
+                _wakeEvent.Reset();
                 Interlocked.Increment(ref _loopIterations);
                 long iterWorkStart = Stopwatch.GetTimestamp();
                 bool processedAny = false;
@@ -359,6 +411,7 @@ public sealed class RenderThread : IDisposable
                             {
                                 _wetPoints.Clear();
                                 _wetStrokePreview = null;
+                                _wetPreviewDirty = false;
                                 _holdStartTicks = 0;
                                 _lassoSelection = sel;
                                 _interactionMode = ActiveInteractionMode.Lasso;
@@ -401,6 +454,11 @@ public sealed class RenderThread : IDisposable
 
                 if (dirty && _renderer.IsDeviceReady)
                 {
+                    if (_wetPreviewDirty && _wetPoints.Count > 0)
+                    {
+                        RebuildWetPreview();
+                    }
+
                     long f0 = Stopwatch.GetTimestamp();
                     Volatile.Write(ref _lastFrameWetPointCount, _wetPoints.Count);
                     RectD? zoomBox = _zoomWindowEnabled ? _zoomCamera.GetVisibleWorldRect() : null;
@@ -436,16 +494,40 @@ public sealed class RenderThread : IDisposable
                     _frameTimeIdx = (_frameTimeIdx + 1) % _frameTimesMs.Length;
                     if (_frameTimeCount < _frameTimesMs.Length) _frameTimeCount++;
                     _framesRendered++;
-                    dirty = _laserTrailState.IsActive && !_laserTrailState.IsPointerDown;
+                    dirty = false;
 
                     RequestMissingVisiblePdfPages();
                     UpdateTelemetrySnapshot();
                     OnFramePresented?.Invoke(_latestTelemetry, Stopwatch.GetTimestamp());
                 }
 
-                if (!processedAny)
+                if (!processedAny && !dirty)
                 {
-                    Thread.Sleep(_laserTrailState.IsActive && !_laserTrailState.IsPointerDown ? 14 : 2);
+                    if (_running && !_suspended &&
+                        !_cmdChannel.Reader.TryPeek(out _) &&
+                        !_inputChannel.Reader.TryPeek(out _))
+                    {
+                        int waitMs = Timeout.Infinite;
+                        if (_laserTrailState.IsActive && !_laserTrailState.IsPointerDown)
+                        {
+                            waitMs = 14;
+                        }
+                        else if (_interactionMode is ActiveInteractionMode.Ink or ActiveInteractionMode.Shapes &&
+                                 _wetPoints.Count >= 6 && !_wetSnapped && _holdStartTicks > 0)
+                        {
+                            double heldMs = (Stopwatch.GetTimestamp() - _holdStartTicks) * ticksToMs;
+                            waitMs = Math.Max(1, (int)Math.Ceiling(450.0 - heldMs));
+                        }
+
+                        try
+                        {
+                            _wakeEvent.Wait(waitMs);
+                        }
+                        catch (ObjectDisposedException)
+                        {
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -656,6 +738,7 @@ public sealed class RenderThread : IDisposable
                 {
                     _wetPoints.Clear();
                     _wetStrokePreview = null;
+                    _wetPreviewDirty = false;
                     _isErasing = false;
                     _hoveredBinderTabPageIndex = -1;
                     _hoveredBinderTabButton = BinderTabButton.None;
@@ -853,6 +936,7 @@ public sealed class RenderThread : IDisposable
                 }
                 _wetPoints.Clear();
                 _wetStrokePreview = null;
+                _wetPreviewDirty = false;
                 ClearLassoSelectionInternal();
                 _renderer.ClearHotRing();
                 _renderer.InvalidateAllTiles();
@@ -1405,6 +1489,7 @@ public sealed class RenderThread : IDisposable
 
                 _stabilizer.Reset();
                 _wetPoints.Clear();
+                _wetPreviewDirty = false;
                 _wetSnapped = false;
                 _wetSnappedIsClosed = false;
                 _holdAnchorScreenX = action.ScreenX;
@@ -1468,7 +1553,7 @@ public sealed class RenderThread : IDisposable
                     _wetSnapped = true;
                     _wetSnappedIsClosed = _directShapeTool != DirectShapeTool.Line;
                     PopulateDirectShapeWetPoints(_directShapeTool, _shapeStartWorldX, _shapeStartWorldY, swx, swy, action.IsShiftPressed, action.TimestampUs);
-                    RebuildWetPreview();
+                    _wetPreviewDirty = true;
                     break;
                 }
 
@@ -1499,7 +1584,7 @@ public sealed class RenderThread : IDisposable
                 }
                 var (fx, fy, fp) = _stabilizer.Filter(wx, wy, action.Pressure, action.TimestampUs);
                 _wetPoints.Add((fx, fy, fp, action.TiltX, action.TiltY, action.TimestampUs));
-                RebuildWetPreview();
+                _wetPreviewDirty = true;
                 break;
             }
             case ArbiterActionKind.DrawEnd:
@@ -1549,6 +1634,7 @@ public sealed class RenderThread : IDisposable
                         {
                             _wetPoints.Clear();
                             _wetStrokePreview = null;
+                            _wetPreviewDirty = false;
                             _wetSnapped = false;
                             _wetSnappedIsClosed = false;
                             _holdStartTicks = 0;
@@ -1601,6 +1687,7 @@ public sealed class RenderThread : IDisposable
                 }
                 _wetPoints.Clear();
                 _wetStrokePreview = null;
+                _wetPreviewDirty = false;
                 _wetSnapped = false;
                 _wetSnappedIsClosed = false;
                 _holdStartTicks = 0;
@@ -1611,6 +1698,7 @@ public sealed class RenderThread : IDisposable
             case ArbiterActionKind.DrawCancel:
                 _wetPoints.Clear();
                 _wetStrokePreview = null;
+                _wetPreviewDirty = false;
                 _wetSnapped = false;
                 _wetSnappedIsClosed = false;
                 _holdStartTicks = 0;
@@ -2468,6 +2556,7 @@ public sealed class RenderThread : IDisposable
 
     private void RebuildWetPreview()
     {
+        _wetPreviewDirty = false;
         _wetStrokePreview = BuildStrokeFromWetPoints();
     }
 
@@ -2644,11 +2733,13 @@ public sealed class RenderThread : IDisposable
             _suspended = false;
             _cmdChannel.Writer.TryWrite(new ShutdownCmd());
             _resumeEvent.Set();
+            _wakeEvent.Set();
         }
         if (_thread.IsAlive)
         {
             _thread.Join(TimeSpan.FromSeconds(3));
         }
         _resumeEvent.Dispose();
+        _wakeEvent.Dispose();
     }
 }

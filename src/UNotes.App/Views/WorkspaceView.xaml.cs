@@ -126,6 +126,16 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private int _lastDisplayedPageCount = -1;
     private int _lastDisplayedZoomPct = -1;
     private CanvasMode? _lastDisplayedCanvasMode;
+    private bool _hasLastScrollSync;
+    private bool _lastScrollBarsCollapsed;
+    private CanvasMode _lastScrollCanvasMode;
+    private double _lastScrollWorldX;
+    private double _lastScrollWorldY;
+    private double _lastScrollZoom;
+    private double _lastScrollViewportW;
+    private double _lastScrollViewportH;
+    private RectD _lastScrollBounds;
+    private bool _lastScrollSyncValues;
     private XamlRoot? _trackedXamlRoot;
     private double _lastRasterizationScale = 1.0;
     private AppSettings _settings;
@@ -2006,10 +2016,44 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
     private void SyncCanvasScrollBars(CameraViewportSnapshot vp)
     {
-        if (vp.CanvasMode != CanvasMode.FixedPages || vp.TotalWorldBounds.IsEmpty || vp.Zoom <= 0.01)
+        bool shouldCollapse = vp.CanvasMode != CanvasMode.FixedPages || vp.TotalWorldBounds.IsEmpty || vp.Zoom <= 0.01;
+        bool syncValues = vp.LastCameraPosGeneration >= _pendingScrollGen;
+
+        if (_hasLastScrollSync &&
+            _lastScrollBarsCollapsed == shouldCollapse &&
+            (shouldCollapse ||
+             (_lastScrollCanvasMode == vp.CanvasMode &&
+              _lastScrollWorldX == vp.WorldX &&
+              _lastScrollWorldY == vp.WorldY &&
+              _lastScrollZoom == vp.Zoom &&
+              _lastScrollViewportW == vp.ViewportWidthDip &&
+              _lastScrollViewportH == vp.ViewportHeightDip &&
+              _lastScrollBounds.MinX == vp.TotalWorldBounds.MinX &&
+              _lastScrollBounds.MinY == vp.TotalWorldBounds.MinY &&
+              _lastScrollBounds.MaxX == vp.TotalWorldBounds.MaxX &&
+              _lastScrollBounds.MaxY == vp.TotalWorldBounds.MaxY &&
+              _lastScrollSyncValues == syncValues)))
         {
-            VerticalCanvasScrollBar.Visibility = Visibility.Collapsed;
-            HorizontalCanvasScrollBar.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        _hasLastScrollSync = true;
+        _lastScrollBarsCollapsed = shouldCollapse;
+        _lastScrollCanvasMode = vp.CanvasMode;
+        _lastScrollWorldX = vp.WorldX;
+        _lastScrollWorldY = vp.WorldY;
+        _lastScrollZoom = vp.Zoom;
+        _lastScrollViewportW = vp.ViewportWidthDip;
+        _lastScrollViewportH = vp.ViewportHeightDip;
+        _lastScrollBounds = vp.TotalWorldBounds;
+        _lastScrollSyncValues = syncValues;
+
+        if (shouldCollapse)
+        {
+            if (VerticalCanvasScrollBar.Visibility != Visibility.Collapsed)
+                VerticalCanvasScrollBar.Visibility = Visibility.Collapsed;
+            if (HorizontalCanvasScrollBar.Visibility != Visibility.Collapsed)
+                HorizontalCanvasScrollBar.Visibility = Visibility.Collapsed;
             return;
         }
 
@@ -2019,8 +2063,6 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         double maxX = vp.TotalWorldBounds.MaxX + 80.0 - viewW;
         double minY = vp.TotalWorldBounds.MinY - 64.0;
         double maxY = vp.TotalWorldBounds.MaxY + 110.0 - viewH;
-
-        bool syncValues = vp.LastCameraPosGeneration >= _pendingScrollGen;
 
         _suppressScrollBarEvent = true;
         try
