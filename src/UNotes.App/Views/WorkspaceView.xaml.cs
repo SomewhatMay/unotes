@@ -91,6 +91,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private volatile bool _disposed;
     private bool _started;
     private bool _isTabActive = true;
+    private bool _sidebarDirty = true;
     private bool _suppressTemplateEvent;
     private bool _suppressScrollBarEvent;
     private bool _renderingHooked;
@@ -484,15 +485,14 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         if (_started) return;
         _started = true;
 
-        _renderThread.Start();
-        AttachInputAdapter(useIndependent: true);
-        SyncHudTimerState();
-
         float w = (float)Math.Max(64, MainCanvasPanel.ActualWidth);
         float h = (float)Math.Max(64, MainCanvasPanel.ActualHeight);
         _lastRasterizationScale = MainCanvasPanel.XamlRoot?.RasterizationScale ?? 1.0;
         float dpi = (float)(96.0 * _lastRasterizationScale);
-        _renderThread.Commands.TryWrite(new ResizeCmd(w, h, dpi, Interlocked.Increment(ref _mainResizeGen), IsZoomWindow: false));
+
+        _renderThread.Start(w, h, dpi);
+        AttachInputAdapter(useIndependent: true);
+        SyncHudTimerState();
 
         // Push initial document state & settings into RenderThread
         _renderThread.Commands.TryWrite(new SetPenButtonMappingsCmd(_settings.PenButton1Action, _settings.PenButton2Action));
@@ -510,10 +510,24 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         }
         PushActivePenStyle();
 
-        var existingStrokes = _document.Pages.SelectMany(p => p.Strokes).Where(s => !s.IsDeleted).ToList();
-        if (existingStrokes.Count > 0)
+        int totalStrokes = 0;
+        for (int i = 0; i < _document.Pages.Count; i++) totalStrokes += _document.Pages[i].Strokes.Count;
+        if (totalStrokes > 0)
         {
-            _renderThread.Commands.TryWrite(new LoadStrokesCmd(existingStrokes, ReplaceExisting: true));
+            var existingStrokes = new List<Stroke>(totalStrokes);
+            for (int i = 0; i < _document.Pages.Count; i++)
+            {
+                var pageStrokes = _document.Pages[i].Strokes;
+                for (int j = 0; j < pageStrokes.Count; j++)
+                {
+                    var s = pageStrokes[j];
+                    if (!s.IsDeleted) existingStrokes.Add(s);
+                }
+            }
+            if (existingStrokes.Count > 0)
+            {
+                _renderThread.Commands.TryWrite(new LoadStrokesCmd(existingStrokes, ReplaceExisting: true, TakeOwnership: true));
+            }
         }
 
         var docId = _document.Id;
@@ -577,7 +591,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         if (options.Stress10k)
         {
             var strokes = StressFixtures.GenerateRealistic10kStrokes(10_000);
-            _renderThread.Commands.TryWrite(new LoadStrokesCmd(strokes, ReplaceExisting: true));
+            _renderThread.Commands.TryWrite(new LoadStrokesCmd(strokes, ReplaceExisting: true, TakeOwnership: true));
         }
 
         if (!string.IsNullOrWhiteSpace(options.OpenPdfPath) && File.Exists(options.OpenPdfPath))
@@ -1016,7 +1030,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         }
 
         _renderThread.Commands.TryWrite(new SetPagesCmd(_document.Pages.Select(p => p.CloneMetadata(p.PageIndex, p.PageId)).ToList(), _document.ScrollDirection));
-        _renderThread.Commands.TryWrite(new LoadStrokesCmd(freshStrokes, ReplaceExisting: true));
+        _renderThread.Commands.TryWrite(new LoadStrokesCmd(freshStrokes, ReplaceExisting: true, TakeOwnership: true));
         _renderThread.Commands.TryWrite(new LoadCanvasObjectsCmd(freshObjects, ReplaceExisting: true));
         RebuildSidebar();
     }
@@ -3010,7 +3024,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void OnLoad10kClick(object sender, RoutedEventArgs e)
     {
         var strokes = StressFixtures.GenerateRealistic10kStrokes(10_000);
-        _renderThread.Commands.TryWrite(new LoadStrokesCmd(strokes, ReplaceExisting: true));
+        _renderThread.Commands.TryWrite(new LoadStrokesCmd(strokes, ReplaceExisting: true, TakeOwnership: true));
     }
 
     private async void OnExportPdfClick(object sender, RoutedEventArgs e)
@@ -3062,7 +3076,10 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void OnTogglePageSidebarClick(object sender, RoutedEventArgs e)
     {
         PageSidebar.Visibility = TglPageSidebar.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        if (PageSidebar.Visibility == Visibility.Visible) RebuildSidebar();
+        if (PageSidebar.Visibility == Visibility.Visible && (_sidebarDirty || SidebarItemsHost.Children.Count == 0))
+        {
+            RebuildSidebar();
+        }
     }
 
     private void OnSidebarPagesTabClick(object sender, RoutedEventArgs e) { _sidebarTab = SidebarTab.Pages; RebuildSidebar(); }
@@ -3122,6 +3139,13 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
     private void RebuildSidebar()
     {
+        if (PageSidebar.Visibility != Visibility.Visible)
+        {
+            _sidebarDirty = true;
+            return;
+        }
+
+        _sidebarDirty = false;
         SidebarItemsHost.Children.Clear();
         PageActionsBar.Visibility = _sidebarTab == SidebarTab.Pages ? Visibility.Visible : Visibility.Collapsed;
 

@@ -102,7 +102,7 @@ public sealed record SetReadOnlyCmd(bool ReadOnly) : RenderCmd;
 public sealed record SetAutoDeselectEraserCmd(bool Enabled) : RenderCmd;
 public sealed record SetZoomAutoAdvanceCmd(bool Enabled) : RenderCmd;
 public sealed record SetCanvasModeCmd(CanvasMode Mode) : RenderCmd;
-public sealed record LoadStrokesCmd(IReadOnlyList<Stroke> Strokes, bool ReplaceExisting) : RenderCmd;
+public sealed record LoadStrokesCmd(IReadOnlyList<Stroke> Strokes, bool ReplaceExisting, bool TakeOwnership = false) : RenderCmd;
 public sealed record ApplyStrokeMutationCmd(IReadOnlyList<Stroke>? Added, IReadOnlyList<Guid>? DeletedIds) : RenderCmd;
 public sealed record LoadCanvasObjectsCmd(IReadOnlyList<CanvasObject> Objects, bool ReplaceExisting) : RenderCmd;
 public sealed record UpsertCanvasObjectsCmd(IReadOnlyList<CanvasObject> Objects) : RenderCmd;

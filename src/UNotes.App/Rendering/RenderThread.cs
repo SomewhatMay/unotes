@@ -102,6 +102,9 @@ public sealed class RenderThread : IDisposable
     private long _latestMainResizeGen;
     private long _latestZoomResizeGen;
     private long _lastCameraPosGen;
+    private float _initialMainWidth = 1280f;
+    private float _initialMainHeight = 800f;
+    private float _initialMainDpi = 96f;
 
     // Wet active stroke & Hold-to-Snap state
     private readonly List<(double X, double Y, float Pressure, float TiltX, float TiltY, long TsUs)> _wetPoints = new(256);
@@ -245,9 +248,14 @@ public sealed class RenderThread : IDisposable
         };
     }
 
-    public void Start()
+    public void Start(float initialWidthDip = 1280f, float initialHeightDip = 800f, float initialDpi = 96f)
     {
         if (_running) return;
+        _initialMainWidth = Math.Max(64f, initialWidthDip);
+        _initialMainHeight = Math.Max(64f, initialHeightDip);
+        _initialMainDpi = Math.Max(96f, initialDpi);
+        _mainCamera.ViewportWidthDip = _initialMainWidth;
+        _mainCamera.ViewportHeightDip = _initialMainHeight;
         _running = true;
         _thread.Start();
     }
@@ -274,7 +282,7 @@ public sealed class RenderThread : IDisposable
     {
         try
         {
-            _renderer.InitializeDevice(1280, 800, 96);
+            _renderer.InitializeDevice(_initialMainWidth, _initialMainHeight, _initialMainDpi);
             double ticksToMs = 1000.0 / Stopwatch.Frequency;
             bool dirty = true;
 
@@ -680,9 +688,15 @@ public sealed class RenderThread : IDisposable
                     _strokesById.Clear();
                     _spatialIndex.Clear();
                 }
-                foreach (var incoming in load.Strokes)
+                if (_strokes.Capacity < _strokes.Count + load.Strokes.Count)
                 {
-                    var s = incoming.Clone();
+                    _strokes.Capacity = _strokes.Count + load.Strokes.Count;
+                }
+                _strokesById.EnsureCapacity(_strokesById.Count + load.Strokes.Count);
+                for (int i = 0; i < load.Strokes.Count; i++)
+                {
+                    var incoming = load.Strokes[i];
+                    var s = load.TakeOwnership ? incoming : incoming.Clone();
                     _strokes.Add(s);
                     _strokesById[s.Id] = s;
                     if (s.ZOrder >= _nextZOrder) _nextZOrder = s.ZOrder + 1;
@@ -941,6 +955,7 @@ public sealed class RenderThread : IDisposable
 
             case SetZoomWindowEnabledCmd z:
                 _zoomWindowEnabled = z.Enabled;
+                _renderer.SetZoomEnabled(z.Enabled);
                 break;
 
             case AdvanceZoomWindowCmd adv:

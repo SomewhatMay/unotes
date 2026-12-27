@@ -2202,7 +2202,7 @@ public sealed class SqliteStore : IDisposable
         float sharp = (float)reader.GetDouble(6);
         double ox = reader.GetDouble(7);
         double oy = reader.GetDouble(8);
-        byte[] blob = (byte[])reader[9];
+        byte[] blob = reader.GetFieldValue<byte[]>(9);
         long z = reader.GetInt64(10);
         bool deleted = reader.GetInt32(11) != 0;
         bool isGeometric = reader.FieldCount > 12 && !reader.IsDBNull(12) && reader.GetInt32(12) != 0;
