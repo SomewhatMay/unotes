@@ -41,7 +41,7 @@ if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXIT
 Write-Host "==> Packing Velopack installer & delta packages..."
 $vpkArgs = @(
     "pack",
-    "--packId", "uNotes",
+    "--packId", "uNotesApp",
     "--packTitle", "uNotes",
     "--packAuthors", "SomewhatMay",
     "--packVersion", $Version,
