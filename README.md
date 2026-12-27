@@ -148,7 +148,9 @@ flowchart LR
 2. Run the installer — it installs per-user into `%LOCALAPPDATA%\uNotes` (no admin prompt required) while keeping your notebooks and settings safely separate in `%APPDATA%\uNotes`.
 3. **Automatic updates:** uNotes checks GitHub Releases in the background on startup and stages delta updates automatically (or check manually via **Settings → Check for Updates**).
 
-> **Note on Windows SmartScreen:** Release binaries are currently unsigned while the project is in early open-source release. If Windows shows *"Windows protected your PC"*, click **More info → Run anyway** (or build directly from source below).
+> **Code Signing Policy:** Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). Release binaries (`uNotes-win-Setup.exe` and `UNotes.App.exe`) are built transparently from tagged commits via public [GitHub Actions](.github/workflows/release.yml) workflows. *(Signing application in progress — until approved, if Windows SmartScreen shows "Windows protected your PC", click **More info → Run anyway**, or build from source below.)*
+
+- **Privacy:** uNotes is 100% offline and collects zero user data — see [PRIVACY.md](PRIVACY.md).
 
 ---
 
