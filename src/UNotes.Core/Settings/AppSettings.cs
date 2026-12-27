@@ -94,10 +94,43 @@ public sealed class AppSettings
         }
     };
 
-    public static string DefaultSettingsPath => Path.Combine(
+    public static string DefaultDataDirectory => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        "uNotes");
+
+    public static string LegacyLocalDataDirectory => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "uNotes",
+        "uNotes");
+
+    public static string DefaultSettingsPath => Path.Combine(
+        DefaultDataDirectory,
         "settings.json");
+
+    /// <summary>
+    /// One-time migration from legacy %LOCALAPPDATA%\uNotes (now reserved for the Velopack install directory)
+    /// to %APPDATA%\uNotes so uninstalling/updating never touches user notebooks or settings.
+    /// </summary>
+    public static void MigrateLegacyDataIfNeeded()
+    {
+        try
+        {
+            Directory.CreateDirectory(DefaultDataDirectory);
+            string[] files = ["library.db", "library.db-wal", "library.db-shm", "settings.json"];
+            foreach (string name in files)
+            {
+                string oldPath = Path.Combine(LegacyLocalDataDirectory, name);
+                string newPath = Path.Combine(DefaultDataDirectory, name);
+                if (File.Exists(oldPath) && !File.Exists(newPath))
+                {
+                    File.Copy(oldPath, newPath, overwrite: false);
+                }
+            }
+        }
+        catch
+        {
+            // Best-effort migration; do not block startup.
+        }
+    }
 
     public static AppSettings Load(string? path = null)
     {
