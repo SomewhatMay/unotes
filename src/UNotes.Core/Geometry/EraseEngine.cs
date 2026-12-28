@@ -1,3 +1,4 @@
+using System.Buffers;
 using UNotes.Core.Camera;
 using UNotes.Core.Model;
 
@@ -10,6 +11,14 @@ public sealed class EraseResult
     public RectD DirtyWorldRect { get; set; } = RectD.Empty;
     public HashSet<TileKey> DirtyTiles { get; } = new();
     public bool AnyChanged => RemovedStrokes.Count > 0 || AddedFragments.Count > 0;
+
+    public void Clear()
+    {
+        RemovedStrokes.Clear();
+        AddedFragments.Clear();
+        DirtyWorldRect = RectD.Empty;
+        DirtyTiles.Clear();
+    }
 }
 
 /// <summary>
@@ -35,6 +44,22 @@ public sealed class EraseEngine
         int lodBucket = 1)
     {
         var result = new EraseResult();
+        EraseSegment(index, pageIndex, ax, ay, bx, by, eraserRadius, mode, highlighterOnly, result, lodBucket);
+        return result;
+    }
+
+    public void EraseSegment(
+        RTreeIndex index,
+        int pageIndex,
+        double ax, double ay,
+        double bx, double by,
+        double eraserRadius,
+        EraserMode mode,
+        bool highlighterOnly,
+        EraseResult result,
+        int lodBucket = 1)
+    {
+        result.Clear();
         double minX = Math.Min(ax, bx) - eraserRadius;
         double minY = Math.Min(ay, by) - eraserRadius;
         double maxX = Math.Max(ax, bx) + eraserRadius;
@@ -43,7 +68,7 @@ public sealed class EraseEngine
 
         _candidates.Clear();
         index.Query(in capsuleRect, _candidates);
-        if (_candidates.Count == 0) return result;
+        if (_candidates.Count == 0) return;
 
         RectD dirty = RectD.Empty;
 
@@ -91,13 +116,8 @@ public sealed class EraseEngine
         if (!dirty.IsEmpty)
         {
             result.DirtyWorldRect = dirty;
-            foreach (var tk in TileKey.EnumerateIntersectingTiles(pageIndex, dirty, lodBucket))
-            {
-                result.DirtyTiles.Add(tk);
-            }
+            TileKey.CollectIntersectingTiles(pageIndex, dirty, lodBucket, result.DirtyTiles);
         }
-
-        return result;
     }
 
     private static bool DoesCapsuleIntersectStroke(
@@ -168,11 +188,6 @@ public sealed class EraseEngine
         }
         if (!anyChunkHit) return false;
 
-        // Mark points that are erased (either point itself or its incident segment intersects capsule)
-        bool[] erased = new bool[n];
-        bool anyErased = false;
-        double pad = Math.Max(stroke.BaseWidth * 1.25, 2.0);
-
         if (n == 1)
         {
             double px = stroke.OriginX + pts[0].X;
@@ -186,86 +201,99 @@ public sealed class EraseEngine
             return false;
         }
 
-        for (int ci = 0; ci < chunks.Length; ci++)
+        // Mark points that are erased (either point itself or its incident segment intersects capsule)
+        bool[] erased = ArrayPool<bool>.Shared.Rent(n);
+        try
         {
-            ref readonly var chunk = ref chunks[ci];
-            if (!chunk.Bounds.Intersects(capsuleRect)) continue;
+            Array.Clear(erased, 0, n);
+            bool anyErased = false;
+            double pad = Math.Max(stroke.BaseWidth * 1.25, 2.0);
 
-            for (int i = chunk.StartPointIndex; i < chunk.EndPointIndex; i++)
+            for (int ci = 0; ci < chunks.Length; ci++)
             {
-                double p0x = stroke.OriginX + pts[i].X;
-                double p0y = stroke.OriginY + pts[i].Y;
-                double p1x = stroke.OriginX + pts[i + 1].X;
-                double p1y = stroke.OriginY + pts[i + 1].Y;
+                ref readonly var chunk = ref chunks[ci];
+                if (!chunk.Bounds.Intersects(capsuleRect)) continue;
 
-                if (SegmentToSegmentDistanceSq(p0x, p0y, p1x, p1y, ax, ay, bx, by) <= hitRadiusSq)
+                for (int i = chunk.StartPointIndex; i < chunk.EndPointIndex; i++)
                 {
-                    erased[i] = true;
-                    erased[i + 1] = true;
-                    anyErased = true;
+                    double p0x = stroke.OriginX + pts[i].X;
+                    double p0y = stroke.OriginY + pts[i].Y;
+                    double p1x = stroke.OriginX + pts[i + 1].X;
+                    double p1y = stroke.OriginY + pts[i + 1].Y;
+
+                    if (SegmentToSegmentDistanceSq(p0x, p0y, p1x, p1y, ax, ay, bx, by) <= hitRadiusSq)
+                    {
+                        erased[i] = true;
+                        erased[i + 1] = true;
+                        anyErased = true;
+                    }
                 }
             }
-        }
 
-        if (!anyErased) return false;
+            if (!anyErased) return false;
 
-        fragments = new List<Stroke>(2);
-        int runStart = -1;
-        for (int i = 0; i <= n; i++)
-        {
-            bool keep = i < n && !erased[i];
-            if (keep && runStart < 0)
+            fragments = new List<Stroke>(2);
+            int runStart = -1;
+            for (int i = 0; i <= n; i++)
             {
-                runStart = i;
-            }
-            else if (!keep && runStart >= 0)
-            {
-                int runLen = i - runStart;
-                if (runLen >= 2)
+                bool keep = i < n && !erased[i];
+                if (keep && runStart < 0)
                 {
-                    var fragPts = new StrokePoint[runLen];
-                    Array.Copy(pts, runStart, fragPts, 0, runLen);
-                    fragments.Add(new Stroke(
-                        Guid.NewGuid(),
-                        stroke.PageIndex,
-                        stroke.Tool,
-                        stroke.ColorArgb,
-                        stroke.BaseWidth,
-                        stroke.TipSharpness,
-                        stroke.OriginX,
-                        stroke.OriginY,
-                        fragPts,
-                        Interlocked.Increment(ref _nextFragmentZOrder)));
+                    runStart = i;
                 }
-                else
+                else if (!keep && runStart >= 0)
                 {
-                    // Dropped 1-point run is not kept in any surviving fragment
-                    erased[runStart] = true;
+                    int runLen = i - runStart;
+                    if (runLen >= 2)
+                    {
+                        var fragPts = new StrokePoint[runLen];
+                        Array.Copy(pts, runStart, fragPts, 0, runLen);
+                        fragments.Add(new Stroke(
+                            Guid.NewGuid(),
+                            stroke.PageIndex,
+                            stroke.Tool,
+                            stroke.ColorArgb,
+                            stroke.BaseWidth,
+                            stroke.TipSharpness,
+                            stroke.OriginX,
+                            stroke.OriginY,
+                            fragPts,
+                            Interlocked.Increment(ref _nextFragmentZOrder)));
+                    }
+                    else
+                    {
+                        // Dropped 1-point run is not kept in any surviving fragment
+                        erased[runStart] = true;
+                    }
+                    runStart = -1;
                 }
-                runStart = -1;
             }
-        }
 
-        // Union ALL removed segments (any segment whose endpoints are not both kept in a surviving >=2-point fragment)
-        for (int j = 0; j < n - 1; j++)
-        {
-            if (erased[j] || erased[j + 1])
+            // Union ALL removed segments (any segment whose endpoints are not both kept in a surviving >=2-point fragment)
+            for (int j = 0; j < n - 1; j++)
             {
-                double p0x = stroke.OriginX + pts[j].X;
-                double p0y = stroke.OriginY + pts[j].Y;
-                double p1x = stroke.OriginX + pts[j + 1].X;
-                double p1y = stroke.OriginY + pts[j + 1].Y;
+                if (erased[j] || erased[j + 1])
+                {
+                    double p0x = stroke.OriginX + pts[j].X;
+                    double p0y = stroke.OriginY + pts[j].Y;
+                    double p1x = stroke.OriginX + pts[j + 1].X;
+                    double p1y = stroke.OriginY + pts[j + 1].Y;
 
-                var segRect = RectD.FromMinMax(
-                    Math.Min(p0x, p1x) - pad,
-                    Math.Min(p0y, p1y) - pad,
-                    Math.Max(p0x, p1x) + pad,
-                    Math.Max(p0y, p1y) + pad);
-                localDirty = localDirty.Union(segRect);
+                    var segRect = RectD.FromMinMax(
+                        Math.Min(p0x, p1x) - pad,
+                        Math.Min(p0y, p1y) - pad,
+                        Math.Max(p0x, p1x) + pad,
+                        Math.Max(p0y, p1y) + pad);
+                    localDirty = localDirty.Union(segRect);
+                }
             }
-        }
 
-        return true;
+            return true;
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(erased);
+        }
     }
 
     public static double PointToSegmentDistanceSq(double px, double py, double ax, double ay, double bx, double by)

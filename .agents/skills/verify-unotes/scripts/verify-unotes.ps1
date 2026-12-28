@@ -31,6 +31,7 @@ COMMANDS:
   smoke       Launch UNotes.App.exe with --stress-10k --benchmark --simulate-device-lost
               --diagnostics-out <file> --exit-after-diagnostics and validate all Go/No-Go gates.
   swiftness   Run UNotes.App.exe --swiftness-bench N times (default 5) and report medians + min-max spreads.
+  ink-perf    Run UNotes.App.exe --ink-perf-bench N times (default 5) and report medians + min-max spreads.
   cleanup     Stop tracked UNotes.App PIDs and remove temporary .verify-unotes artifacts.
               Supports -DryRun.
   --help      Show this help message.
@@ -386,6 +387,128 @@ switch ($Command) {
 
         Write-JsonResult ([ordered]@{
             command       = "swiftness"
+            configuration = $Configuration
+            ok            = $ok
+            runs          = $completedRuns
+            requestedRuns = $Runs
+            errorCount    = $totalErrors
+            medians       = $medians
+            spreads       = $spreads
+            workDone      = $lastWorkDone
+        }) $(if ($ok) { 0 } else { 1 })
+    }
+
+    "ink-perf" {
+        $appExe = Get-AppExePath $Configuration
+        if (-not (Test-Path $appExe)) {
+            Write-JsonResult ([ordered]@{
+                command = "ink-perf"
+                ok      = $false
+                error   = "UNotes.App.exe not found at $appExe. Run: verify-unotes.ps1 build -Configuration $Configuration"
+            }) 1
+        }
+
+        if (-not (Test-Path $StateDir)) { New-Item -ItemType Directory -Path $StateDir -Force | Out-Null }
+
+        function Get-InkPerfMedian([double[]]$Values) {
+            if ($null -eq $Values -or $Values.Length -eq 0) { return 0.0 }
+            $sorted = $Values | Sort-Object
+            $mid = [int][math]::Floor($sorted.Length / 2)
+            if ($sorted.Length % 2 -eq 1) {
+                return [double]$sorted[$mid]
+            }
+            return ([double]$sorted[$mid - 1] + [double]$sorted[$mid]) / 2.0
+        }
+
+        $metricNames = @(
+            "inputToPresentP50Ms",
+            "inputToPresentP95Ms",
+            "inputToPresentP99Ms",
+            "wetFramePrepShortStrokeP99Ms",
+            "wetFramePrepLongStrokeP99Ms",
+            "drawEndCommitP95Ms",
+            "drawEndCommitP99Ms",
+            "panZoomFrameP95Ms",
+            "panZoomFrameP99Ms",
+            "panZoomMaxFrameMs",
+            "droppedFrames120HzPct",
+            "droppedFrames60HzPct",
+            "eraseFrameP95Ms",
+            "eraseFrameP99Ms",
+            "steadyWorkingSetMb",
+            "peakWorkingSetMb",
+            "residentVramMb"
+        )
+
+        $samples = @{}
+        foreach ($m in $metricNames) {
+            $samples[$m] = New-Object System.Collections.Generic.List[double]
+        }
+
+        $totalErrors = 0
+        $completedRuns = 0
+        $lastWorkDone = $null
+        $timeoutMs = 90000
+
+        for ($r = 1; $r -le $Runs; $r++) {
+            $diagPath = Join-Path $StateDir "ink-perf-$Configuration-run$r.diag.json"
+            if (Test-Path $diagPath) { Remove-Item $diagPath -Force }
+
+            $argsList = @("--ink-perf-bench", "--diagnostics-out", $diagPath)
+            $proc = Start-Process -FilePath $appExe -ArgumentList $argsList -PassThru
+            Save-TrackedPid $proc.Id
+
+            $exited = $proc.WaitForExit($timeoutMs)
+            if (-not $exited) {
+                try { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue } catch {}
+                $totalErrors++
+                continue
+            }
+
+            if ($proc.ExitCode -ne 0 -or -not (Test-Path $diagPath)) {
+                $totalErrors++
+                if (-not $KeepArtifacts -and (Test-Path $diagPath)) {
+                    Remove-Item $diagPath -Force -ErrorAction SilentlyContinue
+                }
+                continue
+            }
+
+            $diag = Get-Content $diagPath -Raw | ConvertFrom-Json
+            if (-not $KeepArtifacts) {
+                Remove-Item $diagPath -Force -ErrorAction SilentlyContinue
+            }
+
+            $runErrors = [int]$diag.errorCount
+            $totalErrors += $runErrors
+            $completedRuns++
+            $lastWorkDone = $diag.workDone
+
+            foreach ($m in $metricNames) {
+                $samples[$m].Add([double]$diag.$m)
+            }
+        }
+
+        $medians = [ordered]@{}
+        $spreads = [ordered]@{}
+        foreach ($m in $metricNames) {
+            $vals = $samples[$m].ToArray()
+            if ($vals.Length -gt 0) {
+                $sorted = $vals | Sort-Object
+                $medians[$m] = [math]::Round((Get-InkPerfMedian $vals), 2)
+                $spreads[$m] = [ordered]@{
+                    min = [math]::Round([double]$sorted[0], 2)
+                    max = [math]::Round([double]$sorted[$sorted.Length - 1], 2)
+                }
+            } else {
+                $medians[$m] = 0.0
+                $spreads[$m] = [ordered]@{ min = 0.0; max = 0.0 }
+            }
+        }
+
+        $ok = ($completedRuns -eq $Runs) -and ($totalErrors -eq 0)
+
+        Write-JsonResult ([ordered]@{
+            command       = "ink-perf"
             configuration = $Configuration
             ok            = $ok
             runs          = $completedRuns

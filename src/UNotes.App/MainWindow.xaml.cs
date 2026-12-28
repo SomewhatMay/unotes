@@ -43,6 +43,7 @@ public sealed partial class MainWindow : Window
         _options.Stress10k ||
         _options.SimulateDeviceLost ||
         _options.SwiftnessBench ||
+        _options.InkPerfBench ||
         !string.IsNullOrWhiteSpace(_options.DiagnosticsOutPath) ||
         _options.ExitAfterDiagnostics;
 
@@ -131,6 +132,14 @@ public sealed partial class MainWindow : Window
         {
             _diagnosticsStarted = true;
             await RunSwiftnessBenchAsync();
+            Close();
+            return;
+        }
+
+        if (_options.InkPerfBench)
+        {
+            _diagnosticsStarted = true;
+            await RunInkPerfBenchAsync();
             Close();
             return;
         }
@@ -1116,6 +1125,127 @@ public sealed partial class MainWindow : Window
                 tabSwitchRuns,
                 inactiveWakeupCount,
                 inactiveSampleActualMs = Math.Round(inactiveSampleActualMs, 1)
+            }
+        };
+
+        if (!string.IsNullOrWhiteSpace(_options.DiagnosticsOutPath))
+        {
+            var dir = Path.GetDirectoryName(_options.DiagnosticsOutPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            string json = JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true });
+            await File.WriteAllTextAsync(_options.DiagnosticsOutPath, json);
+        }
+    }
+
+    private async Task RunInkPerfBenchAsync()
+    {
+        int errorCount = 0;
+        const int seededStrokes = 10_000;
+        WorkspaceView.InkPerfBenchResult? bench = null;
+        double steadyWorkingSetMb = 0;
+        double peakWorkingSetMb = 0;
+        double residentVramMb = 0;
+        int residentTileCount = 0;
+        bool swapChainAttached = false;
+
+        try
+        {
+            try
+            {
+                await _launchReadyTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            catch (TimeoutException)
+            {
+                errorCount++;
+            }
+
+            Guid docId = Guid.Empty;
+            await Task.Run(() =>
+            {
+                var doc = _store.CreateNotebook(new NotebookModel
+                {
+                    Title = "Ink Perf 10k",
+                    PaperTemplate = PaperTemplate.Ruled,
+                    PaperColor = PaperColor.White,
+                    CanvasMode = CanvasMode.FixedPages
+                }, initialPageCount: 10);
+                docId = doc.Id;
+                var page0Id = doc.Pages[0].PageId;
+                var strokes = StressFixtures.GenerateRealistic10kStrokes(seededStrokes, pageIndex: 0, seed: 42);
+                _store.ExecuteInTransaction(() =>
+                {
+                    foreach (var s in strokes) _store.UpsertStroke(docId, s, page0Id);
+                });
+            });
+
+            var workspace = OpenNotebookInTabAndReturn(docId, showHudByDefault: false);
+            using (var ctsInit = new CancellationTokenSource(TimeSpan.FromSeconds(20)))
+            {
+                await workspace.WaitForFirstPresentedFrameTimestampAsync(seededStrokes, ctsInit.Token);
+            }
+            await WaitForUiIdleAsync();
+            await Task.Delay(80);
+
+            using (var ctsBench = new CancellationTokenSource(TimeSpan.FromSeconds(45)))
+            {
+                bench = await workspace.RunInkPerfBenchAsync(ctsBench.Token);
+            }
+
+            errorCount += bench.ErrorCount;
+            var snap = workspace.LatestTelemetry;
+            swapChainAttached = snap.SwapChainAttached;
+            residentVramMb = snap.ResidentVramMb;
+            residentTileCount = snap.ResidentTileCount;
+            if (!swapChainAttached) errorCount++;
+
+            using var proc = Process.GetCurrentProcess();
+            proc.Refresh();
+            steadyWorkingSetMb = proc.WorkingSet64 / (1024.0 * 1024.0);
+            peakWorkingSetMb = proc.PeakWorkingSet64 / (1024.0 * 1024.0);
+        }
+        catch
+        {
+            errorCount++;
+        }
+
+        var report = new
+        {
+            inputToPresentP50Ms = Math.Round(bench?.InputToPresentP50Ms ?? 0.0, 2),
+            inputToPresentP95Ms = Math.Round(bench?.InputToPresentP95Ms ?? 0.0, 2),
+            inputToPresentP99Ms = Math.Round(bench?.InputToPresentP99Ms ?? 0.0, 2),
+            wetFramePrepShortStrokeP99Ms = Math.Round(bench?.WetFramePrepShortStrokeP99Ms ?? 0.0, 2),
+            wetFramePrepLongStrokeP99Ms = Math.Round(bench?.WetFramePrepLongStrokeP99Ms ?? 0.0, 2),
+            drawEndCommitP95Ms = Math.Round(bench?.DrawEndCommitP95Ms ?? 0.0, 2),
+            drawEndCommitP99Ms = Math.Round(bench?.DrawEndCommitP99Ms ?? 0.0, 2),
+            panZoomFrameP95Ms = Math.Round(bench?.PanZoomFrameP95Ms ?? 0.0, 2),
+            panZoomFrameP99Ms = Math.Round(bench?.PanZoomFrameP99Ms ?? 0.0, 2),
+            panZoomMaxFrameMs = Math.Round(bench?.PanZoomMaxFrameMs ?? 0.0, 2),
+            droppedFrames120HzPct = Math.Round(bench?.DroppedFrames120HzPct ?? 0.0, 2),
+            droppedFrames60HzPct = Math.Round(bench?.DroppedFrames60HzPct ?? 0.0, 2),
+            eraseFrameP95Ms = Math.Round(bench?.EraseFrameP95Ms ?? 0.0, 2),
+            eraseFrameP99Ms = Math.Round(bench?.EraseFrameP99Ms ?? 0.0, 2),
+            steadyWorkingSetMb = Math.Round(steadyWorkingSetMb, 2),
+            peakWorkingSetMb = Math.Round(peakWorkingSetMb, 2),
+            residentVramMb = Math.Round(residentVramMb, 2),
+            errorCount,
+            workDone = new
+            {
+                seededStrokes,
+                swapChainAttached,
+                residentTileCount,
+                phase1Strokes = bench?.Phase1Strokes ?? 0,
+                phase1Samples = bench?.Phase1Samples ?? 0,
+                phase2Strokes = bench?.Phase2Strokes ?? 0,
+                phase2ShortFrames = bench?.Phase2ShortFrames ?? 0,
+                phase2LongFrames = bench?.Phase2LongFrames ?? 0,
+                phase3Strokes = bench?.Phase3Strokes ?? 0,
+                phase3DrawEndSamples = bench?.Phase3DrawEndSamples ?? 0,
+                phase4PanSteps = bench?.Phase4PanSteps ?? 0,
+                phase4ZoomSteps = bench?.Phase4ZoomSteps ?? 0,
+                phase5StrokeEraseSamples = bench?.Phase5StrokeEraseSamples ?? 0,
+                phase5PrecisionEraseSamples = bench?.Phase5PrecisionEraseSamples ?? 0,
+                strokesBeforeErase = bench?.StrokesBeforeErase ?? 0,
+                strokesAfterErase = bench?.StrokesAfterErase ?? 0
             }
         };
 
