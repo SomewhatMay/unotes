@@ -27,6 +27,23 @@
             AddTabButtonClick="OnAddTabButtonClick"
             TabCloseRequested="OnTabCloseRequested"
             SelectionChanged="OnTabSelectionChanged">
+            <TabView.TabStripHeader>
+                <StackPanel
+                    Orientation="Horizontal"
+                    Spacing="8"
+                    VerticalAlignment="Center"
+                    Margin="14,0,10,0">
+                    <Border Width="20" Height="20" CornerRadius="5">
+                        <Image Source="ms-appx:///Assets/unotes.png" Width="20" Height="20" />
+                    </Border>
+                    <TextBlock
+                        Text="uNotes"
+                        FontSize="13.5"
+                        FontWeight="SemiBold"
+                        Foreground="{ThemeResource AppTextPrimaryBrush}"
+                        VerticalAlignment="Center" />
+                </StackPanel>
+            </TabView.TabStripHeader>
             <TabView.TabStripFooter>
                 <Grid
                     x:Name="AppTitleBarDragRegion"
@@ -40,6 +57,8 @@
                     x:Name="LibraryTabItem"
                     AutomationProperties.AutomationId="LibraryTab"
                     Header="Library"
+                    CornerRadius="14"
+                    Margin="2,3,2,3"
                     IsClosable="False">
                     <TabViewItem.IconSource>
                         <SymbolIconSource Symbol="Library" />
@@ -121,6 +140,8 @@
                     <TabViewItem
                         x:Name="SplitChooserTabItem"
                         Header="Documents"
+                        CornerRadius="14"
+                        Margin="2,3,2,3"
                         IsClosable="False">
                         <TabViewItem.IconSource>
                             <SymbolIconSource Symbol="Library" />

@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/images/unotes-banner.png" alt="uNotes" width="100%" />
+
 # uNotes
 
 **Offline-first, hardware-accelerated handwritten notes & PDF annotation for Windows 11.**

@@ -52,7 +52,13 @@ public sealed partial class MainWindow : Window
         _options = options;
         InitializeComponent();
 
-        // Chrome-style continuous title bar merged with the TabView tab strip
+        try
+        {
+            AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "unotes.ico"));
+        }
+        catch { }
+
+        // Continuous title bar merged with the TabView tab strip
         ExtendsContentIntoTitleBar = true;
         try
         {
@@ -273,6 +279,8 @@ public sealed partial class MainWindow : Window
         {
             Header = doc.Title,
             IsClosable = true,
+            CornerRadius = new CornerRadius(14),
+            Margin = new Thickness(2, 3, 2, 3),
             IconSource = new SymbolIconSource { Symbol = doc.PdfPath != null ? Symbol.Document : Symbol.Edit },
             Content = workspace,
             Tag = documentId
@@ -456,6 +464,8 @@ public sealed partial class MainWindow : Window
         {
             Header = doc.Title,
             IsClosable = true,
+            CornerRadius = new CornerRadius(14),
+            Margin = new Thickness(2, 3, 2, 3),
             IconSource = new SymbolIconSource { Symbol = doc.PdfPath != null ? Symbol.Document : Symbol.Edit },
             Content = secondary,
             Tag = documentId

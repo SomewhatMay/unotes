@@ -9,13 +9,13 @@ using Windows.UI;
 namespace UNotes.App;
 
 /// <summary>
-/// Central theme manager for the Arc x GoodNotes Light/Dark token system.
+/// Central theme manager for the Light/Dark/System token system.
 /// Syncs Window RequestedTheme, AppWindow TitleBar caption buttons, and Win2D canvas backdrop color.
 /// </summary>
 public static class ThemeHelper
 {
-    public const uint LightCanvasBackdropArgb = 0xFFE6EAF2u;
-    public const uint DarkCanvasBackdropArgb = 0xFF161922u;
+    public const uint LightCanvasBackdropArgb = 0xFFE6EEF6u;
+    public const uint DarkCanvasBackdropArgb = 0xFF141C26u;
 
     public static ElementTheme ResolveElementTheme(AppThemeMode mode) => mode switch
     {
@@ -53,10 +53,10 @@ public static class ThemeHelper
             var tb = appWindow.TitleBar;
             if (dark)
             {
-                var fg = Color.FromArgb(255, 241, 245, 249);      // #F1F5F9
-                var muted = Color.FromArgb(255, 123, 136, 158);
-                var hoverBg = Color.FromArgb(255, 38, 43, 59);
-                var pressBg = Color.FromArgb(255, 50, 56, 76);
+                var fg = Color.FromArgb(255, 238, 243, 248);      // #EEF3F8
+                var muted = Color.FromArgb(255, 109, 127, 150);   // #6D7F96
+                var hoverBg = Color.FromArgb(255, 42, 58, 78);    // #2A3A4E
+                var pressBg = Color.FromArgb(255, 50, 69, 93);    // #32455D
 
                 tb.BackgroundColor = Colors.Transparent;
                 tb.ForegroundColor = fg;
@@ -73,10 +73,10 @@ public static class ThemeHelper
             }
             else
             {
-                var fg = Color.FromArgb(255, 15, 23, 42);         // #0F172A
-                var muted = Color.FromArgb(255, 100, 116, 139);
-                var hoverBg = Color.FromArgb(255, 226, 232, 240);
-                var pressBg = Color.FromArgb(255, 203, 213, 225);
+                var fg = Color.FromArgb(255, 21, 34, 50);         // #152232
+                var muted = Color.FromArgb(255, 124, 142, 160);   // #7C8EA0
+                var hoverBg = Color.FromArgb(255, 226, 236, 245); // #E2ECF5
+                var pressBg = Color.FromArgb(255, 214, 228, 240); // #D6E4F0
 
                 tb.BackgroundColor = Colors.Transparent;
                 tb.ForegroundColor = fg;

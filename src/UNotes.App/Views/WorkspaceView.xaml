@@ -191,7 +191,7 @@
                 Orientation="Vertical"
                 HorizontalAlignment="Right"
                 VerticalAlignment="Stretch"
-                Margin="0,44,0,14"
+                Margin="0,8,0,14"
                 Visibility="Collapsed"
                 IndicatorMode="MouseIndicator"
                 SmallChange="48"
@@ -210,18 +210,20 @@
                 LargeChange="240"
                 ValueChanged="OnHorizontalScrollBarValueChanged" />
 
-            <!-- Unified Full-Width Top Workspace Bar (Normal) -> Floating Pill (Full-Screen) -->
+            <!-- Centered Floating Pill Workspace Toolbar (Static surface, zero live blur) -->
             <Border
                 x:Name="UnifiedWorkspaceBar"
                 AutomationProperties.AutomationId="UnifiedWorkspaceBar"
-                Height="44"
+                Height="40"
                 VerticalAlignment="Top"
-                HorizontalAlignment="Stretch"
-                Background="{ThemeResource AppSurfaceTranslucentBrush}"
-                BorderBrush="{ThemeResource AppBorderHairlineBrush}"
-                BorderThickness="0,0,0,1"
-                Padding="10,0">
-                <Grid ColumnSpacing="8">
+                HorizontalAlignment="Center"
+                Margin="8,6,8,4"
+                CornerRadius="16"
+                Background="{ThemeResource AppSurfaceElevatedBrush}"
+                BorderBrush="{ThemeResource AppCardBorderBrush}"
+                BorderThickness="1"
+                Padding="8,4">
+                <Grid ColumnSpacing="6">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
@@ -316,7 +318,7 @@
                                     AutomationProperties.AutomationId="ToolPen"
                                     Height="32"
                                     Padding="6,0"
-                                    CornerRadius="8"
+                                    CornerRadius="10"
                                     ToolTipService.ToolTip="Pen (Fountain, Ball, Brush, Pencil — Hold ~450ms to snap shapes)"
                                     Click="OnToolPenClick">
                                     <FontIcon x:Name="PenBtnIcon" Glyph="&#xEE56;" FontSize="14" />
@@ -352,7 +354,7 @@
                                     AutomationProperties.AutomationId="ToolHighlighter"
                                     Height="32"
                                     Padding="6,0"
-                                    CornerRadius="8"
+                                    CornerRadius="10"
                                     ToolTipService.ToolTip="Highlighter (click chevron for Straight-Line Snap)"
                                     Click="OnToolHighlighterClick">
                                     <FontIcon Glyph="&#xE7E6;" FontSize="14" />
@@ -384,7 +386,7 @@
                                     AutomationProperties.AutomationId="ToolStrokeEraser"
                                     Height="32"
                                     Padding="6,0"
-                                    CornerRadius="8"
+                                    CornerRadius="10"
                                     ToolTipService.ToolTip="Eraser (Stroke / Precision / Standard / Highlighter Only)"
                                     Click="OnToolStrokeEraserSplitClick">
                                     <FontIcon x:Name="EraserBtnIcon" Glyph="&#xE75C;" FontSize="14" />
@@ -465,7 +467,7 @@
                                     AutomationProperties.AutomationId="ToolLasso"
                                     Height="32"
                                     Padding="6,0"
-                                    CornerRadius="8"
+                                    CornerRadius="10"
                                     ToolTipService.ToolTip="Freehand Lasso (Move, Resize, Rotate, Recolor, Copy/Paste)"
                                     Click="OnToolLassoClick">
                                     <FontIcon Glyph="&#xEF20;" FontSize="14" />
@@ -483,7 +485,7 @@
                                     AutomationProperties.AutomationId="ToolSelectMove"
                                     Height="32"
                                     Padding="7,0"
-                                    CornerRadius="8"
+                                    CornerRadius="10"
                                     Background="Transparent"
                                     BorderThickness="0"
                                     ToolTipService.ToolTip="Select / Move (click objects or strokes to transform; drag empty canvas to pan)"
@@ -640,8 +642,11 @@
                             x:Name="BtnZoomPercent"
                             AutomationProperties.AutomationId="ZoomPercentPill"
                             Height="30"
-                            Padding="7,0"
-                            CornerRadius="8"
+                            Padding="8,0"
+                            CornerRadius="10"
+                            Background="{ThemeResource AppSurfaceSubtleBrush}"
+                            BorderBrush="{ThemeResource AppBorderHairlineBrush}"
+                            BorderThickness="1"
                             FontSize="12"
                             ToolTipService.ToolTip="Click to reset zoom to 100% (Ctrl+0) or choose Fit to Width"
                             Click="OnZoomPercentPillClick">
@@ -817,11 +822,11 @@
                 Visibility="Collapsed"
                 HorizontalAlignment="Center"
                 VerticalAlignment="Top"
-                Margin="8,50,8,0"
-                Padding="8,5"
+                Margin="8,52,8,0"
+                Padding="6,4"
                 CornerRadius="14"
-                Background="{ThemeResource AppSurfaceTranslucentBrush}"
-                BorderBrush="{ThemeResource AppBorderHairlineBrush}"
+                Background="{ThemeResource AppSurfaceElevatedBrush}"
+                BorderBrush="{ThemeResource AppCardBorderBrush}"
                 BorderThickness="1">
                 <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                     <StackPanel x:Name="SecondaryEditingToolsPanel" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
@@ -1020,32 +1025,55 @@
                 Visibility="Collapsed"
                 HorizontalAlignment="Right"
                 VerticalAlignment="Bottom"
-                Margin="0,0,22,22"
+                Margin="0,0,20,20"
                 Width="448"
                 Height="252"
                 CornerRadius="14"
                 Background="{ThemeResource AppSurfaceElevatedBrush}"
-                BorderBrush="{ThemeResource AppAccentBrush}"
-                BorderThickness="2">
+                BorderBrush="{ThemeResource AppCardBorderBrush}"
+                BorderThickness="1.5">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="38" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
-                    <Grid Grid.Row="0" Padding="10,4">
-                        <TextBlock Text="Zoom Window (2.5x)" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="12" Foreground="{ThemeResource AppTextPrimaryBrush}" />
-                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="4">
+                    <Grid Grid.Row="0" Padding="12,4">
+                        <TextBlock Text="Zoom Window (2.5×)" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="12.5" Foreground="{ThemeResource AppTextPrimaryBrush}" />
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="6" VerticalAlignment="Center">
                             <ToggleButton
                                 x:Name="TglZoomAutoAdvance"
                                 AutomationProperties.AutomationId="ToggleZoomAutoAdvance"
                                 Content="Auto-Adv"
                                 IsChecked="True"
-                                Padding="8,2"
-                                CornerRadius="6"
-                                FontSize="11"
+                                Background="{ThemeResource AppAccentBrush}"
+                                Foreground="White"
+                                BorderThickness="0"
+                                Padding="10,3"
+                                CornerRadius="12"
+                                FontSize="11.5"
+                                FontWeight="SemiBold"
                                 Click="OnToggleZoomAutoAdvanceClick" />
-                            <Button AutomationProperties.AutomationId="BtnZoomAdvance" Content="Next →" Padding="8,2" CornerRadius="6" FontSize="11" Click="OnZoomAdvanceClick" />
-                            <Button AutomationProperties.AutomationId="BtnZoomClose" Content="✕" Padding="8,2" CornerRadius="6" FontSize="11" Click="OnZoomCloseClick" />
+                            <Button
+                                AutomationProperties.AutomationId="BtnZoomAdvance"
+                                Content="Next →"
+                                Background="{ThemeResource AppSurfaceSubtleBrush}"
+                                BorderBrush="{ThemeResource AppBorderHairlineBrush}"
+                                BorderThickness="1"
+                                Foreground="{ThemeResource AppTextPrimaryBrush}"
+                                Padding="10,3"
+                                CornerRadius="12"
+                                FontSize="11.5"
+                                Click="OnZoomAdvanceClick" />
+                            <Button
+                                AutomationProperties.AutomationId="BtnZoomClose"
+                                Content="✕"
+                                Background="Transparent"
+                                BorderThickness="0"
+                                Foreground="{ThemeResource AppTextSecondaryBrush}"
+                                Padding="7,3"
+                                CornerRadius="12"
+                                FontSize="11.5"
+                                Click="OnZoomCloseClick" />
                         </StackPanel>
                     </Grid>
                     <canvas:CanvasSwapChainPanel

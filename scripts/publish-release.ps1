@@ -49,6 +49,7 @@ $vpkArgs = @(
     "--runtime", "win-x64",
     "--packDir", $publishDir,
     "--mainExe", "UNotes.App.exe",
+    "--icon", (Join-Path $repoRoot "src\UNotes.App\Assets\unotes.ico"),
     "--outputDir", $releasesDir
 )
 & vpk @vpkArgs

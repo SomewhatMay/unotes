@@ -34,12 +34,12 @@ public sealed partial class LibraryView : UserControl
 
     private static readonly (string Name, uint Argb)[] CoverSwatches =
     [
-        ("Cobalt Blue", 0xFF2563EB),
-        ("Emerald", 0xFF059669),
-        ("Amber Gold", 0xFFD97706),
-        ("Crimson", 0xFFDC2626),
-        ("Violet", 0xFF7C3AED),
-        ("Slate Dark", 0xFF1E293B)
+        ("Ocean Blue", 0xFF2B629B),
+        ("Deep Teal", 0xFF4F8E93),
+        ("Cobalt Slate", 0xFF285F99),
+        ("Emerald", 0xFF0F766E),
+        ("Amber Gold", 0xFFB45309),
+        ("Mist Paper", 0xFFEAF1F7)
     ];
 
     public event Action<Guid>? OpenNotebookRequested;
@@ -104,6 +104,7 @@ public sealed partial class LibraryView : UserControl
 
         if (!string.IsNullOrWhiteSpace(_searchQuery))
         {
+            SectionTitleText.Visibility = Visibility.Visible;
             SectionTitleText.Text = $"Search: \"{_searchQuery.Trim()}\"";
             var ftsQuery = BuildSafeFtsQuery(_searchQuery);
             var hits = _store.Search(ftsQuery);
@@ -116,7 +117,8 @@ public sealed partial class LibraryView : UserControl
                 if (!seen.Add(hit.DocumentId)) continue;
                 if (allActive.TryGetValue(hit.DocumentId, out var nb))
                 {
-                    LibraryGrid.Items.Add(BuildNotebookCard(nb, hit.Snippet));
+                    int pc = _store.LoadPages(nb.Id).Count;
+                    LibraryGrid.Items.Add(BuildNotebookCard(nb, hit.Snippet, pc));
                     count++;
                 }
             }
@@ -127,66 +129,88 @@ public sealed partial class LibraryView : UserControl
                 if (seen.Contains(nb.Id)) continue;
                 if (nb.Title.Contains(_searchQuery.Trim(), StringComparison.OrdinalIgnoreCase))
                 {
-                    LibraryGrid.Items.Add(BuildNotebookCard(nb, null));
+                    int pc = _store.LoadPages(nb.Id).Count;
+                    LibraryGrid.Items.Add(BuildNotebookCard(nb, null, pc));
                     count++;
                 }
             }
 
-            ItemCountText.Text = $"{count} result{(count == 1 ? "" : "s")}";
+            ItemCountText.Text = $"· {count} result{(count == 1 ? "" : "s")}";
             EmptyStatePanel.Visibility = count == 0 ? Visibility.Visible : Visibility.Collapsed;
             EmptyStateTitle.Text = "No matching notebooks";
             return;
         }
 
-        SectionTitleText.Text = _activeSection switch
-        {
-            LibrarySection.Favorites => "Favorites",
-            LibrarySection.Trash => "Trash",
-            _ => "Documents"
-        };
-
         int itemCount = 0;
         if (_activeSection == LibrarySection.Documents)
         {
+            var allActiveNotebooks = _store.ListNotebooks(allActive: true);
+            var pageCounts = new Dictionary<Guid, int>(allActiveNotebooks.Count);
+            int totalPages = 0;
+            int totalPdfs = 0;
+            foreach (var nb in allActiveNotebooks)
+            {
+                int pc = _store.LoadPages(nb.Id).Count;
+                pageCounts[nb.Id] = pc;
+                totalPages += pc;
+                if (!string.IsNullOrWhiteSpace(nb.PdfPath)) totalPdfs++;
+            }
+
+            SectionTitleText.Visibility = Visibility.Collapsed;
+            ItemCountText.Text =
+                $"{allActiveNotebooks.Count} Notebook{(allActiveNotebooks.Count == 1 ? "" : "s")} · " +
+                $"{totalPages} Page{(totalPages == 1 ? "" : "s")} · " +
+                $"{totalPdfs} PDF{(totalPdfs == 1 ? "" : "s")}";
+
             var folders = _store.ListFolders(_currentFolderId, trashOnly: false);
             foreach (var f in folders)
             {
-                LibraryGrid.Items.Add(BuildFolderCard(f, inTrash: false));
+                int childCount = _store.ListFolders(f.Id, trashOnly: false).Count +
+                                 _store.ListNotebooks(folderId: f.Id).Count;
+                LibraryGrid.Items.Add(BuildFolderCard(f, inTrash: false, childCount));
                 itemCount++;
             }
             var notebooks = _store.ListNotebooks(folderId: _currentFolderId);
             foreach (var nb in notebooks)
             {
-                LibraryGrid.Items.Add(BuildNotebookCard(nb, null));
+                int pc = pageCounts.TryGetValue(nb.Id, out var c) ? c : _store.LoadPages(nb.Id).Count;
+                LibraryGrid.Items.Add(BuildNotebookCard(nb, null, pc));
                 itemCount++;
             }
         }
         else if (_activeSection == LibrarySection.Favorites)
         {
+            SectionTitleText.Visibility = Visibility.Visible;
+            SectionTitleText.Text = "Favorites";
             var favs = _store.ListNotebooks(favoritesOnly: true);
             foreach (var nb in favs)
             {
-                LibraryGrid.Items.Add(BuildNotebookCard(nb, null));
+                int pc = _store.LoadPages(nb.Id).Count;
+                LibraryGrid.Items.Add(BuildNotebookCard(nb, null, pc));
                 itemCount++;
             }
+            ItemCountText.Text = $"· {itemCount} item{(itemCount == 1 ? "" : "s")}";
         }
         else
         {
+            SectionTitleText.Visibility = Visibility.Visible;
+            SectionTitleText.Text = "Trash";
             var trashedFolders = _store.ListFolders(null, trashOnly: true);
             foreach (var f in trashedFolders)
             {
-                LibraryGrid.Items.Add(BuildFolderCard(f, inTrash: true));
+                LibraryGrid.Items.Add(BuildFolderCard(f, inTrash: true, 0));
                 itemCount++;
             }
             var trashedNbs = _store.ListNotebooks(trashOnly: true);
             foreach (var nb in trashedNbs)
             {
-                LibraryGrid.Items.Add(BuildNotebookCard(nb, null));
+                int pc = _store.LoadPages(nb.Id).Count;
+                LibraryGrid.Items.Add(BuildNotebookCard(nb, null, pc));
                 itemCount++;
             }
+            ItemCountText.Text = $"· {itemCount} item{(itemCount == 1 ? "" : "s")}";
         }
 
-        ItemCountText.Text = $"{itemCount} item{(itemCount == 1 ? "" : "s")}";
         EmptyStatePanel.Visibility = itemCount == 0 ? Visibility.Visible : Visibility.Collapsed;
         EmptyStateTitle.Text = _activeSection switch
         {
@@ -198,17 +222,23 @@ public sealed partial class LibraryView : UserControl
 
     private void UpdateNavHighlight()
     {
-        var activeBg = ThemeHelper.GetBrush(this, "AppAccentSoftBgBrush");
-        var activeFg = ThemeHelper.GetBrush(this, "AppAccentTextBrush");
+        var activeBg = ThemeHelper.GetBrush(this, "AppSurfaceElevatedBrush");
+        var activeBorder = ThemeHelper.GetBrush(this, "AppCardBorderBrush");
+        var activeFg = ThemeHelper.GetBrush(this, "AppTextPrimaryBrush");
         var normalBg = new SolidColorBrush(Colors.Transparent);
+        var normalBorder = new SolidColorBrush(Colors.Transparent);
         var normalFg = ThemeHelper.GetBrush(this, "AppTextSecondaryBrush");
 
-        NavDocuments.Background = _activeSection == LibrarySection.Documents ? activeBg : normalBg;
-        NavDocuments.Foreground = _activeSection == LibrarySection.Documents ? activeFg : normalFg;
-        NavFavorites.Background = _activeSection == LibrarySection.Favorites ? activeBg : normalBg;
-        NavFavorites.Foreground = _activeSection == LibrarySection.Favorites ? activeFg : normalFg;
-        NavTrash.Background = _activeSection == LibrarySection.Trash ? activeBg : normalBg;
-        NavTrash.Foreground = _activeSection == LibrarySection.Trash ? activeFg : normalFg;
+        void ApplyNav(Button btn, bool active)
+        {
+            btn.Background = active ? activeBg : normalBg;
+            btn.BorderBrush = active ? activeBorder : normalBorder;
+            btn.Foreground = active ? activeFg : normalFg;
+        }
+
+        ApplyNav(NavDocuments, _activeSection == LibrarySection.Documents);
+        ApplyNav(NavFavorites, _activeSection == LibrarySection.Favorites);
+        ApplyNav(NavTrash, _activeSection == LibrarySection.Trash);
     }
 
     private void RebuildBreadcrumb()
@@ -247,56 +277,56 @@ public sealed partial class LibraryView : UserControl
         }
     }
 
-    private Border BuildFolderCard(FolderModel folder, bool inTrash)
+    private Border BuildFolderCard(FolderModel folder, bool inTrash, int childCount)
     {
         var card = new Border
         {
-            Width = 176,
-            Height = 204,
-            Margin = new Thickness(0, 0, 14, 14),
-            Padding = new Thickness(14),
+            Width = 200,
+            Height = 146,
+            Margin = new Thickness(0, 0, 12, 12),
+            Padding = new Thickness(14, 12, 14, 12),
             CornerRadius = new CornerRadius(14),
-            Background = ThemeHelper.GetBrush(this, "AppSurfaceElevatedBrush"),
-            BorderBrush = ThemeHelper.GetBrush(this, "AppBorderHairlineBrush"),
+            Background = ThemeHelper.GetBrush(this, "AppSurfaceSubtleBrush"),
+            BorderBrush = ThemeHelper.GetBrush(this, "AppCardBorderBrush"),
             BorderThickness = new Thickness(1)
         };
 
-        var stack = new StackPanel { Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
-        var iconBox = new Border
+        var root = new Grid();
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        var folderIcon = new FontIcon
         {
-            Width = 64,
-            Height = 52,
-            CornerRadius = new CornerRadius(12),
-            Background = ThemeHelper.GetBrush(this, "AppAccentSoftBgBrush"),
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Child = new FontIcon
-            {
-                Glyph = "\uE8B7",
-                FontSize = 28,
-                Foreground = ThemeHelper.GetBrush(this, "AppAccentTextBrush"),
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center
-            }
+            Glyph = "\uE8B7",
+            FontSize = 22,
+            Foreground = ThemeHelper.GetBrush(this, "AppTextSecondaryBrush"),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top
         };
-        stack.Children.Add(iconBox);
-        stack.Children.Add(new TextBlock
+        Grid.SetRow(folderIcon, 0);
+        root.Children.Add(folderIcon);
+
+        var footer = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Bottom };
+        footer.Children.Add(new TextBlock
         {
             Text = folder.Name,
             FontWeight = FontWeights.SemiBold,
-            FontSize = 14,
+            FontSize = 14.5,
             Foreground = ThemeHelper.GetBrush(this, "AppTextPrimaryBrush"),
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            HorizontalAlignment = HorizontalAlignment.Center
+            TextTrimming = TextTrimming.CharacterEllipsis
         });
-        stack.Children.Add(new TextBlock
+        footer.Children.Add(new TextBlock
         {
-            Text = inTrash ? "Deleted Folder" : "Folder",
+            Text = inTrash
+                ? "Deleted Folder"
+                : $"Folder · {childCount} item{(childCount == 1 ? "" : "s")}",
             FontSize = 11.5,
-            Foreground = ThemeHelper.GetBrush(this, "AppTextMutedBrush"),
-            HorizontalAlignment = HorizontalAlignment.Center
+            Foreground = ThemeHelper.GetBrush(this, "AppTextSecondaryBrush")
         });
+        Grid.SetRow(footer, 1);
+        root.Children.Add(footer);
 
-        card.Child = stack;
+        card.Child = root;
 
         if (!inTrash)
         {
@@ -344,95 +374,122 @@ public sealed partial class LibraryView : UserControl
         return card;
     }
 
-    private Border BuildNotebookCard(NotebookModel nb, string? snippet)
+    private Border BuildNotebookCard(NotebookModel nb, string? snippet, int pageCount)
     {
         var coverColor = ArgbToColor(nb.CoverColorArgb);
-        var spineColor = Color.FromArgb(255, (byte)(coverColor.R * 0.78), (byte)(coverColor.G * 0.78), (byte)(coverColor.B * 0.78));
+        double luminance = (0.299 * coverColor.R + 0.587 * coverColor.G + 0.114 * coverColor.B) / 255.0;
+        bool lightCover = luminance > 0.68;
+
+        var spineColor = Color.FromArgb(
+            255,
+            (byte)Math.Max(0, coverColor.R * (lightCover ? 0.90 : 0.80)),
+            (byte)Math.Max(0, coverColor.G * (lightCover ? 0.90 : 0.80)),
+            (byte)Math.Max(0, coverColor.B * (lightCover ? 0.90 : 0.80)));
+
+        var titleBrush = lightCover
+            ? new SolidColorBrush(Color.FromArgb(255, 21, 34, 50))
+            : new SolidColorBrush(Colors.White);
+        var subBrush = lightCover
+            ? new SolidColorBrush(Color.FromArgb(255, 83, 102, 122))
+            : new SolidColorBrush(Color.FromArgb(215, 238, 243, 248));
 
         var card = new Border
         {
-            Width = 176,
-            Height = 204,
-            Margin = new Thickness(0, 0, 14, 14),
+            Width = 200,
+            Height = 146,
+            Margin = new Thickness(0, 0, 12, 12),
             CornerRadius = new CornerRadius(14),
-            Background = ThemeHelper.GetBrush(this, "AppSurfaceElevatedBrush"),
-            BorderBrush = ThemeHelper.GetBrush(this, "AppBorderHairlineBrush"),
+            Background = new SolidColorBrush(coverColor),
+            BorderBrush = ThemeHelper.GetBrush(this, "AppCardBorderBrush"),
             BorderThickness = new Thickness(1)
         };
 
         var root = new Grid();
-        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(132) });
-        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
+        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1) });
+        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-        // Visual notebook cover thumbnail with book spine
-        var coverGrid = new Grid
-        {
-            Margin = new Thickness(14, 12, 14, 6),
-            CornerRadius = new CornerRadius(6, 10, 10, 6),
-            Background = new SolidColorBrush(coverColor)
-        };
-        coverGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
-        coverGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
+        // Subtle left binder-spine vertical accent bar
         var spine = new Border { Background = new SolidColorBrush(spineColor) };
         Grid.SetColumn(spine, 0);
-        coverGrid.Children.Add(spine);
+        root.Children.Add(spine);
 
-        var coverOverlay = new Grid { Padding = new Thickness(10, 10, 10, 8) };
-        Grid.SetColumn(coverOverlay, 1);
-
-        var badgeText = nb.PdfPath != null
-            ? "PDF"
-            : (nb.CanvasMode == CanvasMode.InfiniteCanvas ? "Infinite" : nb.PaperTemplate.ToString());
-        var badge = new Border
+        var spineSeam = new Border
         {
-            Background = new SolidColorBrush(Color.FromArgb(65, 0, 0, 0)),
-            CornerRadius = new CornerRadius(4),
-            Padding = new Thickness(6, 2, 6, 2),
-            HorizontalAlignment = HorizontalAlignment.Left,
-            VerticalAlignment = VerticalAlignment.Bottom,
-            Child = new TextBlock { Text = badgeText, FontSize = 10.5, Foreground = new SolidColorBrush(Colors.White), FontWeight = FontWeights.SemiBold }
+            Background = new SolidColorBrush(lightCover
+                ? Color.FromArgb(40, 21, 34, 50)
+                : Color.FromArgb(45, 255, 255, 255))
         };
-        coverOverlay.Children.Add(badge);
+        Grid.SetColumn(spineSeam, 1);
+        root.Children.Add(spineSeam);
+
+        var contentGrid = new Grid { Padding = new Thickness(12, 12, 14, 12) };
+        Grid.SetColumn(contentGrid, 2);
+
+        // Top-right badge & favorite star
+        var topRight = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Top
+        };
+
+        if (nb.PdfPath != null || nb.CanvasMode == CanvasMode.InfiniteCanvas)
+        {
+            var badgeText = nb.PdfPath != null ? "PDF" : "Infinite";
+            topRight.Children.Add(new Border
+            {
+                Background = new SolidColorBrush(lightCover
+                    ? Color.FromArgb(24, 21, 34, 50)
+                    : Color.FromArgb(60, 0, 0, 0)),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(7, 2, 7, 2),
+                Child = new TextBlock
+                {
+                    Text = badgeText,
+                    FontSize = 10.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = titleBrush
+                }
+            });
+        }
 
         if (nb.IsFavorite)
         {
-            coverOverlay.Children.Add(new FontIcon
+            topRight.Children.Add(new FontIcon
             {
                 Glyph = "\uE735",
                 FontSize = 14,
                 Foreground = ThemeHelper.GetBrush(this, "AppStarActiveBrush"),
-                HorizontalAlignment = HorizontalAlignment.Right,
-                VerticalAlignment = VerticalAlignment.Top
+                VerticalAlignment = VerticalAlignment.Center
             });
         }
-        coverGrid.Children.Add(coverOverlay);
-        Grid.SetRow(coverGrid, 0);
-        root.Children.Add(coverGrid);
+        contentGrid.Children.Add(topRight);
 
-        // Title & subtitle footer
-        var footer = new StackPanel { Padding = new Thickness(12, 4, 12, 8), Spacing = 2 };
+        // Bottom-left notebook title & page count
+        var footer = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Bottom };
         footer.Children.Add(new TextBlock
         {
             Text = nb.Title,
             FontWeight = FontWeights.SemiBold,
-            FontSize = 13.5,
-            Foreground = ThemeHelper.GetBrush(this, "AppTextPrimaryBrush"),
+            FontSize = 15.5,
+            Foreground = titleBrush,
             TextTrimming = TextTrimming.CharacterEllipsis
         });
         var subText = !string.IsNullOrWhiteSpace(snippet)
             ? snippet
-            : $"{nb.PageSize} · {nb.PaperColor}";
+            : $"{pageCount} page{(pageCount == 1 ? "" : "s")}";
         footer.Children.Add(new TextBlock
         {
             Text = subText,
-            FontSize = 11,
-            Foreground = ThemeHelper.GetBrush(this, "AppTextMutedBrush"),
+            FontSize = 12,
+            Foreground = subBrush,
             TextTrimming = TextTrimming.CharacterEllipsis
         });
-        Grid.SetRow(footer, 1);
-        root.Children.Add(footer);
+        contentGrid.Children.Add(footer);
 
+        root.Children.Add(contentGrid);
         card.Child = root;
 
         if (!nb.IsDeleted)

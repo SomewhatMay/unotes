@@ -5,105 +5,226 @@
 
     <ResourceDictionary.ThemeDictionaries>
         <ResourceDictionary x:Key="Light">
-            <SolidColorBrush x:Key="AppTabStripBgBrush" Color="#E7ECF4" />
-            <SolidColorBrush x:Key="AppChromeBgBrush" Color="#F3F5F9" />
-            <SolidColorBrush x:Key="AppCanvasBackdropBrush" Color="#E6EAF2" />
-            <SolidColorBrush x:Key="AppSidebarBgBrush" Color="#FFFFFF" />
+            <!-- Icy-Mist Light Surfaces -->
+            <SolidColorBrush x:Key="AppTabStripBgBrush" Color="#EDF3F8" />
+            <SolidColorBrush x:Key="AppChromeBgBrush" Color="#EDF3F8" />
+            <SolidColorBrush x:Key="AppSidebarBgBrush" Color="#EDF3F8" />
+            <SolidColorBrush x:Key="AppSurfaceCardBrush" Color="#F9FBFD" />
             <SolidColorBrush x:Key="AppSurfaceElevatedBrush" Color="#FFFFFF" />
-            <SolidColorBrush x:Key="AppSurfaceTranslucentBrush" Color="#F2FFFFFF" />
-            <SolidColorBrush x:Key="AppSurfaceSubtleBrush" Color="#EEF2F8" />
+            <SolidColorBrush x:Key="AppSurfaceTranslucentBrush" Color="#FAFFFFFF" />
+            <SolidColorBrush x:Key="AppSurfaceSubtleBrush" Color="#EAF1F7" />
             <SolidColorBrush x:Key="AppFlyoutBgBrush" Color="#FFFFFF" />
-            <SolidColorBrush x:Key="AppBorderHairlineBrush" Color="#E2E8F0" />
-            <SolidColorBrush x:Key="AppBorderStrongBrush" Color="#CBD5E1" />
-            <SolidColorBrush x:Key="AppTextPrimaryBrush" Color="#0F172A" />
-            <SolidColorBrush x:Key="AppTextSecondaryBrush" Color="#475569" />
-            <SolidColorBrush x:Key="AppTextMutedBrush" Color="#64748B" />
-            <SolidColorBrush x:Key="AppAccentBrush" Color="#4F6BFF" />
-            <SolidColorBrush x:Key="AppAccentSoftBgBrush" Color="#E8EEFF" />
-            <SolidColorBrush x:Key="AppAccentTextBrush" Color="#3B54E6" />
-            <SolidColorBrush x:Key="AppHoverFillBrush" Color="#120F172A" />
-            <SolidColorBrush x:Key="AppPressedFillBrush" Color="#1F0F172A" />
+            <SolidColorBrush x:Key="AppCanvasBackdropBrush" Color="#E6EEF6" />
+
+            <!-- Hairline Borders -->
+            <SolidColorBrush x:Key="AppBorderHairlineBrush" Color="#D8E3EE" />
+            <SolidColorBrush x:Key="AppCardBorderBrush" Color="#D4E0EC" />
+            <SolidColorBrush x:Key="AppBorderStrongBrush" Color="#C2D2E2" />
+
+            <!-- Typography -->
+            <SolidColorBrush x:Key="AppTextPrimaryBrush" Color="#152232" />
+            <SolidColorBrush x:Key="AppTextSecondaryBrush" Color="#53667A" />
+            <SolidColorBrush x:Key="AppTextMutedBrush" Color="#7C8EA0" />
+
+            <!-- Ocean-Blue Accent -->
+            <SolidColorBrush x:Key="AppAccentBrush" Color="#2B629B" />
+            <SolidColorBrush x:Key="AppAccentHoverBrush" Color="#235284" />
+            <SolidColorBrush x:Key="AppAccentPressedBrush" Color="#1C436D" />
+            <SolidColorBrush x:Key="AppAccentSoftBgBrush" Color="#E1EEF9" />
+            <SolidColorBrush x:Key="AppAccentTextBrush" Color="#1E548A" />
+
+            <!-- Interactive States -->
+            <SolidColorBrush x:Key="AppHoverFillBrush" Color="#E2ECF5" />
+            <SolidColorBrush x:Key="AppPressedFillBrush" Color="#D6E4F0" />
             <SolidColorBrush x:Key="AppDangerBrush" Color="#DC2626" />
             <SolidColorBrush x:Key="AppStarActiveBrush" Color="#EAB308" />
+
+            <!-- WinUI Control Accent Overrides -->
+            <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#2B629B" />
+            <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#235284" />
+            <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="#1C436D" />
+
+            <!-- Pill TabView Overrides -->
+            <SolidColorBrush x:Key="TabViewBackground" Color="#EDF3F8" />
+            <Color x:Key="TabViewBorderBrush">#00000000</Color>
+            <SolidColorBrush x:Key="TabViewItemSeparator" Color="Transparent" />
+            <SolidColorBrush x:Key="TabViewItemHeaderBackground" Color="#E2ECF5" />
+            <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPointerOver" Color="#D6E4F0" />
+            <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPressed" Color="#C8DAEA" />
+            <SolidColorBrush x:Key="TabViewItemHeaderBackgroundSelected" Color="#2B629B" />
+            <SolidColorBrush x:Key="TabViewItemHeaderForeground" Color="#53667A" />
+            <SolidColorBrush x:Key="TabViewItemHeaderForegroundPointerOver" Color="#152232" />
+            <SolidColorBrush x:Key="TabViewItemHeaderForegroundPressed" Color="#152232" />
+            <SolidColorBrush x:Key="TabViewItemHeaderForegroundSelected" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="TabViewItemIconForeground" Color="#53667A" />
+            <SolidColorBrush x:Key="TabViewItemIconForegroundPointerOver" Color="#152232" />
+            <SolidColorBrush x:Key="TabViewItemIconForegroundPressed" Color="#152232" />
+            <SolidColorBrush x:Key="TabViewItemIconForegroundSelected" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonForeground" Color="#53667A" />
+            <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonForegroundPointerOver" Color="#152232" />
+            <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonForegroundSelected" Color="#E1EEF9" />
+            <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonBackgroundPointerOver" Color="#1F152232" />
+            <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonBackgroundPressed" Color="#33152232" />
         </ResourceDictionary>
 
         <ResourceDictionary x:Key="Dark">
-            <SolidColorBrush x:Key="AppTabStripBgBrush" Color="#0C0E13" />
-            <SolidColorBrush x:Key="AppChromeBgBrush" Color="#111318" />
-            <SolidColorBrush x:Key="AppCanvasBackdropBrush" Color="#161922" />
-            <SolidColorBrush x:Key="AppSidebarBgBrush" Color="#1A1D27" />
-            <SolidColorBrush x:Key="AppSurfaceElevatedBrush" Color="#202432" />
-            <SolidColorBrush x:Key="AppSurfaceTranslucentBrush" Color="#E8202432" />
-            <SolidColorBrush x:Key="AppSurfaceSubtleBrush" Color="#262B3B" />
-            <SolidColorBrush x:Key="AppFlyoutBgBrush" Color="#1F2432" />
-            <SolidColorBrush x:Key="AppBorderHairlineBrush" Color="#2E3446" />
-            <SolidColorBrush x:Key="AppBorderStrongBrush" Color="#3F475E" />
-            <SolidColorBrush x:Key="AppTextPrimaryBrush" Color="#F1F5F9" />
-            <SolidColorBrush x:Key="AppTextSecondaryBrush" Color="#A1AEBF" />
-            <SolidColorBrush x:Key="AppTextMutedBrush" Color="#7B889E" />
-            <SolidColorBrush x:Key="AppAccentBrush" Color="#6366F1" />
-            <SolidColorBrush x:Key="AppAccentSoftBgBrush" Color="#2B3054" />
-            <SolidColorBrush x:Key="AppAccentTextBrush" Color="#A5B4FC" />
-            <SolidColorBrush x:Key="AppHoverFillBrush" Color="#18FFFFFF" />
-            <SolidColorBrush x:Key="AppPressedFillBrush" Color="#26FFFFFF" />
+            <!-- Calm Slate-Navy Dark Surfaces -->
+            <SolidColorBrush x:Key="AppTabStripBgBrush" Color="#151D28" />
+            <SolidColorBrush x:Key="AppChromeBgBrush" Color="#151D28" />
+            <SolidColorBrush x:Key="AppSidebarBgBrush" Color="#151D28" />
+            <SolidColorBrush x:Key="AppSurfaceCardBrush" Color="#1B2532" />
+            <SolidColorBrush x:Key="AppSurfaceElevatedBrush" Color="#202C3B" />
+            <SolidColorBrush x:Key="AppSurfaceTranslucentBrush" Color="#F5202C3B" />
+            <SolidColorBrush x:Key="AppSurfaceSubtleBrush" Color="#243244" />
+            <SolidColorBrush x:Key="AppFlyoutBgBrush" Color="#202C3B" />
+            <SolidColorBrush x:Key="AppCanvasBackdropBrush" Color="#141C26" />
+
+            <!-- Hairline Borders -->
+            <SolidColorBrush x:Key="AppBorderHairlineBrush" Color="#2B394B" />
+            <SolidColorBrush x:Key="AppCardBorderBrush" Color="#314256" />
+            <SolidColorBrush x:Key="AppBorderStrongBrush" Color="#3E5168" />
+
+            <!-- Typography -->
+            <SolidColorBrush x:Key="AppTextPrimaryBrush" Color="#EEF3F8" />
+            <SolidColorBrush x:Key="AppTextSecondaryBrush" Color="#9BAAC0" />
+            <SolidColorBrush x:Key="AppTextMutedBrush" Color="#6D7F96" />
+
+            <!-- Ocean-Blue Accent -->
+            <SolidColorBrush x:Key="AppAccentBrush" Color="#366EA8" />
+            <SolidColorBrush x:Key="AppAccentHoverBrush" Color="#427EBC" />
+            <SolidColorBrush x:Key="AppAccentPressedBrush" Color="#2C5C8E" />
+            <SolidColorBrush x:Key="AppAccentSoftBgBrush" Color="#1E3752" />
+            <SolidColorBrush x:Key="AppAccentTextBrush" Color="#7AB8F5" />
+
+            <!-- Interactive States -->
+            <SolidColorBrush x:Key="AppHoverFillBrush" Color="#2A3A4E" />
+            <SolidColorBrush x:Key="AppPressedFillBrush" Color="#32455D" />
             <SolidColorBrush x:Key="AppDangerBrush" Color="#F87171" />
             <SolidColorBrush x:Key="AppStarActiveBrush" Color="#FACC15" />
+
+            <!-- WinUI Control Accent Overrides -->
+            <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#366EA8" />
+            <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#427EBC" />
+            <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="#2C5C8E" />
+
+            <!-- Pill TabView Overrides -->
+            <SolidColorBrush x:Key="TabViewBackground" Color="#151D28" />
+            <Color x:Key="TabViewBorderBrush">#00000000</Color>
+            <SolidColorBrush x:Key="TabViewItemSeparator" Color="Transparent" />
+            <SolidColorBrush x:Key="TabViewItemHeaderBackground" Color="#202C3B" />
+            <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPointerOver" Color="#2A3A4E" />
+            <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPressed" Color="#314256" />
+            <SolidColorBrush x:Key="TabViewItemHeaderBackgroundSelected" Color="#366EA8" />
+            <SolidColorBrush x:Key="TabViewItemHeaderForeground" Color="#9BAAC0" />
+            <SolidColorBrush x:Key="TabViewItemHeaderForegroundPointerOver" Color="#EEF3F8" />
+            <SolidColorBrush x:Key="TabViewItemHeaderForegroundPressed" Color="#EEF3F8" />
+            <SolidColorBrush x:Key="TabViewItemHeaderForegroundSelected" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="TabViewItemIconForeground" Color="#9BAAC0" />
+            <SolidColorBrush x:Key="TabViewItemIconForegroundPointerOver" Color="#EEF3F8" />
+            <SolidColorBrush x:Key="TabViewItemIconForegroundPressed" Color="#EEF3F8" />
+            <SolidColorBrush x:Key="TabViewItemIconForegroundSelected" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonForeground" Color="#9BAAC0" />
+            <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonForegroundPointerOver" Color="#EEF3F8" />
+            <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonForegroundSelected" Color="#E1EEF9" />
+            <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonBackgroundPointerOver" Color="#22FFFFFF" />
+            <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonBackgroundPressed" Color="#33FFFFFF" />
         </ResourceDictionary>
 
         <ResourceDictionary x:Key="Default">
-            <SolidColorBrush x:Key="AppTabStripBgBrush" Color="#0C0E13" />
-            <SolidColorBrush x:Key="AppChromeBgBrush" Color="#111318" />
-            <SolidColorBrush x:Key="AppCanvasBackdropBrush" Color="#161922" />
-            <SolidColorBrush x:Key="AppSidebarBgBrush" Color="#1A1D27" />
-            <SolidColorBrush x:Key="AppSurfaceElevatedBrush" Color="#202432" />
-            <SolidColorBrush x:Key="AppSurfaceTranslucentBrush" Color="#E8202432" />
-            <SolidColorBrush x:Key="AppSurfaceSubtleBrush" Color="#262B3B" />
-            <SolidColorBrush x:Key="AppFlyoutBgBrush" Color="#1F2432" />
-            <SolidColorBrush x:Key="AppBorderHairlineBrush" Color="#2E3446" />
-            <SolidColorBrush x:Key="AppBorderStrongBrush" Color="#3F475E" />
-            <SolidColorBrush x:Key="AppTextPrimaryBrush" Color="#F1F5F9" />
-            <SolidColorBrush x:Key="AppTextSecondaryBrush" Color="#A1AEBF" />
-            <SolidColorBrush x:Key="AppTextMutedBrush" Color="#7B889E" />
-            <SolidColorBrush x:Key="AppAccentBrush" Color="#6366F1" />
-            <SolidColorBrush x:Key="AppAccentSoftBgBrush" Color="#2B3054" />
-            <SolidColorBrush x:Key="AppAccentTextBrush" Color="#A5B4FC" />
-            <SolidColorBrush x:Key="AppHoverFillBrush" Color="#18FFFFFF" />
-            <SolidColorBrush x:Key="AppPressedFillBrush" Color="#26FFFFFF" />
+            <!-- Calm Slate-Navy Dark Surfaces -->
+            <SolidColorBrush x:Key="AppTabStripBgBrush" Color="#151D28" />
+            <SolidColorBrush x:Key="AppChromeBgBrush" Color="#151D28" />
+            <SolidColorBrush x:Key="AppSidebarBgBrush" Color="#151D28" />
+            <SolidColorBrush x:Key="AppSurfaceCardBrush" Color="#1B2532" />
+            <SolidColorBrush x:Key="AppSurfaceElevatedBrush" Color="#202C3B" />
+            <SolidColorBrush x:Key="AppSurfaceTranslucentBrush" Color="#F5202C3B" />
+            <SolidColorBrush x:Key="AppSurfaceSubtleBrush" Color="#243244" />
+            <SolidColorBrush x:Key="AppFlyoutBgBrush" Color="#202C3B" />
+            <SolidColorBrush x:Key="AppCanvasBackdropBrush" Color="#141C26" />
+
+            <!-- Hairline Borders -->
+            <SolidColorBrush x:Key="AppBorderHairlineBrush" Color="#2B394B" />
+            <SolidColorBrush x:Key="AppCardBorderBrush" Color="#314256" />
+            <SolidColorBrush x:Key="AppBorderStrongBrush" Color="#3E5168" />
+
+            <!-- Typography -->
+            <SolidColorBrush x:Key="AppTextPrimaryBrush" Color="#EEF3F8" />
+            <SolidColorBrush x:Key="AppTextSecondaryBrush" Color="#9BAAC0" />
+            <SolidColorBrush x:Key="AppTextMutedBrush" Color="#6D7F96" />
+
+            <!-- Ocean-Blue Accent -->
+            <SolidColorBrush x:Key="AppAccentBrush" Color="#366EA8" />
+            <SolidColorBrush x:Key="AppAccentHoverBrush" Color="#427EBC" />
+            <SolidColorBrush x:Key="AppAccentPressedBrush" Color="#2C5C8E" />
+            <SolidColorBrush x:Key="AppAccentSoftBgBrush" Color="#1E3752" />
+            <SolidColorBrush x:Key="AppAccentTextBrush" Color="#7AB8F5" />
+
+            <!-- Interactive States -->
+            <SolidColorBrush x:Key="AppHoverFillBrush" Color="#2A3A4E" />
+            <SolidColorBrush x:Key="AppPressedFillBrush" Color="#32455D" />
             <SolidColorBrush x:Key="AppDangerBrush" Color="#F87171" />
             <SolidColorBrush x:Key="AppStarActiveBrush" Color="#FACC15" />
+
+            <!-- WinUI Control Accent Overrides -->
+            <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#366EA8" />
+            <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#427EBC" />
+            <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="#2C5C8E" />
+
+            <!-- Pill TabView Overrides -->
+            <SolidColorBrush x:Key="TabViewBackground" Color="#151D28" />
+            <Color x:Key="TabViewBorderBrush">#00000000</Color>
+            <SolidColorBrush x:Key="TabViewItemSeparator" Color="Transparent" />
+            <SolidColorBrush x:Key="TabViewItemHeaderBackground" Color="#202C3B" />
+            <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPointerOver" Color="#2A3A4E" />
+            <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPressed" Color="#314256" />
+            <SolidColorBrush x:Key="TabViewItemHeaderBackgroundSelected" Color="#366EA8" />
+            <SolidColorBrush x:Key="TabViewItemHeaderForeground" Color="#9BAAC0" />
+            <SolidColorBrush x:Key="TabViewItemHeaderForegroundPointerOver" Color="#EEF3F8" />
+            <SolidColorBrush x:Key="TabViewItemHeaderForegroundPressed" Color="#EEF3F8" />
+            <SolidColorBrush x:Key="TabViewItemHeaderForegroundSelected" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="TabViewItemIconForeground" Color="#9BAAC0" />
+            <SolidColorBrush x:Key="TabViewItemIconForegroundPointerOver" Color="#EEF3F8" />
+            <SolidColorBrush x:Key="TabViewItemIconForegroundPressed" Color="#EEF3F8" />
+            <SolidColorBrush x:Key="TabViewItemIconForegroundSelected" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonForeground" Color="#9BAAC0" />
+            <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonForegroundPointerOver" Color="#EEF3F8" />
+            <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonForegroundSelected" Color="#E1EEF9" />
+            <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonBackgroundPointerOver" Color="#22FFFFFF" />
+            <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonBackgroundPressed" Color="#33FFFFFF" />
         </ResourceDictionary>
     </ResourceDictionary.ThemeDictionaries>
 
     <!-- Global rounded corner tokens -->
-    <CornerRadius x:Key="ControlCornerRadius">8</CornerRadius>
-    <CornerRadius x:Key="OverlayCornerRadius">12</CornerRadius>
+    <CornerRadius x:Key="ControlCornerRadius">10</CornerRadius>
+    <CornerRadius x:Key="OverlayCornerRadius">14</CornerRadius>
 
-    <!-- Chrome-style equal tab width bounds with scrollable overflow -->
-    <x:Double x:Key="TabViewItemMaxWidth">220</x:Double>
-    <x:Double x:Key="TabViewItemMinWidth">96</x:Double>
+    <!-- Equal tab width bounds with scrollable overflow & compact pill geometry -->
+    <x:Double x:Key="TabViewItemMaxWidth">210</x:Double>
+    <x:Double x:Key="TabViewItemMinWidth">88</x:Double>
+    <Thickness x:Key="TabViewItemHeaderPadding">12,4,10,4</Thickness>
 
     <!-- Unified Flyout / MenuFlyout / ContentDialog styles -->
     <Style x:Key="UnifiedFlyoutPresenterStyle" TargetType="FlyoutPresenter">
         <Setter Property="Background" Value="{ThemeResource AppFlyoutBgBrush}" />
-        <Setter Property="BorderBrush" Value="{ThemeResource AppBorderHairlineBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource AppCardBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="CornerRadius" Value="12" />
+        <Setter Property="CornerRadius" Value="14" />
         <Setter Property="Padding" Value="12" />
     </Style>
 
     <Style x:Key="UnifiedMenuFlyoutPresenterStyle" TargetType="MenuFlyoutPresenter">
         <Setter Property="Background" Value="{ThemeResource AppFlyoutBgBrush}" />
-        <Setter Property="BorderBrush" Value="{ThemeResource AppBorderHairlineBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource AppCardBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="CornerRadius" Value="12" />
+        <Setter Property="CornerRadius" Value="14" />
         <Setter Property="Padding" Value="4" />
     </Style>
 
     <Style x:Key="UnifiedContentDialogStyle" TargetType="ContentDialog" BasedOn="{StaticResource DefaultContentDialogStyle}">
         <Setter Property="Background" Value="{ThemeResource AppSurfaceElevatedBrush}" />
-        <Setter Property="BorderBrush" Value="{ThemeResource AppBorderHairlineBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource AppCardBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="CornerRadius" Value="14" />
+        <Setter Property="CornerRadius" Value="16" />
         <Setter Property="Foreground" Value="{ThemeResource AppTextPrimaryBrush}" />
     </Style>
 </ResourceDictionary>

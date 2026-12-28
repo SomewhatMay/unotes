@@ -791,55 +791,34 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     {
         _isFullScreen = isFullScreen;
 
-        if (isFullScreen)
-        {
-            UnifiedWorkspaceBar.HorizontalAlignment = HorizontalAlignment.Center;
-            UnifiedWorkspaceBar.CornerRadius = new CornerRadius(16);
-            UnifiedWorkspaceBar.BorderThickness = new Thickness(1);
-            UnifiedWorkspaceBar.Margin = new Thickness(12, 12, 12, 0);
-            UnifiedWorkspaceBar.Background = ThemeHelper.GetBrush(this, "AppSurfaceElevatedBrush");
-            UnifiedWorkspaceBar.Shadow = _floatingPillShadow;
-            UnifiedWorkspaceBar.Translation = new Vector3(0, 0, 24);
+        UnifiedWorkspaceBar.HorizontalAlignment = HorizontalAlignment.Center;
+        UnifiedWorkspaceBar.CornerRadius = new CornerRadius(16);
+        UnifiedWorkspaceBar.BorderThickness = new Thickness(1);
+        UnifiedWorkspaceBar.Margin = new Thickness(8, 6, 8, 4);
+        UnifiedWorkspaceBar.Background = ThemeHelper.GetBrush(this, "AppSurfaceElevatedBrush");
+        UnifiedWorkspaceBar.Shadow = isFullScreen ? _floatingPillShadow : null;
+        UnifiedWorkspaceBar.Translation = isFullScreen ? new Vector3(0, 0, 24) : Vector3.Zero;
 
-            TxtDocTitle.Visibility = Visibility.Collapsed;
-            BtnSplitView.Visibility = Visibility.Collapsed;
-            BtnFullScreen.Visibility = Visibility.Collapsed;
-            BtnExitFullScreen.Visibility = Visibility.Visible;
-            TglPageSidebar.Visibility = Visibility.Visible;
+        TxtDocTitle.Visibility = isFullScreen ? Visibility.Collapsed : Visibility.Visible;
+        BtnSplitView.Visibility = isFullScreen ? Visibility.Collapsed : Visibility.Visible;
+        BtnFullScreen.Visibility = isFullScreen ? Visibility.Collapsed : Visibility.Visible;
+        BtnExitFullScreen.Visibility = isFullScreen ? Visibility.Visible : Visibility.Collapsed;
+        TglPageSidebar.Visibility = Visibility.Visible;
 
-            SecondaryToolShelf.Margin = new Thickness(8, 62, 8, 0);
-            VerticalCanvasScrollBar.Margin = new Thickness(0, 0, 0, 14);
-        }
-        else
-        {
-            UnifiedWorkspaceBar.HorizontalAlignment = HorizontalAlignment.Stretch;
-            UnifiedWorkspaceBar.CornerRadius = new CornerRadius(0);
-            UnifiedWorkspaceBar.BorderThickness = new Thickness(0, 0, 0, 1);
-            UnifiedWorkspaceBar.Margin = new Thickness(0);
-            UnifiedWorkspaceBar.Background = ThemeHelper.GetBrush(this, "AppSurfaceTranslucentBrush");
-            UnifiedWorkspaceBar.Shadow = null;
-            UnifiedWorkspaceBar.Translation = Vector3.Zero;
-
-            TxtDocTitle.Visibility = Visibility.Visible;
-            BtnSplitView.Visibility = Visibility.Visible;
-            BtnFullScreen.Visibility = Visibility.Visible;
-            BtnExitFullScreen.Visibility = Visibility.Collapsed;
-            TglPageSidebar.Visibility = Visibility.Visible;
-
-            SecondaryToolShelf.Margin = new Thickness(8, 50, 8, 0);
-            VerticalCanvasScrollBar.Margin = new Thickness(0, 44, 0, 14);
-        }
+        SecondaryToolShelf.Margin = new Thickness(8, 52, 8, 0);
+        VerticalCanvasScrollBar.Margin = new Thickness(0, 8, 0, 14);
     }
 
     private void OnWorkspaceActualThemeChanged(FrameworkElement sender, object args)
     {
         if (_disposed) return;
         _renderThread.Commands.TryWrite(new SetCanvasBackdropColorCmd(ThemeHelper.GetCanvasBackdropArgb(this, _settings.ThemeMode)));
-        UnifiedWorkspaceBar.Background = ThemeHelper.GetBrush(this, _isFullScreen ? "AppSurfaceElevatedBrush" : "AppSurfaceTranslucentBrush");
+        UnifiedWorkspaceBar.Background = ThemeHelper.GetBrush(this, "AppSurfaceElevatedBrush");
         SyncPresetVisuals();
         UpdateActiveToolHighlight();
         UpdateShapeFlyoutHighlights();
         UpdateEraserButtonIcon();
+        UpdateZoomAutoAdvanceVisuals();
         RebuildFavoritePenChips();
         RebuildSidebar();
         UpdateHeaderAndFooterIndicators();
@@ -2864,18 +2843,17 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
     private void UpdateActiveToolHighlight()
     {
-        var accentSoftBg = ThemeHelper.GetBrush(this, "AppAccentSoftBgBrush");
-        var accentBorder = ThemeHelper.GetBrush(this, "AppAccentBrush");
-        var accentText = ThemeHelper.GetBrush(this, "AppAccentTextBrush");
+        var accentBg = ThemeHelper.GetBrush(this, "AppAccentBrush");
+        var whiteFg = new SolidColorBrush(Colors.White);
         var transparent = new SolidColorBrush(Colors.Transparent);
         var defaultFg = ThemeHelper.GetBrush(this, "AppTextPrimaryBrush");
 
         void ApplyToolStyle(Control control, bool isActive)
         {
-            control.Background = isActive ? accentSoftBg : transparent;
-            control.BorderBrush = isActive ? accentBorder : transparent;
-            control.BorderThickness = isActive ? new Thickness(1.5) : new Thickness(0);
-            control.Foreground = isActive ? accentText : defaultFg;
+            control.Background = isActive ? accentBg : transparent;
+            control.BorderBrush = transparent;
+            control.BorderThickness = new Thickness(0);
+            control.Foreground = isActive ? whiteFg : defaultFg;
         }
 
         ApplyToolStyle(BtnPen, _activeInteractionMode == ActiveInteractionMode.Ink && !_isHighlighterActive);
@@ -3698,8 +3676,24 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _renderThread.Commands.TryWrite(new SetZoomWindowEnabledCmd(show));
     }
 
-    private void OnToggleZoomAutoAdvanceClick(object sender, RoutedEventArgs e) =>
-        _renderThread.Commands.TryWrite(new SetZoomAutoAdvanceCmd(TglZoomAutoAdvance.IsChecked == true));
+    private void OnToggleZoomAutoAdvanceClick(object sender, RoutedEventArgs e)
+    {
+        bool enabled = TglZoomAutoAdvance.IsChecked == true;
+        UpdateZoomAutoAdvanceVisuals();
+        _renderThread.Commands.TryWrite(new SetZoomAutoAdvanceCmd(enabled));
+    }
+
+    private void UpdateZoomAutoAdvanceVisuals()
+    {
+        if (TglZoomAutoAdvance == null) return;
+        bool on = TglZoomAutoAdvance.IsChecked == true;
+        TglZoomAutoAdvance.Background = on
+            ? ThemeHelper.GetBrush(this, "AppAccentBrush")
+            : ThemeHelper.GetBrush(this, "AppSurfaceSubtleBrush");
+        TglZoomAutoAdvance.Foreground = on
+            ? new SolidColorBrush(Colors.White)
+            : ThemeHelper.GetBrush(this, "AppTextSecondaryBrush");
+    }
 
     private void OnZoomAdvanceClick(object sender, RoutedEventArgs e) =>
         _renderThread.Commands.TryWrite(new AdvanceZoomWindowCmd(120, 0));
