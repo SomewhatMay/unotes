@@ -83,7 +83,7 @@ public sealed class LibraryAndMultiPageTests
 
                 Assert.NotNull(reopened.LoadDocument(quickNoteId));
 
-                // FTS5 search matches title and PDF/page text
+                // full-text search matches title and PDF/page text
                 var hits = reopened.Search("prototyping");
                 Assert.Single(hits);
                 Assert.Equal(notebookId, hits[0].DocumentId);
@@ -255,7 +255,7 @@ public sealed class LibraryAndMultiPageTests
             Assert.Equal(50.0, newP0Stroke.OriginX, precision: 3);
             Assert.Equal(60.0, newP0Stroke.OriginY, precision: 3);
 
-            // EmptyTrash must permanently purge the trashed page's strokes from SQLite
+            // EmptyTrash must permanently purge the trashed page's strokes from the database
             store.EmptyTrash();
             var allStrokesIncludingDeleted = store.LoadStrokes(doc.Id, includeDeleted: true);
             Assert.DoesNotContain(allStrokesIncludingDeleted, s => s.Id == strokeOnP0.Id);

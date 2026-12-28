@@ -122,7 +122,7 @@ public sealed class RulerState
     }
 
     /// <summary>
-    /// Pixlr-style global angle-guide projection: projects (wx, wy) onto the infinite line
+    /// Global angle-guide projection: projects (wx, wy) onto the infinite line
     /// passing through (anchorX, anchorY) at angle (cos(AngleDegrees), sin(AngleDegrees)).
     /// </summary>
     public void ProjectOntoAngleRay(double anchorX, double anchorY, double wx, double wy, out double sx, out double sy)

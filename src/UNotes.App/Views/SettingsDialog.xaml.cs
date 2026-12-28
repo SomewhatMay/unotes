@@ -59,7 +59,7 @@ public sealed partial class SettingsDialog : ContentDialog
         {
             string label = tm switch
             {
-                AppThemeMode.System => "System (Follow Windows)",
+                AppThemeMode.System => "System",
                 AppThemeMode.Light => "Light",
                 AppThemeMode.Dark => "Dark",
                 _ => tm.ToString()
@@ -206,7 +206,7 @@ public sealed partial class SettingsDialog : ContentDialog
         _pendingUpdate = null;
         BtnCheckUpdates.Content = "Check for Updates";
         TxtUpdateStatus.Visibility = Visibility.Visible;
-        TxtUpdateStatus.Text = "Checking GitHub Releases...";
+        TxtUpdateStatus.Text = "Checking for updates...";
 
         var result = await AppUpdateService.CheckForUpdatesAsync(SelectedChannel);
         if (generation != _checkGeneration) return; // A newer channel choice superseded this check.

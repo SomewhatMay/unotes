@@ -9,7 +9,7 @@ public enum CanvasObjectKind : byte
 }
 
 /// <summary>
-/// Non-ink canvas object persisted in SQLite (Image with rectangular crop, DirectWrite TextBox,
+/// Non-ink canvas object persisted in the local database (Image with rectangular crop, TextBox,
 /// interactive study Tape strip, or native PDF text Multiply highlight).
 /// </summary>
 public sealed class CanvasObject

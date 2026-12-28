@@ -1,7 +1,7 @@
 namespace UNotes.Core.Geometry;
 
 /// <summary>
-/// Straight-line snap utility for the Highlighter tool (GoodNotes "Draw in Straight Line").
+/// Straight-line snap utility for the Highlighter tool ("draw in straight line").
 /// Snaps a sequence of raw world points to a clean straight line between the start and end point,
 /// with optional axis-lock when within a small angle threshold of horizontal or vertical.
 /// </summary>

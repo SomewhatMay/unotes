@@ -34,7 +34,7 @@
                                     <TextBlock x:Name="TxtAppVersion" Text="v1.0.0" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource AppAccentTextBrush}" />
                                 </Border>
                             </StackPanel>
-                            <TextBlock Text="Hardware-accelerated WinUI 3 + Win2D ink &amp; PDF workspace." FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource AppTextSecondaryBrush}" />
+                            <TextBlock Text="Hardware-accelerated ink &amp; PDF workspace." FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource AppTextSecondaryBrush}" />
                         </StackPanel>
                         <Button
                             x:Name="BtnCheckUpdates"
@@ -87,9 +87,9 @@
                     OffContent="Restricted to page" />
             </StackPanel>
 
-            <!-- Stylus / HP Active Pen G3 Two-Button Mapping -->
+            <!-- Stylus Two-Button Mapping -->
             <StackPanel Spacing="8">
-                <TextBlock Text="Stylus Buttons (HP Active Pen G3)" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource AppTextPrimaryBrush}" />
+                <TextBlock Text="Stylus Buttons" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource AppTextPrimaryBrush}" />
                 <ComboBox x:Name="CmbPenButton1" Header="Button 1 (Upper / Barrel Button)" HorizontalAlignment="Stretch" />
                 <ComboBox x:Name="CmbPenButton2" Header="Button 2 (Closer-to-Tip / Secondary Button)" HorizontalAlignment="Stretch" />
                 <TextBlock

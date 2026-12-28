@@ -10,7 +10,7 @@ namespace UNotes.App;
 
 /// <summary>
 /// Central theme manager for the Light/Dark/System token system.
-/// Syncs Window RequestedTheme, AppWindow TitleBar caption buttons, and Win2D canvas backdrop color.
+/// Syncs Window RequestedTheme, AppWindow TitleBar caption buttons, and canvas backdrop color.
 /// </summary>
 public static class ThemeHelper
 {

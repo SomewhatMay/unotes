@@ -70,7 +70,7 @@
             </TabView.TabItems>
         </TabView>
 
-        <!-- Draggable 8 DIP Split View Divider with SizeWestEast cursor & Windows 11-style hover grip -->
+        <!-- Draggable 8 DIP Split View Divider with SizeWestEast cursor & hover grip -->
         <controls:SplitterHost
             x:Name="SplitViewSplitter"
             x:Load="False"

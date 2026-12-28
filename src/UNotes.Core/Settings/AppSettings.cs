@@ -118,7 +118,7 @@ public sealed class AppSettings
         "settings.json");
 
     /// <summary>
-    /// One-time migration from legacy %LOCALAPPDATA%\uNotes (now reserved for the Velopack install directory)
+    /// One-time migration from legacy %LOCALAPPDATA%\uNotes (now reserved for the install directory)
     /// to %APPDATA%\uNotes so uninstalling/updating never touches user notebooks or settings.
     /// </summary>
     public static void MigrateLegacyDataIfNeeded()

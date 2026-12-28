@@ -32,7 +32,7 @@
                     VerticalAlignment="Center" />
             </StackPanel>
 
-            <!-- Full-Pill Live FTS5 Search Box -->
+            <!-- Full-Pill Live Full-Text Search Box -->
             <TextBox
                 x:Name="LibrarySearchBox"
                 Grid.Row="1"

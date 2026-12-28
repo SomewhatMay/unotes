@@ -113,7 +113,7 @@ public sealed class WetStrokeBuffer
 /// Strictly owned by the single RenderThread. Manages CanvasDevice, CanvasSwapChain(s),
 /// 3-layer 512x512 CanvasRenderTarget LRU cache (Paper/PDF -> Multiply Highlighter -> Committed Ink),
 /// Wet Active-Stroke Overlay, multi-page fixed-page rendering with templates & paper colors,
-/// Zoom Window rendering with Auto-Advance guide zone, and DXGI device-lost recovery.
+/// Zoom Window rendering with Auto-Advance guide zone, and GPU device-lost recovery.
 /// </summary>
 public sealed class TiledInkRenderer : IDisposable
 {
@@ -1103,7 +1103,7 @@ public sealed class TiledInkRenderer : IDisposable
             var fullTileSrcRect = new Rect(0, 0, TileSize, TileSize);
 
             // Disable per-primitive antialiasing while blitting contiguous physical-pixel-snapped tiles
-            // to prevent Direct2D edge-conflation dark seams at 512-DIP tile boundaries.
+            // to prevent edge-conflation dark seams at 512-DIP tile boundaries.
             ds.Antialiasing = CanvasAntialiasing.Aliased;
             long tileBudgetStart = Stopwatch.GetTimestamp();
             int tilesBuiltThisFrame = 0;
@@ -1246,7 +1246,7 @@ public sealed class TiledInkRenderer : IDisposable
                 ds.DrawRectangle(rect, Color.FromArgb(220, 37, 99, 235), 2.0f);
             }
 
-            // GoodNotes-style blue Auto-Advance guide zone on the right 30% of the Zoom Window
+            // Blue Auto-Advance guide zone on the right 30% of the Zoom Window
             if (showAutoAdvanceZone)
             {
                 float zoneX = (float)(camera.ViewportWidthDip * 0.70);
@@ -2006,7 +2006,7 @@ public sealed class TiledInkRenderer : IDisposable
                     CachedFill = cachedFill
                 });
             }
-            // 1-segment overlap [chunkEnd - 1 .. chunkEnd] prevents Direct2D AA hairline seams between chunks.
+            // 1-segment overlap [chunkEnd - 1 .. chunkEnd] prevents AA hairline seams between chunks.
             _wetFrozenUpToIndex = chunkEnd - 1;
         }
 

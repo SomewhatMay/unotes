@@ -972,7 +972,7 @@ public sealed partial class MainWindow : Window
                 errorCount++;
             }
 
-            // 2. Seed realistic library in ephemeral SQLite DB: 25 notebooks (23 light + 1 small 100-stroke + 1 heavy 10k-stroke)
+            // 2. Seed realistic library in ephemeral DB: 25 notebooks (23 light + 1 small 100-stroke + 1 heavy 10k-stroke)
             Guid warmupId = Guid.Empty;
             Guid smallId = Guid.Empty;
             Guid heavy10kId = Guid.Empty;
@@ -1037,7 +1037,7 @@ public sealed partial class MainWindow : Window
 
             double ticksToMs = 1000.0 / Stopwatch.Frequency;
 
-            // Warm up WorkspaceView XAML/Win2D/JIT once so small vs 10k open timings are measured on equal warm footing
+            // Warm up WorkspaceView XAML/graphics/JIT once so small vs 10k open timings are measured on equal warm footing
             using (var ctsWarmup = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
             {
                 var warmupWs = OpenNotebookInTabAndReturn(warmupId, showHudByDefault: false);

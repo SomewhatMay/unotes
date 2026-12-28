@@ -15,11 +15,11 @@ public static class Program
     {
         AppLaunchStopwatch.Start();
 
-        // Must run before any WinRT/WinUI initialization so Velopack install/update hooks exit cleanly.
-        // Skip loading Velopack.dll on normal launches when no installer/updater hook argument is present.
-        if (HasVelopackHookArg(args))
+        // Must run before any UI framework initialization so install/update hooks exit cleanly.
+        // Skip loading the updater library on normal launches when no installer/updater hook argument is present.
+        if (HasInstallHookArg(args))
         {
-            RunVelopackHooks();
+            RunInstallHooks();
         }
 
         WinRT.ComWrappersSupport.InitializeComWrappers();
@@ -32,7 +32,7 @@ public static class Program
         });
     }
 
-    private static bool HasVelopackHookArg(string[] args)
+    private static bool HasInstallHookArg(string[] args)
     {
         for (int i = 0; i < args.Length; i++)
         {
@@ -47,7 +47,7 @@ public static class Program
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void RunVelopackHooks()
+    private static void RunInstallHooks()
     {
         VelopackApp.Build().Run();
     }

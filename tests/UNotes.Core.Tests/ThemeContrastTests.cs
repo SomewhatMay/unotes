@@ -47,7 +47,7 @@ public sealed class ThemeContrastTests
             Check($"ToggleSwitchKnobFillOn{state}", $"ToggleSwitchFillOn{state}", Icon);
         }
 
-        // WinUI paints the selected tab with TabViewItemHeaderBackground, not ...BackgroundSelected.
+        // The UI framework paints the selected tab with TabViewItemHeaderBackground, not ...BackgroundSelected.
         Check("TabViewItemHeaderForeground", "AppTabIdleBgBrush", Text);
         Check("TabViewItemHeaderForegroundPointerOver", "TabViewItemHeaderBackgroundPointerOver", Text);
         Check("TabViewItemHeaderForegroundPressed", "TabViewItemHeaderBackgroundPressed", Text);

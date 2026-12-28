@@ -17,13 +17,13 @@ public sealed record UpdateCheckResult(
 
 public static class AppUpdateService
 {
-    public const string GitHubRepoUrl = "https://github.com/SomewhatMay/unotes";
+    public const string RepositoryUrl = "https://github.com/SomewhatMay/unotes";
 
-    private static readonly object _velopackInitLock = new();
-    private static volatile bool _velopackInitialized;
+    private static readonly object _updaterInitLock = new();
+    private static volatile bool _updaterInitialized;
     private static UpdateInfo? _cachedUpdate;
 
-    // Velopack allows one download at a time and throws otherwise, so an install requested
+    // The updater library allows one download at a time and throws otherwise, so an install requested
     // during the startup download waits for it, or cancels it when it is for another version.
     private static readonly SemaphoreSlim _downloadGate = new(1, 1);
     private static readonly CancellationTokenSource _backgroundCancel = new();
@@ -32,16 +32,16 @@ public static class AppUpdateService
 
     public static UpdateInfo? CachedUpdate => _cachedUpdate;
 
-    /// <summary>Channel this build was made for, read from the assembly so startup never loads Velopack.</summary>
+    /// <summary>Channel this build was made for, read from the assembly so startup never loads the updater library.</summary>
     public static UpdateChannel BuildChannel { get; } = UpdateChannels.FromVersion(
         Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion);
 
-    private static void EnsureVelopackInitialized()
+    private static void EnsureUpdaterInitialized()
     {
-        if (_velopackInitialized) return;
-        lock (_velopackInitLock)
+        if (_updaterInitialized) return;
+        lock (_updaterInitLock)
         {
-            if (_velopackInitialized) return;
+            if (_updaterInitialized) return;
             if (!VelopackLocator.IsCurrentSet)
             {
                 VelopackApp.Build()
@@ -49,7 +49,7 @@ public static class AppUpdateService
                     .SetAutoApplyOnStartup(false)
                     .Run();
             }
-            _velopackInitialized = true;
+            _updaterInitialized = true;
         }
     }
 
@@ -81,8 +81,8 @@ public static class AppUpdateService
 
     private static UpdateManager CreateManager(UpdateChannel channel = UpdateChannel.Stable)
     {
-        EnsureVelopackInitialized();
-        var source = new GithubSource(GitHubRepoUrl, accessToken: null, prerelease: channel != UpdateChannel.Stable);
+        EnsureUpdaterInitialized();
+        var source = new GithubSource(RepositoryUrl, accessToken: null, prerelease: channel != UpdateChannel.Stable);
         return new UpdateManager(source, new UpdateOptions
         {
             ExplicitChannel = channel.FeedName(),

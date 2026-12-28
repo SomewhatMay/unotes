@@ -39,7 +39,7 @@
             <SolidColorBrush x:Key="AppDangerBrush" Color="#B91C1C" />
             <SolidColorBrush x:Key="AppStarActiveBrush" Color="#A16207" />
 
-            <!-- WinUI Control Accent Overrides -->
+            <!-- Control Accent Overrides -->
             <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#2B629B" />
             <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#235284" />
             <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="#1C436D" />
@@ -67,8 +67,8 @@
             <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonBackgroundPressed" Color="#33152232" />
 
 
-            <!-- WinUI aliases these with StaticResource inside its own dictionary, so overriding
-                 AccentFillColor* alone leaves them on the Windows accent. Override each one used. -->
+            <!-- The UI framework aliases these with StaticResource inside its own dictionary, so overriding
+                 AccentFillColor* alone leaves them on the system accent. Override each one used. -->
             <SolidColorBrush x:Key="AccentButtonBackground" Color="#2B629B" />
             <SolidColorBrush x:Key="AccentButtonBackgroundPointerOver" Color="#235284" />
             <SolidColorBrush x:Key="AccentButtonBackgroundPressed" Color="#1C436D" />
@@ -138,7 +138,7 @@
             <SolidColorBrush x:Key="AppDangerBrush" Color="#FA9090" />
             <SolidColorBrush x:Key="AppStarActiveBrush" Color="#FACC15" />
 
-            <!-- WinUI Control Accent Overrides -->
+            <!-- Control Accent Overrides -->
             <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#366EA8" />
             <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#3B75B0" />
             <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="#2C5C8E" />
@@ -166,8 +166,8 @@
             <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonBackgroundPressed" Color="#33FFFFFF" />
 
 
-            <!-- WinUI aliases these with StaticResource inside its own dictionary, so overriding
-                 AccentFillColor* alone leaves them on the Windows accent. Override each one used. -->
+            <!-- The UI framework aliases these with StaticResource inside its own dictionary, so overriding
+                 AccentFillColor* alone leaves them on the system accent. Override each one used. -->
             <SolidColorBrush x:Key="AccentButtonBackground" Color="#366EA8" />
             <SolidColorBrush x:Key="AccentButtonBackgroundPointerOver" Color="#3B75B0" />
             <SolidColorBrush x:Key="AccentButtonBackgroundPressed" Color="#2C5C8E" />
@@ -237,7 +237,7 @@
             <SolidColorBrush x:Key="AppDangerBrush" Color="#FA9090" />
             <SolidColorBrush x:Key="AppStarActiveBrush" Color="#FACC15" />
 
-            <!-- WinUI Control Accent Overrides -->
+            <!-- Control Accent Overrides -->
             <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#366EA8" />
             <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#3B75B0" />
             <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="#2C5C8E" />
@@ -265,8 +265,8 @@
             <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonBackgroundPressed" Color="#33FFFFFF" />
 
 
-            <!-- WinUI aliases these with StaticResource inside its own dictionary, so overriding
-                 AccentFillColor* alone leaves them on the Windows accent. Override each one used. -->
+            <!-- The UI framework aliases these with StaticResource inside its own dictionary, so overriding
+                 AccentFillColor* alone leaves them on the system accent. Override each one used. -->
             <SolidColorBrush x:Key="AccentButtonBackground" Color="#366EA8" />
             <SolidColorBrush x:Key="AccentButtonBackgroundPointerOver" Color="#3B75B0" />
             <SolidColorBrush x:Key="AccentButtonBackgroundPressed" Color="#2C5C8E" />

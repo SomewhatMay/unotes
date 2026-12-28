@@ -18,15 +18,15 @@ $ErrorActionPreference = "Stop"
 
 function Show-Help {
     @"
-verify-unotes.ps1 - Verification helper for uNotes (WinUI 3 + Win2D + PDFium + SQLite)
+verify-unotes.ps1 - Verification helper for uNotes
 
 USAGE:
   verify-unotes.ps1 <command> [-Configuration Release|Debug] [-Runs 5] [-DryRun] [-KeepArtifacts]
 
 COMMANDS:
-  doctor      Read-only environment, solution, binary, and pdfium.dll health check.
+  doctor      Read-only environment, solution, binary, and PDF engine health check.
   build       Build uNotes.sln for the specified configuration (default: Release).
-  test-core   Run xUnit test suite in tests/UNotes.Core.Tests.
+  test-core   Run unit test suite in tests/UNotes.Core.Tests.
   benchmark   Run UNotes.App headless/diagnostics benchmark (--stress-10k --benchmark).
   smoke       Launch UNotes.App.exe with --stress-10k --benchmark --simulate-device-lost
               --diagnostics-out <file> --exit-after-diagnostics and validate all Go/No-Go gates.
@@ -133,7 +133,7 @@ switch ($Command) {
 
         $ok = $checks.dotnetFound -and $checks.solutionExists -and $checks.skillFilesOk
         $hint = if (-not $checks.dotnetFound) {
-            "Install .NET 9 SDK (winget install Microsoft.DotNet.SDK.9)."
+            "Install .NET 9 SDK."
         } elseif (-not $checks.solutionExists) {
             "uNotes.sln not found at $SlnPath."
         } elseif (-not $checks.appExeExists) {

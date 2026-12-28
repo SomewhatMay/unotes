@@ -1,7 +1,7 @@
 #Requires -Version 7
 <#
 .SYNOPSIS
-  Builds and packs one uNotes release, then publishes it to GitHub Releases.
+  Builds and packs one uNotes release, then publishes it online.
 
   Releases are normally published by the Release workflow. Use -LocalOnly to test packaging here.
 #>
@@ -38,7 +38,7 @@ $tag = "v$Version"
 
 if (-not $LocalOnly) {
     $existing = & gh release list --limit 100 --json tagName --jq ".[].tagName"
-    if ($LASTEXITCODE -ne 0) { throw "Could not list GitHub releases." }
+    if ($LASTEXITCODE -ne 0) { throw "Could not list releases." }
     if ($existing -contains $tag) { throw "$tag is already published. Released versions are never replaced." }
 }
 
@@ -59,7 +59,7 @@ dotnet publish $csprojPath `
     -o $publishDir
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
 
-Write-Host "==> Packing Velopack installer..."
+Write-Host "==> Packing installer..."
 $vpkArgs = @(
     "pack",
     "--packId", "uNotes",
@@ -72,7 +72,7 @@ $vpkArgs = @(
     "--icon", (Join-Path $repoRoot "src\UNotes.App\Assets\unotes.ico"),
     "--outputDir", $releasesDir
 )
-# Stable keeps Velopack's default "win" feed, which every existing install reads.
+# Stable keeps the packager's default "win" feed, which every existing install reads.
 if ($Channel -ne "stable") { $vpkArgs += @("--channel", $Channel) }
 & vpk @vpkArgs
 if ($LASTEXITCODE -ne 0) { throw "vpk pack failed with exit code $LASTEXITCODE" }
@@ -96,11 +96,11 @@ if ($Channel -eq "stable") {
 } else {
     $createArgs += @("--prerelease", "--latest=false", "--notes", "**$Channel build.** May be unstable. For everyday use, install the [latest stable release](https://github.com/SomewhatMay/unotes/releases/latest).")
 }
-Write-Host "==> Uploading $tag to GitHub Releases..."
+Write-Host "==> Uploading $tag to the releases page..."
 & gh @createArgs
 if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }
 
-# uNotes only reads the 10 newest GitHub releases when it checks for updates. Old pre-releases must
+# uNotes only reads the 10 newest releases when it checks for updates. Old pre-releases must
 # go, or they would push the stable release out of that window and stable users would stop updating.
 $keep = @{ nightly = 2; beta = 4 }
 foreach ($label in $keep.Keys) {

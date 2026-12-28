@@ -15,7 +15,7 @@ public enum UpdateChannel : byte
 public static class UpdateChannels
 {
     /// <summary>
-    /// Velopack channel name, which selects the releases.{name}.json feed.
+    /// Update feed name, which selects the releases.{name}.json feed.
     /// Stable must stay "win": every copy installed before channels existed reads that feed.
     /// </summary>
     public static string FeedName(this UpdateChannel channel) => channel switch
