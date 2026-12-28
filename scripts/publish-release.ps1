@@ -1,34 +1,54 @@
+#Requires -Version 7
+<#
+.SYNOPSIS
+  Builds and packs one uNotes release, then publishes it to GitHub Releases.
+
+  Releases are normally published by the Release workflow. Use -LocalOnly to test packaging here.
+#>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $false)]
+    [ValidateSet("stable", "beta", "nightly")]
+    [string]$Channel = "stable",
+
+    # Defaults to the channel's next version (see resolve-version.ps1).
     [string]$Version = "",
 
-    [switch]$LocalOnly,
-    [switch]$Prerelease,
-    [string]$Notes = ""
+    [switch]$LocalOnly
 )
 
 $ErrorActionPreference = "Stop"
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $csprojPath = Join-Path $repoRoot "src\UNotes.App\UNotes.App.csproj"
-
-if ([string]::IsNullOrWhiteSpace($Version)) {
-    [xml]$proj = Get-Content $csprojPath
-    $Version = ($proj.Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1)
-    if ([string]::IsNullOrWhiteSpace($Version)) {
-        $Version = "1.0.0"
-    }
-}
-
 $publishDir = Join-Path $repoRoot "artifacts\publish"
 $releasesDir = Join-Path $repoRoot "artifacts\releases"
 
-if (Test-Path $publishDir) { Remove-Item -Recurse -Force $publishDir }
-New-Item -ItemType Directory -Force -Path $publishDir | Out-Null
-New-Item -ItemType Directory -Force -Path $releasesDir | Out-Null
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    $Version = & (Join-Path $PSScriptRoot "resolve-version.ps1") -Channel $Channel
+}
 
-Write-Host "==> Publishing uNotes v$Version (Release, win-x64, ReadyToRun)..."
+# The app reads its channel from the version label, so a mismatch would strand users on the wrong feed.
+$pattern = switch ($Channel) {
+    "stable"  { '^\d+\.\d+\.\d+$' }
+    "beta"    { '^\d+\.\d+\.\d+-beta\.\d+$' }
+    "nightly" { '^\d+\.\d+\.\d+-nightly\.\d+\.\d+$' }
+}
+if ($Version -notmatch $pattern) { throw "Version '$Version' is not a valid $Channel version." }
+$tag = "v$Version"
+
+if (-not $LocalOnly) {
+    $existing = & gh release list --limit 100 --json tagName --jq ".[].tagName"
+    if ($LASTEXITCODE -ne 0) { throw "Could not list GitHub releases." }
+    if ($existing -contains $tag) { throw "$tag is already published. Released versions are never replaced." }
+}
+
+# Start clean so packages from an earlier version are never uploaded with this one.
+foreach ($dir in @($publishDir, $releasesDir)) {
+    if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+}
+
+Write-Host "==> Publishing uNotes $tag ($Channel, win-x64, ReadyToRun)..."
 dotnet publish $csprojPath `
     -c Release `
     -r win-x64 `
@@ -39,7 +59,7 @@ dotnet publish $csprojPath `
     -o $publishDir
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
 
-Write-Host "==> Packing Velopack installer & delta packages..."
+Write-Host "==> Packing Velopack installer..."
 $vpkArgs = @(
     "pack",
     "--packId", "uNotes",
@@ -52,41 +72,49 @@ $vpkArgs = @(
     "--icon", (Join-Path $repoRoot "src\UNotes.App\Assets\unotes.ico"),
     "--outputDir", $releasesDir
 )
+# Stable keeps Velopack's default "win" feed, which every existing install reads.
+if ($Channel -ne "stable") { $vpkArgs += @("--channel", $Channel) }
 & vpk @vpkArgs
 if ($LASTEXITCODE -ne 0) { throw "vpk pack failed with exit code $LASTEXITCODE" }
 
-Write-Host "==> Packed release artifacts in $releasesDir :"
 Get-ChildItem $releasesDir | Select-Object Name, Length | Format-Table -AutoSize
 
 if ($LocalOnly) {
-    Write-Host "==> -LocalOnly specified; skipping GitHub Release upload."
+    Write-Host "==> -LocalOnly: not uploaded. Files are in $releasesDir"
     exit 0
 }
 
-$tag = "v$Version"
-$files = Get-ChildItem -Path $releasesDir -File | ForEach-Object { $_.FullName }
-if ($files.Count -eq 0) { throw "No release assets found in $releasesDir" }
+$files = @(Get-ChildItem -Path $releasesDir -File | ForEach-Object { $_.FullName })
+$commit = & git -C $repoRoot rev-parse HEAD
+$createArgs = @("release", "create", $tag) + $files + @("--target", $commit, "--title", "uNotes $tag", "--generate-notes")
 
-Write-Host "==> Uploading $tag to GitHub Releases..."
-$prevEap = $ErrorActionPreference
-$ErrorActionPreference = "Continue"
-& gh release view $tag 2>&1 | Out-Null
-$releaseExists = ($LASTEXITCODE -eq 0)
-$ErrorActionPreference = $prevEap
+$latestStable = & gh release list --exclude-pre-releases --exclude-drafts --limit 1 --json tagName --jq ".[].tagName"
+if ($latestStable) { $createArgs += @("--notes-start-tag", $latestStable) }
 
-if ($releaseExists) {
-    & gh release upload $tag @files --clobber
-    if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }
+if ($Channel -eq "stable") {
+    $createArgs += "--latest"
 } else {
-    $createArgs = @("release", "create", $tag) + $files + @("--title", "uNotes $tag")
-    if ($Prerelease) { $createArgs += "--prerelease" }
-    if (-not [string]::IsNullOrWhiteSpace($Notes)) {
-        $createArgs += @("--notes", $Notes)
-    } else {
-        $createArgs += "--generate-notes"
+    $createArgs += @("--prerelease", "--latest=false", "--notes", "**$Channel build.** May be unstable. For everyday use, install the [latest stable release](https://github.com/SomewhatMay/unotes/releases/latest).")
+}
+Write-Host "==> Uploading $tag to GitHub Releases..."
+& gh @createArgs
+if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }
+
+# uNotes only reads the 10 newest GitHub releases when it checks for updates. Old pre-releases must
+# go, or they would push the stable release out of that window and stable users would stop updating.
+$keep = @{ nightly = 2; beta = 4 }
+foreach ($label in $keep.Keys) {
+    $stale = @(& gh release list --limit 100 --json tagName,isPrerelease,createdAt,publishedAt `
+        --jq "map(select(.isPrerelease and (.tagName | contains(`"-$label.`")))) | sort_by(.publishedAt) | reverse | .[$($keep[$label]):] | .[].tagName")
+    foreach ($old in $stale) {
+        if (-not $old) { continue }
+        Write-Host "==> Removing superseded $old"
+        # Beta tags stay, because the next beta number is counted from them.
+        $deleteArgs = @("release", "delete", $old, "--yes")
+        if ($label -eq "nightly") { $deleteArgs += "--cleanup-tag" }
+        & gh @deleteArgs
+        if ($LASTEXITCODE -ne 0) { Write-Warning "Could not remove $old" }
     }
-    & gh @createArgs
-    if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }
 }
 
-Write-Host "==> Release $tag published successfully."
+Write-Host "==> $tag published."

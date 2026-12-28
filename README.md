@@ -148,7 +148,21 @@ flowchart LR
 
 1. Download **`uNotes-win-Setup.exe`** from the [Latest Release](https://github.com/SomewhatMay/unotes/releases/latest).
 2. Run the installer — it installs per-user into `%LOCALAPPDATA%\uNotes` (no admin prompt required) while keeping your notebooks and settings safely separate in `%APPDATA%\uNotes`.
-3. **Automatic updates:** uNotes checks GitHub Releases in the background on startup and stages delta updates automatically (or check manually via **Settings → Check for Updates**).
+3. **Automatic updates:** uNotes checks GitHub Releases in the background on startup and downloads them automatically; install from Settings (or check manually via **Settings → Check for Updates**).
+
+### Release channels
+
+Pick a channel under **Settings → Update channel**. You can switch at any time, in either direction.
+
+| Channel | What you get | Version looks like |
+| :--- | :--- | :--- |
+| **Stable** | Tested releases. The default. | `1.0.3` |
+| **Beta** | Finished features still being tested. | `1.1.0-beta.1` |
+| **Nightly** | The newest code, built every night it changes. May break. | `1.1.0-nightly.20261228.42` |
+
+Beta and Nightly also receive any newer stable release. All channels share the same notebooks, so uNotes saves a copy of your library to `%APPDATA%\uNotes\backups` before installing or leaving a Beta or Nightly build (the last 3 copies are kept).
+
+To start on a pre-release directly, download its `Setup.exe` from [Releases](https://github.com/SomewhatMay/unotes/releases). It replaces the installed version and keeps your notebooks.
 
 > **Code Signing Policy:** Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). Release binaries (`uNotes-win-Setup.exe` and `UNotes.App.exe`) are built transparently from tagged commits via public [GitHub Actions](.github/workflows/release.yml) workflows. *(Signing application in progress — until approved, if Windows SmartScreen shows "Windows protected your PC", click **More info → Run anyway**, or build from source below.)*
 
@@ -180,11 +194,24 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .agents\skills\verify-unotes
 powershell -NoProfile -ExecutionPolicy Bypass -File .agents\skills\verify-unotes\scripts\verify-unotes.ps1 smoke -Configuration Release
 ```
 
-### Packing a Release Installer
+### Releasing
+The [Release workflow](.github/workflows/release.yml) builds and publishes every channel. Nightlies run on a schedule. For the others, open **Actions → Release → Run workflow** and pick a channel, or:
+
 ```powershell
-dotnet tool install -g vpk
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/publish-release.ps1 -Version 1.0.1 -LocalOnly
+gh workflow run release.yml -f channel=beta
+gh workflow run release.yml -f channel=stable                      # master only
+gh workflow run release.yml -f channel=nightly --ref my-branch     # try a branch before merging it
 ```
+
+Version numbers come from the existing tags. For a minor or major release, raise `<Version>` in `UNotes.App.csproj` first.
+
+To test packaging without publishing (needs PowerShell 7):
+```powershell
+dotnet tool install -g vpk --version 1.2.161
+pwsh scripts/publish-release.ps1 -Channel nightly -Version 1.0.3-nightly.20261228.1 -LocalOnly
+```
+
+Use `UNotes.App.exe --data-dir <folder>` to run a build against a separate library.
 
 ---
 

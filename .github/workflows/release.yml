@@ -1,59 +1,70 @@
-name: Release Installer
+name: Release
 
+# Nightly: every night, when master has changed since the last release.
+# Beta and stable: Actions > Release > Run workflow, then pick the channel.
 on:
-  push:
-    tags:
-      - 'v*'
+  schedule:
+    - cron: '0 8 * * *'
   workflow_dispatch:
     inputs:
-      version:
-        description: 'Release version (e.g. 1.0.0)'
+      channel:
+        description: 'Release channel'
         required: true
-        type: string
+        default: nightly
+        type: choice
+        options: [nightly, beta, stable]
 
 permissions:
   contents: write
 
-jobs:
-  build-and-release:
-    runs-on: windows-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+concurrency:
+  group: release
 
-      - name: Setup .NET 9
-        uses: actions/setup-dotnet@v4
+env:
+  CHANNEL: ${{ inputs.channel || 'nightly' }}
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Require master for stable
+        if: inputs.channel == 'stable' && github.ref_name != github.event.repository.default_branch
+        shell: pwsh
+        run: throw "Stable releases can only be built from the default branch."
+
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check for new commits
+        id: changes
+        shell: pwsh
+        run: |
+          $released = @(git tag --points-at HEAD --list 'v*')
+          $build = "${{ github.event_name }}" -ne "schedule" -or $released.Count -eq 0
+          if (-not $build) { Write-Host "Already released as $($released -join ', ')." }
+          "build=$("$build".ToLower())" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/setup-dotnet@v6
+        if: steps.changes.outputs.build == 'true'
         with:
           dotnet-version: '9.0.x'
 
-      - name: Install Velopack CLI
-        run: dotnet tool install -g vpk
-
-      - name: Resolve version
-        id: ver
+      - name: Test
+        if: steps.changes.outputs.build == 'true'
         shell: pwsh
         run: |
-          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
-            $v = "${{ inputs.version }}".TrimStart('v')
-          } else {
-            $v = "${{ github.ref_name }}".TrimStart('v')
-          }
-          echo "version=$v" >> $env:GITHUB_OUTPUT
-          echo "tag=v$v" >> $env:GITHUB_OUTPUT
+          ./scripts/test-resolve-version.ps1
+          dotnet test tests/UNotes.Core.Tests/UNotes.Core.Tests.csproj -c Release
+          exit $LASTEXITCODE
 
-      - name: Run Core Unit Tests
-        run: dotnet test tests/UNotes.Core.Tests/UNotes.Core.Tests.csproj -c Release
-
-      - name: Publish & Pack Velopack Installer
+      - name: Build and publish
+        if: steps.changes.outputs.build == 'true'
         shell: pwsh
-        run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/publish-release.ps1 -Version "${{ steps.ver.outputs.version }}" -LocalOnly
-
-      - name: Upload GitHub Release
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: pwsh
+          GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "${{ steps.ver.outputs.tag }}"
-          $files = Get-ChildItem -Path "artifacts/releases" -File | ForEach-Object { $_.FullName }
-          gh release create $tag @files --title "uNotes $tag" --generate-notes
+          dotnet tool install -g vpk --version 1.2.161
+          $version = ./scripts/resolve-version.ps1 -Channel $env:CHANNEL -Build ${{ github.run_number }}
+          ./scripts/publish-release.ps1 -Channel $env:CHANNEL -Version $version

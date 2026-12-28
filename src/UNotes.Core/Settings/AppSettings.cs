@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using UNotes.Core.Model;
+using UNotes.Core.Updates;
 
 namespace UNotes.Core.Settings;
 
@@ -66,6 +67,9 @@ public sealed class AppSettings
     public bool DefaultZoomAutoAdvance { get; set; } = true;
     public bool ShowTelemetryHudByDefault { get; set; }
 
+    /// <summary>Null until chosen; the app then follows the channel its installed build came from.</summary>
+    public UpdateChannel? UpdateChannel { get; set; }
+
     public static List<FavoritePenSlot> CreateDefaultFavoritePenSlots() => new()
     {
         new FavoritePenSlot
@@ -94,13 +98,20 @@ public sealed class AppSettings
         }
     };
 
-    public static string DefaultDataDirectory => Path.Combine(
+    /// <summary>Set by --data-dir so test builds can run against a separate library and settings file.</summary>
+    public static string? DataDirectoryOverride { get; set; }
+
+    public static string DefaultDataDirectory => DataDirectoryOverride ?? Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
         "uNotes");
 
     public static string LegacyLocalDataDirectory => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "uNotes");
+
+    public static string LibraryPath => Path.Combine(DefaultDataDirectory, "library.db");
+
+    public static string BackupDirectory => Path.Combine(DefaultDataDirectory, "backups");
 
     public static string DefaultSettingsPath => Path.Combine(
         DefaultDataDirectory,
@@ -112,6 +123,7 @@ public sealed class AppSettings
     /// </summary>
     public static void MigrateLegacyDataIfNeeded()
     {
+        if (DataDirectoryOverride != null) return;
         try
         {
             Directory.CreateDirectory(DefaultDataDirectory);
@@ -216,6 +228,7 @@ public sealed class AppSettings
         DefaultPageSize = DefaultPageSize,
         DefaultCanvasMode = DefaultCanvasMode,
         DefaultZoomAutoAdvance = DefaultZoomAutoAdvance,
-        ShowTelemetryHudByDefault = ShowTelemetryHudByDefault
+        ShowTelemetryHudByDefault = ShowTelemetryHudByDefault,
+        UpdateChannel = UpdateChannel
     };
 }

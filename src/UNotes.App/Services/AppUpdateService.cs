@@ -1,5 +1,7 @@
 using System.Reflection;
 using UNotes.Core.Settings;
+using UNotes.Core.Storage;
+using UNotes.Core.Updates;
 using Velopack;
 using Velopack.Locators;
 using Velopack.Sources;
@@ -22,6 +24,10 @@ public static class AppUpdateService
     private static UpdateInfo? _cachedUpdate;
 
     public static UpdateInfo? CachedUpdate => _cachedUpdate;
+
+    /// <summary>Channel this build was made for, read from the assembly so startup never loads Velopack.</summary>
+    public static UpdateChannel BuildChannel { get; } = UpdateChannels.FromVersion(
+        Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion);
 
     private static void EnsureVelopackInitialized()
     {
@@ -66,14 +72,36 @@ public static class AppUpdateService
         }
     }
 
-    public static UpdateManager CreateManager()
+    private static UpdateManager CreateManager(UpdateChannel channel = UpdateChannel.Stable)
     {
         EnsureVelopackInitialized();
-        var source = new GithubSource(GitHubRepoUrl, accessToken: null, prerelease: false);
-        return new UpdateManager(source);
+        var source = new GithubSource(GitHubRepoUrl, accessToken: null, prerelease: channel != UpdateChannel.Stable);
+        return new UpdateManager(source, new UpdateOptions
+        {
+            ExplicitChannel = channel.FeedName(),
+            // Lets each feed report its newest build even when older; UpdateChannels decides whether to offer it.
+            AllowVersionDowngrade = true
+        });
     }
 
-    public static async Task<UpdateCheckResult> CheckForUpdatesAsync()
+    private static async Task<UpdateInfo?> FindUpdateAsync(UpdateChannel channel)
+    {
+        var checks = channel.Sources().Select(c => CreateManager(c).CheckForUpdatesAsync());
+        var found = await Task.WhenAll(checks).ConfigureAwait(false);
+        var installed = CreateManager().CurrentVersion!;
+        return UpdateChannels.SelectTarget(
+            channel,
+            installed.ToString(),
+            found.OfType<UpdateInfo>(),
+            u => u.TargetFullRelease.Version.CompareTo(installed),
+            (x, y) => x.TargetFullRelease.Version.CompareTo(y.TargetFullRelease.Version));
+    }
+
+    /// <summary>Button label for an update, worded as a switch when it leaves a newer pre-release behind.</summary>
+    public static string DescribeAction(UpdateInfo update) =>
+        $"{(update.IsDowngrade ? "Switch" : "Update")} to v{update.TargetFullRelease.Version}";
+
+    public static async Task<UpdateCheckResult> CheckForUpdatesAsync(UpdateChannel channel)
     {
         try
         {
@@ -88,7 +116,7 @@ public static class AppUpdateService
                     UpdateInfo: null);
             }
 
-            var info = await mgr.CheckForUpdatesAsync().ConfigureAwait(false);
+            var info = await FindUpdateAsync(channel).ConfigureAwait(false);
             if (info == null)
             {
                 _cachedUpdate = null;
@@ -96,7 +124,7 @@ public static class AppUpdateService
                     IsInstalledApp: true,
                     UpdateAvailable: false,
                     TargetVersion: null,
-                    StatusMessage: "You're up to date.",
+                    StatusMessage: $"You're up to date on the {channel} channel.",
                     UpdateInfo: null);
             }
 
@@ -106,7 +134,9 @@ public static class AppUpdateService
                 IsInstalledApp: true,
                 UpdateAvailable: true,
                 TargetVersion: targetVer,
-                StatusMessage: $"Update v{targetVer} available.",
+                StatusMessage: info.IsDowngrade
+                    ? $"v{targetVer} is the newest {channel} build. Switching goes back from v{mgr.CurrentVersion}."
+                    : $"Update v{targetVer} available.",
                 UpdateInfo: info);
         }
         catch (Exception ex)
@@ -124,10 +154,19 @@ public static class AppUpdateService
     {
         var mgr = CreateManager();
         await mgr.DownloadUpdatesAsync(update, progress => onProgress?.Invoke(progress)).ConfigureAwait(false);
+
+        string installed = mgr.CurrentVersion?.ToString() ?? CurrentVersionDisplay;
+        bool prereleaseInvolved =
+            UpdateChannels.FromVersion(installed) != UpdateChannel.Stable ||
+            UpdateChannels.FromVersion(update.TargetFullRelease.Version.ToString()) != UpdateChannel.Stable;
+        if (prereleaseInvolved)
+        {
+            LibraryBackup.Create(AppSettings.LibraryPath, AppSettings.BackupDirectory, installed);
+        }
         mgr.ApplyUpdatesAndRestart(update);
     }
 
-    public static void CheckInBackgroundFireAndForget()
+    public static void CheckInBackgroundFireAndForget(UpdateChannel channel)
     {
         _ = Task.Run(async () =>
         {
@@ -136,11 +175,11 @@ public static class AppUpdateService
                 var mgr = CreateManager();
                 if (!mgr.IsInstalled) return;
 
-                var info = await mgr.CheckForUpdatesAsync().ConfigureAwait(false);
+                var info = await FindUpdateAsync(channel).ConfigureAwait(false);
                 if (info != null)
                 {
                     _cachedUpdate = info;
-                    // Silently pre-download delta in the background so it applies on next exit/restart.
+                    // Silently pre-download package in the background so installing from Settings is instant.
                     await mgr.DownloadUpdatesAsync(info).ConfigureAwait(false);
                 }
             }

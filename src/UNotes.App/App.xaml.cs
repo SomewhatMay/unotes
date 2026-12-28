@@ -13,7 +13,8 @@ public sealed record AppLaunchOptions(
     bool ExitAfterDiagnostics,
     bool SwiftnessBench = false,
     bool InkPerfBench = false,
-    AppThemeMode? ThemeOverride = null)
+    AppThemeMode? ThemeOverride = null,
+    string? DataDirectory = null)
 {
     public static AppLaunchOptions Parse(string[] args)
     {
@@ -26,6 +27,7 @@ public sealed record AppLaunchOptions(
         bool swiftnessBench = false;
         bool inkPerfBench = false;
         AppThemeMode? themeOverride = null;
+        string? dataDir = null;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -37,6 +39,7 @@ public sealed record AppLaunchOptions(
             else if (a.Equals("--swiftness-bench", StringComparison.OrdinalIgnoreCase)) swiftnessBench = true;
             else if (a.Equals("--ink-perf-bench", StringComparison.OrdinalIgnoreCase)) inkPerfBench = true;
             else if (a.Equals("--open-pdf", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) openPdf = args[++i];
+            else if (a.Equals("--data-dir", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) dataDir = args[++i];
             else if (a.Equals("--theme", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
             {
                 string t = args[++i];
@@ -51,7 +54,7 @@ public sealed record AppLaunchOptions(
             }
         }
 
-        return new AppLaunchOptions(stress10k, openPdf, benchmark, simDeviceLost, diagOut, exitAfter, swiftnessBench, inkPerfBench, themeOverride);
+        return new AppLaunchOptions(stress10k, openPdf, benchmark, simDeviceLost, diagOut, exitAfter, swiftnessBench, inkPerfBench, themeOverride, dataDir);
     }
 }
 
@@ -68,13 +71,18 @@ public partial class App : Application
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
         var options = AppLaunchOptions.Parse(Environment.GetCommandLineArgs());
+        if (!string.IsNullOrWhiteSpace(options.DataDirectory))
+        {
+            AppSettings.DataDirectoryOverride = Path.GetFullPath(options.DataDirectory);
+            Directory.CreateDirectory(AppSettings.DataDirectoryOverride);
+        }
         _window = new MainWindow(options);
         MainWindowInstance = _window;
         _window.Activate();
 
         if (!options.ExitAfterDiagnostics && !options.Benchmark && !options.SwiftnessBench && !options.InkPerfBench)
         {
-            AppUpdateService.CheckInBackgroundFireAndForget();
+            AppUpdateService.CheckInBackgroundFireAndForget(_window.SelectedUpdateChannel);
         }
     }
 }

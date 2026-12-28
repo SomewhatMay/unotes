@@ -12,6 +12,8 @@ using UNotes.App.Views;
 using UNotes.Core.Benchmarks;
 using UNotes.Core.Model;
 using UNotes.Core.Settings;
+using UNotes.Core.Updates;
+using UNotes.App.Services;
 using UNotes.Core.Storage;
 using Windows.System;
 using Windows.UI;
@@ -79,13 +81,16 @@ public sealed partial class MainWindow : Window
         else
         {
             AppSettings.MigrateLegacyDataIfNeeded();
-            string appData = Path.Combine(
-                AppSettings.DefaultDataDirectory,
-                "library.db");
-            _store = new SqliteStore(appData, synchronousFull: true);
+            _store = new SqliteStore(AppSettings.LibraryPath, synchronousFull: true);
         }
 
         _settings = IsAutomatedDiagnosticsLaunch ? new AppSettings() : AppSettings.Load();
+        if (_settings.UpdateChannel == null && AppUpdateService.BuildChannel != UpdateChannel.Stable && !IsAutomatedDiagnosticsLaunch)
+        {
+            // Installed from a pre-release Setup.exe: stay on that channel once a stable build supersedes it.
+            _settings.UpdateChannel = AppUpdateService.BuildChannel;
+            _settings.Save();
+        }
         _themeOverride = _options.ThemeOverride;
         ApplyCurrentTheme();
         UpdateTabStripBrandVisibility();
@@ -113,6 +118,8 @@ public sealed partial class MainWindow : Window
         Content.KeyDown += OnKeyDown;
         Content.KeyUp += OnKeyUp;
     }
+
+    public UpdateChannel SelectedUpdateChannel => _settings.UpdateChannel ?? AppUpdateService.BuildChannel;
 
     private AppThemeMode EffectiveThemeMode => _themeOverride ?? _settings.ThemeMode;
 
