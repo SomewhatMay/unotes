@@ -35,9 +35,8 @@ public sealed record PdfLinkItem(
     string? Uri);
 
 /// <summary>
-/// Strict single-thread serialized PDFium worker.
-/// All calls into pdfium.dll execute on a single dedicated background thread, keeping the
-/// UI and Win2D render threads completely free of synchronous PDF work.
+/// Serialized PDFium worker. Each document has its own background thread, keeping the UI and
+/// Win2D render threads free of PDF work, and a process-wide lock allows one PDFium call at a time.
 /// Supports cancelable viewport-generation tile rasterization.
 /// </summary>
 public sealed class PdfService : IDisposable
@@ -69,14 +68,11 @@ public sealed class PdfService : IDisposable
         // Initialize PDFium on the worker thread
         RunOnWorkerAsync(() =>
         {
-            lock (s_libLock)
+            if (s_libRefCount == 0)
             {
-                if (s_libRefCount == 0)
-                {
-                    fpdfview.FPDF_InitLibrary();
-                }
-                s_libRefCount++;
+                fpdfview.FPDF_InitLibrary();
             }
+            s_libRefCount++;
             return true;
         }, CancellationToken.None).GetAwaiter().GetResult();
     }
@@ -469,7 +465,11 @@ public sealed class PdfService : IDisposable
     {
         foreach (var action in _queue.GetConsumingEnumerable())
         {
-            action();
+            // PDFium keeps process-wide state, so workers of different documents must take turns.
+            lock (s_libLock)
+            {
+                action();
+            }
         }
     }
 
@@ -486,14 +486,11 @@ public sealed class PdfService : IDisposable
                 try
                 {
                     CloseDocumentInternal();
-                    lock (s_libLock)
+                    s_libRefCount--;
+                    if (s_libRefCount <= 0)
                     {
-                        s_libRefCount--;
-                        if (s_libRefCount <= 0)
-                        {
-                            s_libRefCount = 0;
-                            fpdfview.FPDF_DestroyLibrary();
-                        }
+                        s_libRefCount = 0;
+                        fpdfview.FPDF_DestroyLibrary();
                     }
                 }
                 finally
