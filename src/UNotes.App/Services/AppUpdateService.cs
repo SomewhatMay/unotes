@@ -163,7 +163,8 @@ public static class AppUpdateService
         {
             LibraryBackup.Create(AppSettings.LibraryPath, AppSettings.BackupDirectory, installed);
         }
-        mgr.ApplyUpdatesAndRestart(update);
+        string[]? restartArgs = AppSettings.DataDirectoryOverride is { } dataDir ? ["--data-dir", dataDir] : null;
+        mgr.ApplyUpdatesAndRestart(update, restartArgs);
     }
 
     public static void CheckInBackgroundFireAndForget(UpdateChannel channel)
