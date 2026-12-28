@@ -669,6 +669,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         TelemetryHud.Visibility = showHud ? Visibility.Visible : Visibility.Collapsed;
         TglTelemetryHud.IsChecked = showHud;
         TglZoomAutoAdvance.IsChecked = _settings.DefaultZoomAutoAdvance;
+        SyncZoomAutoAdvanceVisual();
         TglCanvasMode.IsChecked = _document.CanvasMode == CanvasMode.InfiniteCanvas;
         TglScrollDirection.IsChecked = _document.ScrollDirection == ScrollDirection.Horizontal;
         TglScrollDirection.Content = _document.ScrollDirection == ScrollDirection.Horizontal ? "Scroll: Horizontal" : "Scroll: Vertical";
@@ -774,6 +775,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _renderThread.Commands.TryWrite(new SetAllowWritingOutsidePageBoundsCmd(settings.AllowWritingOutsidePageBounds));
         _renderThread.Commands.TryWrite(new SetCanvasBackdropColorCmd(ThemeHelper.GetCanvasBackdropArgb(this, settings.ThemeMode)));
         TglZoomAutoAdvance.IsChecked = settings.DefaultZoomAutoAdvance;
+        SyncZoomAutoAdvanceVisual();
         _renderThread.Commands.TryWrite(new SetZoomAutoAdvanceCmd(settings.DefaultZoomAutoAdvance));
         RebuildFavoritePenChips();
         SyncPresetVisuals();
@@ -818,7 +820,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         UpdateActiveToolHighlight();
         UpdateShapeFlyoutHighlights();
         UpdateEraserButtonIcon();
-        UpdateZoomAutoAdvanceVisuals();
+        SyncZoomAutoAdvanceVisual();
         RebuildFavoritePenChips();
         RebuildSidebar();
         UpdateHeaderAndFooterIndicators();
@@ -3679,11 +3681,16 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void OnToggleZoomAutoAdvanceClick(object sender, RoutedEventArgs e)
     {
         bool enabled = TglZoomAutoAdvance.IsChecked == true;
-        UpdateZoomAutoAdvanceVisuals();
+        SyncZoomAutoAdvanceVisual();
         _renderThread.Commands.TryWrite(new SetZoomAutoAdvanceCmd(enabled));
     }
 
-    private void UpdateZoomAutoAdvanceVisuals()
+    private void OnZoomAutoAdvanceCheckedChanged(object sender, RoutedEventArgs e)
+    {
+        SyncZoomAutoAdvanceVisual();
+    }
+
+    private void SyncZoomAutoAdvanceVisual()
     {
         if (TglZoomAutoAdvance == null) return;
         bool on = TglZoomAutoAdvance.IsChecked == true;

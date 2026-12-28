@@ -1052,7 +1052,9 @@
                                 CornerRadius="12"
                                 FontSize="11.5"
                                 FontWeight="SemiBold"
-                                Click="OnToggleZoomAutoAdvanceClick" />
+                                Click="OnToggleZoomAutoAdvanceClick"
+                                Checked="OnZoomAutoAdvanceCheckedChanged"
+                                Unchecked="OnZoomAutoAdvanceCheckedChanged" />
                             <Button
                                 AutomationProperties.AutomationId="BtnZoomAdvance"
                                 Content="Next →"

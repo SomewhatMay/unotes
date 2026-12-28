@@ -29,6 +29,8 @@
             SelectionChanged="OnTabSelectionChanged">
             <TabView.TabStripHeader>
                 <StackPanel
+                    x:Name="TabStripBrandHeader"
+                    Visibility="Collapsed"
                     Orientation="Horizontal"
                     Spacing="8"
                     VerticalAlignment="Center"

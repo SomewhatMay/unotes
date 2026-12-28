@@ -32,10 +32,14 @@ public sealed partial class LibraryView : UserControl
     private string _lastRenderedSearchQuery = string.Empty;
     private bool _lastRenderedThemeIsDark;
 
+    private SqliteStore? _cachedPageCountsStore;
+    private long _cachedPageCountsVersion = -1;
+    private readonly Dictionary<Guid, int> _cachedPageCounts = new();
+
     private static readonly (string Name, uint Argb)[] CoverSwatches =
     [
         ("Ocean Blue", 0xFF2B629B),
-        ("Deep Teal", 0xFF4F8E93),
+        ("Deep Teal", 0xFF2D6E73),
         ("Cobalt Slate", 0xFF285F99),
         ("Emerald", 0xFF0F766E),
         ("Amber Gold", 0xFFB45309),
@@ -117,8 +121,7 @@ public sealed partial class LibraryView : UserControl
                 if (!seen.Add(hit.DocumentId)) continue;
                 if (allActive.TryGetValue(hit.DocumentId, out var nb))
                 {
-                    int pc = _store.LoadPages(nb.Id).Count;
-                    LibraryGrid.Items.Add(BuildNotebookCard(nb, hit.Snippet, pc));
+                    LibraryGrid.Items.Add(BuildNotebookCard(nb, hit.Snippet, GetCachedPageCount(nb.Id)));
                     count++;
                 }
             }
@@ -129,8 +132,7 @@ public sealed partial class LibraryView : UserControl
                 if (seen.Contains(nb.Id)) continue;
                 if (nb.Title.Contains(_searchQuery.Trim(), StringComparison.OrdinalIgnoreCase))
                 {
-                    int pc = _store.LoadPages(nb.Id).Count;
-                    LibraryGrid.Items.Add(BuildNotebookCard(nb, null, pc));
+                    LibraryGrid.Items.Add(BuildNotebookCard(nb, null, GetCachedPageCount(nb.Id)));
                     count++;
                 }
             }
@@ -144,25 +146,22 @@ public sealed partial class LibraryView : UserControl
         int itemCount = 0;
         if (_activeSection == LibrarySection.Documents)
         {
-            var allActiveNotebooks = _store.ListNotebooks(allActive: true);
-            var pageCounts = new Dictionary<Guid, int>(allActiveNotebooks.Count);
-            int totalPages = 0;
-            int totalPdfs = 0;
-            foreach (var nb in allActiveNotebooks)
+            var folders = _store.ListFolders(_currentFolderId, trashOnly: false);
+            var notebooks = _store.ListNotebooks(folderId: _currentFolderId);
+            int pdfCount = 0;
+            foreach (var nb in notebooks)
             {
-                int pc = _store.LoadPages(nb.Id).Count;
-                pageCounts[nb.Id] = pc;
-                totalPages += pc;
-                if (!string.IsNullOrWhiteSpace(nb.PdfPath)) totalPdfs++;
+                if (!string.IsNullOrWhiteSpace(nb.PdfPath)) pdfCount++;
             }
 
             SectionTitleText.Visibility = Visibility.Collapsed;
-            ItemCountText.Text =
-                $"{allActiveNotebooks.Count} Notebook{(allActiveNotebooks.Count == 1 ? "" : "s")} · " +
-                $"{totalPages} Page{(totalPages == 1 ? "" : "s")} · " +
-                $"{totalPdfs} PDF{(totalPdfs == 1 ? "" : "s")}";
+            ItemCountText.Text = folders.Count > 0
+                ? $"{folders.Count} Folder{(folders.Count == 1 ? "" : "s")} · " +
+                  $"{notebooks.Count} Notebook{(notebooks.Count == 1 ? "" : "s")} · " +
+                  $"{pdfCount} PDF{(pdfCount == 1 ? "" : "s")}"
+                : $"{notebooks.Count} Notebook{(notebooks.Count == 1 ? "" : "s")} · " +
+                  $"{pdfCount} PDF{(pdfCount == 1 ? "" : "s")}";
 
-            var folders = _store.ListFolders(_currentFolderId, trashOnly: false);
             foreach (var f in folders)
             {
                 int childCount = _store.ListFolders(f.Id, trashOnly: false).Count +
@@ -170,11 +169,9 @@ public sealed partial class LibraryView : UserControl
                 LibraryGrid.Items.Add(BuildFolderCard(f, inTrash: false, childCount));
                 itemCount++;
             }
-            var notebooks = _store.ListNotebooks(folderId: _currentFolderId);
             foreach (var nb in notebooks)
             {
-                int pc = pageCounts.TryGetValue(nb.Id, out var c) ? c : _store.LoadPages(nb.Id).Count;
-                LibraryGrid.Items.Add(BuildNotebookCard(nb, null, pc));
+                LibraryGrid.Items.Add(BuildNotebookCard(nb, null, GetCachedPageCount(nb.Id)));
                 itemCount++;
             }
         }
@@ -185,8 +182,7 @@ public sealed partial class LibraryView : UserControl
             var favs = _store.ListNotebooks(favoritesOnly: true);
             foreach (var nb in favs)
             {
-                int pc = _store.LoadPages(nb.Id).Count;
-                LibraryGrid.Items.Add(BuildNotebookCard(nb, null, pc));
+                LibraryGrid.Items.Add(BuildNotebookCard(nb, null, GetCachedPageCount(nb.Id)));
                 itemCount++;
             }
             ItemCountText.Text = $"· {itemCount} item{(itemCount == 1 ? "" : "s")}";
@@ -204,8 +200,7 @@ public sealed partial class LibraryView : UserControl
             var trashedNbs = _store.ListNotebooks(trashOnly: true);
             foreach (var nb in trashedNbs)
             {
-                int pc = _store.LoadPages(nb.Id).Count;
-                LibraryGrid.Items.Add(BuildNotebookCard(nb, null, pc));
+                LibraryGrid.Items.Add(BuildNotebookCard(nb, null, GetCachedPageCount(nb.Id)));
                 itemCount++;
             }
             ItemCountText.Text = $"· {itemCount} item{(itemCount == 1 ? "" : "s")}";
@@ -377,8 +372,16 @@ public sealed partial class LibraryView : UserControl
     private Border BuildNotebookCard(NotebookModel nb, string? snippet, int pageCount)
     {
         var coverColor = ArgbToColor(nb.CoverColorArgb);
-        double luminance = (0.299 * coverColor.R + 0.587 * coverColor.G + 0.114 * coverColor.B) / 255.0;
-        bool lightCover = luminance > 0.68;
+        var whiteColor = Colors.White;
+        var softWhiteColor = Color.FromArgb(255, 230, 238, 246); // #E6EEF6
+        var deepNavyColor = Color.FromArgb(255, 15, 23, 42);     // #0F172A
+        var slateSubColor = Color.FromArgb(255, 51, 65, 85);     // #334155
+
+        double whiteContrast = WcagContrastRatio(coverColor, whiteColor);
+        double navyContrast = WcagContrastRatio(coverColor, deepNavyColor);
+        bool lightCover = navyContrast > whiteContrast;
+        double bestTitleContrast = lightCover ? navyContrast : whiteContrast;
+        bool needsFooterScrim = bestTitleContrast < 4.5;
 
         var spineColor = Color.FromArgb(
             255,
@@ -386,12 +389,11 @@ public sealed partial class LibraryView : UserControl
             (byte)Math.Max(0, coverColor.G * (lightCover ? 0.90 : 0.80)),
             (byte)Math.Max(0, coverColor.B * (lightCover ? 0.90 : 0.80)));
 
-        var titleBrush = lightCover
-            ? new SolidColorBrush(Color.FromArgb(255, 21, 34, 50))
-            : new SolidColorBrush(Colors.White);
-        var subBrush = lightCover
-            ? new SolidColorBrush(Color.FromArgb(255, 83, 102, 122))
-            : new SolidColorBrush(Color.FromArgb(215, 238, 243, 248));
+        var titleBrush = new SolidColorBrush(lightCover ? deepNavyColor : whiteColor);
+        Color chosenSubColor = lightCover
+            ? (WcagContrastRatio(coverColor, slateSubColor) >= 4.5 ? slateSubColor : deepNavyColor)
+            : (WcagContrastRatio(coverColor, softWhiteColor) >= 4.5 ? softWhiteColor : whiteColor);
+        var subBrush = new SolidColorBrush(chosenSubColor);
 
         var card = new Border
         {
@@ -417,14 +419,42 @@ public sealed partial class LibraryView : UserControl
         var spineSeam = new Border
         {
             Background = new SolidColorBrush(lightCover
-                ? Color.FromArgb(40, 21, 34, 50)
+                ? Color.FromArgb(40, 15, 23, 42)
                 : Color.FromArgb(45, 255, 255, 255))
         };
         Grid.SetColumn(spineSeam, 1);
         root.Children.Add(spineSeam);
 
+        var contentHost = new Grid();
+        Grid.SetColumn(contentHost, 2);
+        if (needsFooterScrim)
+        {
+            var scrim = new Border
+            {
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Height = 68,
+                Background = new LinearGradientBrush
+                {
+                    StartPoint = new Windows.Foundation.Point(0, 0),
+                    EndPoint = new Windows.Foundation.Point(0, 1),
+                    GradientStops =
+                    {
+                        new GradientStop { Color = Colors.Transparent, Offset = 0.0 },
+                        new GradientStop
+                        {
+                            Color = lightCover
+                                ? Color.FromArgb(165, 255, 255, 255)
+                                : Color.FromArgb(140, 0, 0, 0),
+                            Offset = 1.0
+                        }
+                    }
+                }
+            };
+            contentHost.Children.Add(scrim);
+        }
+
         var contentGrid = new Grid { Padding = new Thickness(12, 12, 14, 12) };
-        Grid.SetColumn(contentGrid, 2);
+        contentHost.Children.Add(contentGrid);
 
         // Top-right badge & favorite star
         var topRight = new StackPanel
@@ -489,7 +519,7 @@ public sealed partial class LibraryView : UserControl
         });
         contentGrid.Children.Add(footer);
 
-        root.Children.Add(contentGrid);
+        root.Children.Add(contentHost);
         card.Child = root;
 
         if (!nb.IsDeleted)
@@ -815,6 +845,43 @@ public sealed partial class LibraryView : UserControl
             .Where(t => t.Length > 0)
             .Select(t => $"\"{t}\"*");
         return string.Join(" ", tokens);
+    }
+
+    private int GetCachedPageCount(Guid notebookId)
+    {
+        if (_store == null) return 0;
+        long ver = _store.LibraryVersion;
+        if (!ReferenceEquals(_cachedPageCountsStore, _store) || _cachedPageCountsVersion != ver)
+        {
+            _cachedPageCounts.Clear();
+            _cachedPageCountsStore = _store;
+            _cachedPageCountsVersion = ver;
+        }
+        if (!_cachedPageCounts.TryGetValue(notebookId, out int count))
+        {
+            count = _store.LoadPages(notebookId).Count;
+            _cachedPageCounts[notebookId] = count;
+        }
+        return count;
+    }
+
+    private static double RelativeLuminance(Color c)
+    {
+        static double Linearize(byte channel)
+        {
+            double s = channel / 255.0;
+            return s <= 0.03928 ? s / 12.92 : Math.Pow((s + 0.055) / 1.055, 2.4);
+        }
+        return 0.2126 * Linearize(c.R) + 0.7152 * Linearize(c.G) + 0.0722 * Linearize(c.B);
+    }
+
+    private static double WcagContrastRatio(Color a, Color b)
+    {
+        double la = RelativeLuminance(a);
+        double lb = RelativeLuminance(b);
+        double lighter = Math.Max(la, lb);
+        double darker = Math.Min(la, lb);
+        return (lighter + 0.05) / (darker + 0.05);
     }
 
     private static Color ArgbToColor(uint argb) => Color.FromArgb(

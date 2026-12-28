@@ -85,7 +85,12 @@ public sealed partial class MainWindow : Window
         }
 
         _settings = IsAutomatedDiagnosticsLaunch ? new AppSettings() : AppSettings.Load();
+        if (_options.ThemeOverride is { } themeOverride)
+        {
+            _settings.ThemeMode = themeOverride;
+        }
         ApplyCurrentTheme();
+        UpdateTabStripBrandVisibility();
         RootSplitGrid.ActualThemeChanged += (_, _) =>
         {
             ThemeHelper.SyncTitleBar(this, ThemeHelper.IsDark(RootSplitGrid, _settings.ThemeMode));
@@ -153,6 +158,13 @@ public sealed partial class MainWindow : Window
         if (IsAutomatedDiagnosticsLaunch || !string.IsNullOrWhiteSpace(_options.OpenPdfPath))
         {
             _diagnosticsStarted = true;
+            try
+            {
+                await _launchReadyTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            catch (TimeoutException) { }
+            await WaitForUiIdleAsync();
+
             var doc = _store.CreateNotebook(new NotebookModel
             {
                 Title = "Workspace Benchmark",
@@ -331,6 +343,7 @@ public sealed partial class MainWindow : Window
         _openTabs[documentId] = tab;
         MainTabView.TabItems.Add(tab);
         MainTabView.SelectedItem = tab;
+        UpdateTabStripBrandVisibility();
         SyncWorkspaceTabActiveStates();
         return workspace;
     }
@@ -822,17 +835,26 @@ public sealed partial class MainWindow : Window
             ws.Dispose();
         }
         MainTabView.TabItems.Remove(tab);
+        UpdateTabStripBrandVisibility();
         SyncWorkspaceTabActiveStates();
         LibraryViewControl.Refresh();
     }
 
     private void OnTabSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        UpdateTabStripBrandVisibility();
         SyncWorkspaceTabActiveStates();
         if (ReferenceEquals(MainTabView.SelectedItem, LibraryTabItem))
         {
             LibraryViewControl.Refresh();
         }
+    }
+
+    private void UpdateTabStripBrandVisibility()
+    {
+        if (TabStripBrandHeader == null) return;
+        bool isLibrarySelected = ReferenceEquals(MainTabView.SelectedItem, LibraryTabItem);
+        TabStripBrandHeader.Visibility = isLibrarySelected ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void SyncWorkspaceTabActiveStates()

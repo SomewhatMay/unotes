@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml;
 using UNotes.App.Services;
+using UNotes.Core.Settings;
 
 namespace UNotes.App;
 
@@ -11,7 +12,8 @@ public sealed record AppLaunchOptions(
     string? DiagnosticsOutPath,
     bool ExitAfterDiagnostics,
     bool SwiftnessBench = false,
-    bool InkPerfBench = false)
+    bool InkPerfBench = false,
+    AppThemeMode? ThemeOverride = null)
 {
     public static AppLaunchOptions Parse(string[] args)
     {
@@ -23,6 +25,7 @@ public sealed record AppLaunchOptions(
         bool exitAfter = false;
         bool swiftnessBench = false;
         bool inkPerfBench = false;
+        AppThemeMode? themeOverride = null;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -34,6 +37,13 @@ public sealed record AppLaunchOptions(
             else if (a.Equals("--swiftness-bench", StringComparison.OrdinalIgnoreCase)) swiftnessBench = true;
             else if (a.Equals("--ink-perf-bench", StringComparison.OrdinalIgnoreCase)) inkPerfBench = true;
             else if (a.Equals("--open-pdf", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) openPdf = args[++i];
+            else if (a.Equals("--theme", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+            {
+                string t = args[++i];
+                if (t.Equals("light", StringComparison.OrdinalIgnoreCase)) themeOverride = AppThemeMode.Light;
+                else if (t.Equals("dark", StringComparison.OrdinalIgnoreCase)) themeOverride = AppThemeMode.Dark;
+                else if (t.Equals("system", StringComparison.OrdinalIgnoreCase)) themeOverride = AppThemeMode.System;
+            }
             else if ((a.Equals("--diagnostics-out", StringComparison.OrdinalIgnoreCase) ||
                       a.Equals("--headless-report", StringComparison.OrdinalIgnoreCase)) && i + 1 < args.Length)
             {
@@ -41,7 +51,7 @@ public sealed record AppLaunchOptions(
             }
         }
 
-        return new AppLaunchOptions(stress10k, openPdf, benchmark, simDeviceLost, diagOut, exitAfter, swiftnessBench, inkPerfBench);
+        return new AppLaunchOptions(stress10k, openPdf, benchmark, simDeviceLost, diagOut, exitAfter, swiftnessBench, inkPerfBench, themeOverride);
     }
 }
 
