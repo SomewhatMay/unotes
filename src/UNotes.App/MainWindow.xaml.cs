@@ -9,6 +9,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using UNotes.App.Views;
 using UNotes.Core.Benchmarks;
 using UNotes.Core.Model;
@@ -94,7 +95,6 @@ public sealed partial class MainWindow : Window
         }
         _themeOverride = _options.ThemeOverride;
         ApplyCurrentTheme();
-        UpdateTabStripBrandVisibility();
         RootSplitGrid.ActualThemeChanged += (_, _) =>
         {
             ThemeHelper.SyncTitleBar(this, ThemeHelper.IsDark(RootSplitGrid, EffectiveThemeMode));
@@ -111,7 +111,7 @@ public sealed partial class MainWindow : Window
         LibraryViewControl.NotebookTrashed += CloseTabIfOpen;
         LibraryViewControl.SettingsRequested += OpenSettingsDialogAsync;
 
-        MainTabView.Loaded += (_, _) => StyleAddTabButton(MainTabView);
+        MainTabView.Loaded += (_, _) => StyleTabStrip(MainTabView);
         MainTabView.Loaded += OnMainTabViewLoaded;
         MainTabView.BringIntoViewRequested += (_, e) => e.Handled = true;
         Activated += OnWindowActivated;
@@ -356,7 +356,6 @@ public sealed partial class MainWindow : Window
         _openTabs[documentId] = tab;
         MainTabView.TabItems.Add(tab);
         MainTabView.SelectedItem = tab;
-        UpdateTabStripBrandVisibility();
         SyncWorkspaceTabActiveStates();
         return workspace;
     }
@@ -439,10 +438,14 @@ public sealed partial class MainWindow : Window
         _splitViewReady = true;
     }
 
-    private static void StyleAddTabButton(TabView tabView)
+    private static void StyleTabStrip(TabView tabView)
     {
         if (FindDescendantByName(tabView, "AddButton") is Button add)
             add.Style = ThemeHelper.GetStyle("AppTabAddButtonStyle");
+
+        // The stock add animation keeps a new tab blank for about half a second. Only slide neighbors.
+        if (FindDescendantByName(tabView, "TabListView") is ItemsControl tabs)
+            tabs.ItemContainerTransitions = [new RepositionThemeTransition()];
     }
 
     private void ToggleSplitView()
@@ -468,7 +471,7 @@ public sealed partial class MainWindow : Window
         SplitPaneColumn.Width = new GridLength(1, GridUnitType.Star);
         SplitViewSplitter.Visibility = Visibility.Visible;
         SplitViewPane.Visibility = Visibility.Visible;
-        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => StyleAddTabButton(SplitTabView)); // its template exists only after layout
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => StyleTabStrip(SplitTabView)); // its template exists only after layout
         UpdateSplitterVisuals();
         UpdateTitleBarInsets();
         SetTabStripVisibility(SplitTabView, !_isFullScreen);
@@ -855,26 +858,17 @@ public sealed partial class MainWindow : Window
             ws.Dispose();
         }
         MainTabView.TabItems.Remove(tab);
-        UpdateTabStripBrandVisibility();
         SyncWorkspaceTabActiveStates();
         LibraryViewControl.Refresh();
     }
 
     private void OnTabSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        UpdateTabStripBrandVisibility();
         SyncWorkspaceTabActiveStates();
         if (ReferenceEquals(MainTabView.SelectedItem, LibraryTabItem))
         {
             LibraryViewControl.Refresh();
         }
-    }
-
-    private void UpdateTabStripBrandVisibility()
-    {
-        if (TabStripBrandHeader == null) return;
-        bool isLibrarySelected = ReferenceEquals(MainTabView.SelectedItem, LibraryTabItem);
-        TabStripBrandHeader.Visibility = isLibrarySelected ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void SyncWorkspaceTabActiveStates()
