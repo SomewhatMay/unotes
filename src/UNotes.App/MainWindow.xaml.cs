@@ -33,6 +33,7 @@ public sealed partial class MainWindow : Window
     private double _lastTitleBarRightInset = -1;
     private bool? _lastTitleBarSplitOpen;
     private AppSettings _settings;
+    private AppThemeMode? _themeOverride;
     private bool _diagnosticsStarted;
     private bool _hasActivated;
     private bool _hasLibraryLoaded;
@@ -85,15 +86,12 @@ public sealed partial class MainWindow : Window
         }
 
         _settings = IsAutomatedDiagnosticsLaunch ? new AppSettings() : AppSettings.Load();
-        if (_options.ThemeOverride is { } themeOverride)
-        {
-            _settings.ThemeMode = themeOverride;
-        }
+        _themeOverride = _options.ThemeOverride;
         ApplyCurrentTheme();
         UpdateTabStripBrandVisibility();
         RootSplitGrid.ActualThemeChanged += (_, _) =>
         {
-            ThemeHelper.SyncTitleBar(this, ThemeHelper.IsDark(RootSplitGrid, _settings.ThemeMode));
+            ThemeHelper.SyncTitleBar(this, ThemeHelper.IsDark(RootSplitGrid, EffectiveThemeMode));
             PushCanvasBackdropToAllWorkspaces();
             UpdateSplitterVisuals();
             if (IsSplitViewVisible) RefreshSplitChooserList();
@@ -116,15 +114,17 @@ public sealed partial class MainWindow : Window
         Content.KeyUp += OnKeyUp;
     }
 
+    private AppThemeMode EffectiveThemeMode => _themeOverride ?? _settings.ThemeMode;
+
     private void ApplyCurrentTheme()
     {
-        ThemeHelper.ApplyTheme(this, RootSplitGrid, _settings.ThemeMode);
+        ThemeHelper.ApplyTheme(this, RootSplitGrid, EffectiveThemeMode);
         PushCanvasBackdropToAllWorkspaces();
     }
 
     private void PushCanvasBackdropToAllWorkspaces()
     {
-        uint argb = ThemeHelper.GetCanvasBackdropArgb(RootSplitGrid, _settings.ThemeMode);
+        uint argb = ThemeHelper.GetCanvasBackdropArgb(RootSplitGrid, EffectiveThemeMode);
         foreach (var tab in _openTabs.Values)
         {
             if (tab.Content is WorkspaceView ws) ws.ApplyCanvasBackdropColor(argb);
@@ -229,6 +229,10 @@ public sealed partial class MainWindow : Window
         ThemeHelper.StyleDialog(dlg, RootSplitGrid);
         if (await dlg.ShowAsync() == ContentDialogResult.Primary)
         {
+            if (dlg.ResultSettings.ThemeMode != _settings.ThemeMode)
+            {
+                _themeOverride = null;
+            }
             _settings = dlg.ResultSettings;
             if (!IsAutomatedDiagnosticsLaunch)
             {
@@ -244,6 +248,7 @@ public sealed partial class MainWindow : Window
             {
                 if (tab.Content is WorkspaceView ws) ws.ApplySettings(_settings);
             }
+            PushCanvasBackdropToAllWorkspaces();
         }
     }
 
@@ -264,6 +269,7 @@ public sealed partial class MainWindow : Window
         {
             if (tab.Content is WorkspaceView ws) ws.ApplySettings(_settings);
         }
+        PushCanvasBackdropToAllWorkspaces();
     }
 
     private void OpenNotebookInTab(Guid documentId)

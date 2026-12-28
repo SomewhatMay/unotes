@@ -1054,7 +1054,38 @@
                                 FontWeight="SemiBold"
                                 Click="OnToggleZoomAutoAdvanceClick"
                                 Checked="OnZoomAutoAdvanceCheckedChanged"
-                                Unchecked="OnZoomAutoAdvanceCheckedChanged" />
+                                Unchecked="OnZoomAutoAdvanceCheckedChanged">
+                                <ToggleButton.Resources>
+                                    <ResourceDictionary>
+                                        <ResourceDictionary.ThemeDictionaries>
+                                            <ResourceDictionary x:Key="Light">
+                                                <SolidColorBrush x:Key="ToggleButtonBackgroundChecked" Color="#2B629B" />
+                                                <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPointerOver" Color="#235284" />
+                                                <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPressed" Color="#1C436D" />
+                                                <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="#FFFFFF" />
+                                                <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="#FFFFFF" />
+                                                <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="#FFFFFF" />
+                                            </ResourceDictionary>
+                                            <ResourceDictionary x:Key="Dark">
+                                                <SolidColorBrush x:Key="ToggleButtonBackgroundChecked" Color="#366EA8" />
+                                                <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPointerOver" Color="#427EBC" />
+                                                <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPressed" Color="#2C5C8E" />
+                                                <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="#FFFFFF" />
+                                                <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="#FFFFFF" />
+                                                <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="#FFFFFF" />
+                                            </ResourceDictionary>
+                                            <ResourceDictionary x:Key="Default">
+                                                <SolidColorBrush x:Key="ToggleButtonBackgroundChecked" Color="#366EA8" />
+                                                <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPointerOver" Color="#427EBC" />
+                                                <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPressed" Color="#2C5C8E" />
+                                                <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="#FFFFFF" />
+                                                <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="#FFFFFF" />
+                                                <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="#FFFFFF" />
+                                            </ResourceDictionary>
+                                        </ResourceDictionary.ThemeDictionaries>
+                                    </ResourceDictionary>
+                                </ToggleButton.Resources>
+                            </ToggleButton>
                             <Button
                                 AutomationProperties.AutomationId="BtnZoomAdvance"
                                 Content="Next →"

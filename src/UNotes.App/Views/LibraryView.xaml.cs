@@ -121,7 +121,8 @@ public sealed partial class LibraryView : UserControl
                 if (!seen.Add(hit.DocumentId)) continue;
                 if (allActive.TryGetValue(hit.DocumentId, out var nb))
                 {
-                    LibraryGrid.Items.Add(BuildNotebookCard(nb, hit.Snippet, GetCachedPageCount(nb.Id)));
+                    int pageCount = string.IsNullOrWhiteSpace(hit.Snippet) ? GetCachedPageCount(nb.Id) : 0;
+                    LibraryGrid.Items.Add(BuildNotebookCard(nb, hit.Snippet, pageCount));
                     count++;
                 }
             }
@@ -468,11 +469,25 @@ public sealed partial class LibraryView : UserControl
         if (nb.PdfPath != null || nb.CanvasMode == CanvasMode.InfiniteCanvas)
         {
             var badgeText = nb.PdfPath != null ? "PDF" : "Infinite";
+            var badgeBgColor = lightCover
+                ? Color.FromArgb(24, 21, 34, 50)
+                : Color.FromArgb(60, 0, 0, 0);
+            var compositedBadgeBg = CompositeOver(badgeBgColor, coverColor);
+            double badgeWhiteContrast = WcagContrastRatio(compositedBadgeBg, whiteColor);
+            double badgeNavyContrast = WcagContrastRatio(compositedBadgeBg, deepNavyColor);
+            if (Math.Max(badgeWhiteContrast, badgeNavyContrast) < 4.5)
+            {
+                badgeBgColor = lightCover
+                    ? Color.FromArgb(215, 255, 255, 255)
+                    : Color.FromArgb(165, 15, 23, 42);
+                compositedBadgeBg = CompositeOver(badgeBgColor, coverColor);
+                badgeWhiteContrast = WcagContrastRatio(compositedBadgeBg, whiteColor);
+                badgeNavyContrast = WcagContrastRatio(compositedBadgeBg, deepNavyColor);
+            }
+            var badgeFgBrush = new SolidColorBrush(badgeNavyContrast > badgeWhiteContrast ? deepNavyColor : whiteColor);
             topRight.Children.Add(new Border
             {
-                Background = new SolidColorBrush(lightCover
-                    ? Color.FromArgb(24, 21, 34, 50)
-                    : Color.FromArgb(60, 0, 0, 0)),
+                Background = new SolidColorBrush(badgeBgColor),
                 CornerRadius = new CornerRadius(8),
                 Padding = new Thickness(7, 2, 7, 2),
                 Child = new TextBlock
@@ -480,7 +495,7 @@ public sealed partial class LibraryView : UserControl
                     Text = badgeText,
                     FontSize = 10.5,
                     FontWeight = FontWeights.SemiBold,
-                    Foreground = titleBrush
+                    Foreground = badgeFgBrush
                 }
             });
         }
@@ -863,6 +878,15 @@ public sealed partial class LibraryView : UserControl
             _cachedPageCounts[notebookId] = count;
         }
         return count;
+    }
+
+    private static Color CompositeOver(Color fg, Color bg)
+    {
+        double a = fg.A / 255.0;
+        byte r = (byte)Math.Clamp(Math.Round(fg.R * a + bg.R * (1.0 - a)), 0, 255);
+        byte g = (byte)Math.Clamp(Math.Round(fg.G * a + bg.G * (1.0 - a)), 0, 255);
+        byte b = (byte)Math.Clamp(Math.Round(fg.B * a + bg.B * (1.0 - a)), 0, 255);
+        return Color.FromArgb(255, r, g, b);
     }
 
     private static double RelativeLuminance(Color c)
