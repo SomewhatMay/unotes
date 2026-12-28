@@ -24,7 +24,7 @@
             <!-- Typography -->
             <SolidColorBrush x:Key="AppTextPrimaryBrush" Color="#152232" />
             <SolidColorBrush x:Key="AppTextSecondaryBrush" Color="#53667A" />
-            <SolidColorBrush x:Key="AppTextMutedBrush" Color="#7C8EA0" />
+            <SolidColorBrush x:Key="AppTextMutedBrush" Color="#586B7F" />
 
             <!-- Ocean-Blue Accent -->
             <SolidColorBrush x:Key="AppAccentBrush" Color="#2B629B" />
@@ -36,8 +36,8 @@
             <!-- Interactive States -->
             <SolidColorBrush x:Key="AppHoverFillBrush" Color="#E2ECF5" />
             <SolidColorBrush x:Key="AppPressedFillBrush" Color="#D6E4F0" />
-            <SolidColorBrush x:Key="AppDangerBrush" Color="#DC2626" />
-            <SolidColorBrush x:Key="AppStarActiveBrush" Color="#EAB308" />
+            <SolidColorBrush x:Key="AppDangerBrush" Color="#B91C1C" />
+            <SolidColorBrush x:Key="AppStarActiveBrush" Color="#A16207" />
 
             <!-- WinUI Control Accent Overrides -->
             <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#2B629B" />
@@ -48,10 +48,10 @@
             <SolidColorBrush x:Key="TabViewBackground" Color="#EDF3F8" />
             <SolidColorBrush x:Key="TabViewBorderBrush" Color="Transparent" />
             <SolidColorBrush x:Key="TabViewItemSeparator" Color="Transparent" />
-            <SolidColorBrush x:Key="TabViewItemHeaderBackground" Color="#E2ECF5" />
+            <SolidColorBrush x:Key="TabViewItemHeaderBackground" Color="#FFFFFF" />
             <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPointerOver" Color="#D6E4F0" />
             <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPressed" Color="#C8DAEA" />
-            <SolidColorBrush x:Key="TabViewItemHeaderBackgroundSelected" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="TabViewItemHeaderBackgroundSelected" Color="Transparent" />
             <SolidColorBrush x:Key="TabViewItemHeaderForeground" Color="#53667A" />
             <SolidColorBrush x:Key="TabViewItemHeaderForegroundPointerOver" Color="#152232" />
             <SolidColorBrush x:Key="TabViewItemHeaderForegroundPressed" Color="#152232" />
@@ -65,6 +65,42 @@
             <SolidColorBrush x:Key="TabViewItemHeaderSelectedCloseButtonForeground" Color="#152232" />
             <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonBackgroundPointerOver" Color="#1F152232" />
             <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonBackgroundPressed" Color="#33152232" />
+
+
+            <!-- WinUI aliases these with StaticResource inside its own dictionary, so overriding
+                 AccentFillColor* alone leaves them on the Windows accent. Override each one used. -->
+            <SolidColorBrush x:Key="AccentButtonBackground" Color="#2B629B" />
+            <SolidColorBrush x:Key="AccentButtonBackgroundPointerOver" Color="#235284" />
+            <SolidColorBrush x:Key="AccentButtonBackgroundPressed" Color="#1C436D" />
+            <SolidColorBrush x:Key="ToggleButtonBackgroundChecked" Color="#2B629B" />
+            <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPointerOver" Color="#235284" />
+            <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPressed" Color="#1C436D" />
+            <SolidColorBrush x:Key="SliderTrackValueFill" Color="#2B629B" />
+            <SolidColorBrush x:Key="SliderTrackValueFillPointerOver" Color="#235284" />
+            <SolidColorBrush x:Key="SliderTrackValueFillPressed" Color="#1C436D" />
+            <SolidColorBrush x:Key="SliderThumbBackground" Color="#2B629B" />
+            <SolidColorBrush x:Key="SliderThumbBackgroundPointerOver" Color="#235284" />
+            <SolidColorBrush x:Key="SliderThumbBackgroundPressed" Color="#1C436D" />
+            <SolidColorBrush x:Key="ToggleSwitchFillOn" Color="#2B629B" />
+            <SolidColorBrush x:Key="ToggleSwitchFillOnPointerOver" Color="#235284" />
+            <SolidColorBrush x:Key="ToggleSwitchFillOnPressed" Color="#1C436D" />
+            <SolidColorBrush x:Key="ToggleSwitchStrokeOn" Color="#2B629B" />
+            <SolidColorBrush x:Key="ToggleSwitchStrokeOnPointerOver" Color="#235284" />
+            <SolidColorBrush x:Key="ToggleSwitchStrokeOnPressed" Color="#1C436D" />
+            <SolidColorBrush x:Key="AccentButtonForeground" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="AccentButtonForegroundPointerOver" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="AccentButtonForegroundPressed" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="ToggleSwitchKnobFillOn" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPointerOver" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPressed" Color="#FFFFFF" />
+
+            <!-- TabViewItem paints a selected tab with TabViewItemHeaderBackground; idle tabs get
+                 AppTabIdleBgBrush from the implicit TabViewItem style below. -->
+            <SolidColorBrush x:Key="AppTabIdleBgBrush" Color="#E2ECF5" />
+            <SolidColorBrush x:Key="TabViewSelectedItemBorderBrush" Color="#D4E0EC" />
         </ResourceDictionary>
 
         <ResourceDictionary x:Key="Dark">
@@ -86,12 +122,12 @@
 
             <!-- Typography -->
             <SolidColorBrush x:Key="AppTextPrimaryBrush" Color="#EEF3F8" />
-            <SolidColorBrush x:Key="AppTextSecondaryBrush" Color="#9BAAC0" />
-            <SolidColorBrush x:Key="AppTextMutedBrush" Color="#6D7F96" />
+            <SolidColorBrush x:Key="AppTextSecondaryBrush" Color="#AAB8CB" />
+            <SolidColorBrush x:Key="AppTextMutedBrush" Color="#96A6BC" />
 
             <!-- Ocean-Blue Accent -->
             <SolidColorBrush x:Key="AppAccentBrush" Color="#366EA8" />
-            <SolidColorBrush x:Key="AppAccentHoverBrush" Color="#427EBC" />
+            <SolidColorBrush x:Key="AppAccentHoverBrush" Color="#3B75B0" />
             <SolidColorBrush x:Key="AppAccentPressedBrush" Color="#2C5C8E" />
             <SolidColorBrush x:Key="AppAccentSoftBgBrush" Color="#1E3752" />
             <SolidColorBrush x:Key="AppAccentTextBrush" Color="#7AB8F5" />
@@ -99,35 +135,71 @@
             <!-- Interactive States -->
             <SolidColorBrush x:Key="AppHoverFillBrush" Color="#2A3A4E" />
             <SolidColorBrush x:Key="AppPressedFillBrush" Color="#32455D" />
-            <SolidColorBrush x:Key="AppDangerBrush" Color="#F87171" />
+            <SolidColorBrush x:Key="AppDangerBrush" Color="#FA9090" />
             <SolidColorBrush x:Key="AppStarActiveBrush" Color="#FACC15" />
 
             <!-- WinUI Control Accent Overrides -->
             <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#366EA8" />
-            <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#427EBC" />
+            <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#3B75B0" />
             <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="#2C5C8E" />
 
             <!-- Pill TabView Overrides -->
             <SolidColorBrush x:Key="TabViewBackground" Color="#151D28" />
             <SolidColorBrush x:Key="TabViewBorderBrush" Color="Transparent" />
             <SolidColorBrush x:Key="TabViewItemSeparator" Color="Transparent" />
-            <SolidColorBrush x:Key="TabViewItemHeaderBackground" Color="#202C3B" />
+            <SolidColorBrush x:Key="TabViewItemHeaderBackground" Color="#366EA8" />
             <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPointerOver" Color="#2A3A4E" />
             <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPressed" Color="#314256" />
-            <SolidColorBrush x:Key="TabViewItemHeaderBackgroundSelected" Color="#366EA8" />
-            <SolidColorBrush x:Key="TabViewItemHeaderForeground" Color="#9BAAC0" />
+            <SolidColorBrush x:Key="TabViewItemHeaderBackgroundSelected" Color="Transparent" />
+            <SolidColorBrush x:Key="TabViewItemHeaderForeground" Color="#AAB8CB" />
             <SolidColorBrush x:Key="TabViewItemHeaderForegroundPointerOver" Color="#EEF3F8" />
             <SolidColorBrush x:Key="TabViewItemHeaderForegroundPressed" Color="#EEF3F8" />
             <SolidColorBrush x:Key="TabViewItemHeaderForegroundSelected" Color="#FFFFFF" />
-            <SolidColorBrush x:Key="TabViewItemIconForeground" Color="#9BAAC0" />
+            <SolidColorBrush x:Key="TabViewItemIconForeground" Color="#AAB8CB" />
             <SolidColorBrush x:Key="TabViewItemIconForegroundPointerOver" Color="#EEF3F8" />
             <SolidColorBrush x:Key="TabViewItemIconForegroundPressed" Color="#EEF3F8" />
             <SolidColorBrush x:Key="TabViewItemIconForegroundSelected" Color="#FFFFFF" />
-            <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonForeground" Color="#9BAAC0" />
+            <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonForeground" Color="#AAB8CB" />
             <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonForegroundPointerOver" Color="#EEF3F8" />
             <SolidColorBrush x:Key="TabViewItemHeaderSelectedCloseButtonForeground" Color="#FFFFFF" />
             <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonBackgroundPointerOver" Color="#22FFFFFF" />
             <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonBackgroundPressed" Color="#33FFFFFF" />
+
+
+            <!-- WinUI aliases these with StaticResource inside its own dictionary, so overriding
+                 AccentFillColor* alone leaves them on the Windows accent. Override each one used. -->
+            <SolidColorBrush x:Key="AccentButtonBackground" Color="#366EA8" />
+            <SolidColorBrush x:Key="AccentButtonBackgroundPointerOver" Color="#3B75B0" />
+            <SolidColorBrush x:Key="AccentButtonBackgroundPressed" Color="#2C5C8E" />
+            <SolidColorBrush x:Key="ToggleButtonBackgroundChecked" Color="#366EA8" />
+            <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPointerOver" Color="#3B75B0" />
+            <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPressed" Color="#2C5C8E" />
+            <SolidColorBrush x:Key="SliderTrackValueFill" Color="#366EA8" />
+            <SolidColorBrush x:Key="SliderTrackValueFillPointerOver" Color="#3B75B0" />
+            <SolidColorBrush x:Key="SliderTrackValueFillPressed" Color="#2C5C8E" />
+            <SolidColorBrush x:Key="SliderThumbBackground" Color="#366EA8" />
+            <SolidColorBrush x:Key="SliderThumbBackgroundPointerOver" Color="#3B75B0" />
+            <SolidColorBrush x:Key="SliderThumbBackgroundPressed" Color="#2C5C8E" />
+            <SolidColorBrush x:Key="ToggleSwitchFillOn" Color="#366EA8" />
+            <SolidColorBrush x:Key="ToggleSwitchFillOnPointerOver" Color="#3B75B0" />
+            <SolidColorBrush x:Key="ToggleSwitchFillOnPressed" Color="#2C5C8E" />
+            <SolidColorBrush x:Key="ToggleSwitchStrokeOn" Color="#366EA8" />
+            <SolidColorBrush x:Key="ToggleSwitchStrokeOnPointerOver" Color="#3B75B0" />
+            <SolidColorBrush x:Key="ToggleSwitchStrokeOnPressed" Color="#2C5C8E" />
+            <SolidColorBrush x:Key="AccentButtonForeground" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="AccentButtonForegroundPointerOver" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="AccentButtonForegroundPressed" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="ToggleSwitchKnobFillOn" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPointerOver" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPressed" Color="#FFFFFF" />
+
+            <!-- TabViewItem paints a selected tab with TabViewItemHeaderBackground; idle tabs get
+                 AppTabIdleBgBrush from the implicit TabViewItem style below. -->
+            <SolidColorBrush x:Key="AppTabIdleBgBrush" Color="#202C3B" />
+            <SolidColorBrush x:Key="TabViewSelectedItemBorderBrush" Color="#366EA8" />
         </ResourceDictionary>
 
         <ResourceDictionary x:Key="Default">
@@ -149,12 +221,12 @@
 
             <!-- Typography -->
             <SolidColorBrush x:Key="AppTextPrimaryBrush" Color="#EEF3F8" />
-            <SolidColorBrush x:Key="AppTextSecondaryBrush" Color="#9BAAC0" />
-            <SolidColorBrush x:Key="AppTextMutedBrush" Color="#6D7F96" />
+            <SolidColorBrush x:Key="AppTextSecondaryBrush" Color="#AAB8CB" />
+            <SolidColorBrush x:Key="AppTextMutedBrush" Color="#96A6BC" />
 
             <!-- Ocean-Blue Accent -->
             <SolidColorBrush x:Key="AppAccentBrush" Color="#366EA8" />
-            <SolidColorBrush x:Key="AppAccentHoverBrush" Color="#427EBC" />
+            <SolidColorBrush x:Key="AppAccentHoverBrush" Color="#3B75B0" />
             <SolidColorBrush x:Key="AppAccentPressedBrush" Color="#2C5C8E" />
             <SolidColorBrush x:Key="AppAccentSoftBgBrush" Color="#1E3752" />
             <SolidColorBrush x:Key="AppAccentTextBrush" Color="#7AB8F5" />
@@ -162,35 +234,71 @@
             <!-- Interactive States -->
             <SolidColorBrush x:Key="AppHoverFillBrush" Color="#2A3A4E" />
             <SolidColorBrush x:Key="AppPressedFillBrush" Color="#32455D" />
-            <SolidColorBrush x:Key="AppDangerBrush" Color="#F87171" />
+            <SolidColorBrush x:Key="AppDangerBrush" Color="#FA9090" />
             <SolidColorBrush x:Key="AppStarActiveBrush" Color="#FACC15" />
 
             <!-- WinUI Control Accent Overrides -->
             <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#366EA8" />
-            <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#427EBC" />
+            <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#3B75B0" />
             <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="#2C5C8E" />
 
             <!-- Pill TabView Overrides -->
             <SolidColorBrush x:Key="TabViewBackground" Color="#151D28" />
             <SolidColorBrush x:Key="TabViewBorderBrush" Color="Transparent" />
             <SolidColorBrush x:Key="TabViewItemSeparator" Color="Transparent" />
-            <SolidColorBrush x:Key="TabViewItemHeaderBackground" Color="#202C3B" />
+            <SolidColorBrush x:Key="TabViewItemHeaderBackground" Color="#366EA8" />
             <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPointerOver" Color="#2A3A4E" />
             <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPressed" Color="#314256" />
-            <SolidColorBrush x:Key="TabViewItemHeaderBackgroundSelected" Color="#366EA8" />
-            <SolidColorBrush x:Key="TabViewItemHeaderForeground" Color="#9BAAC0" />
+            <SolidColorBrush x:Key="TabViewItemHeaderBackgroundSelected" Color="Transparent" />
+            <SolidColorBrush x:Key="TabViewItemHeaderForeground" Color="#AAB8CB" />
             <SolidColorBrush x:Key="TabViewItemHeaderForegroundPointerOver" Color="#EEF3F8" />
             <SolidColorBrush x:Key="TabViewItemHeaderForegroundPressed" Color="#EEF3F8" />
             <SolidColorBrush x:Key="TabViewItemHeaderForegroundSelected" Color="#FFFFFF" />
-            <SolidColorBrush x:Key="TabViewItemIconForeground" Color="#9BAAC0" />
+            <SolidColorBrush x:Key="TabViewItemIconForeground" Color="#AAB8CB" />
             <SolidColorBrush x:Key="TabViewItemIconForegroundPointerOver" Color="#EEF3F8" />
             <SolidColorBrush x:Key="TabViewItemIconForegroundPressed" Color="#EEF3F8" />
             <SolidColorBrush x:Key="TabViewItemIconForegroundSelected" Color="#FFFFFF" />
-            <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonForeground" Color="#9BAAC0" />
+            <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonForeground" Color="#AAB8CB" />
             <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonForegroundPointerOver" Color="#EEF3F8" />
             <SolidColorBrush x:Key="TabViewItemHeaderSelectedCloseButtonForeground" Color="#FFFFFF" />
             <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonBackgroundPointerOver" Color="#22FFFFFF" />
             <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonBackgroundPressed" Color="#33FFFFFF" />
+
+
+            <!-- WinUI aliases these with StaticResource inside its own dictionary, so overriding
+                 AccentFillColor* alone leaves them on the Windows accent. Override each one used. -->
+            <SolidColorBrush x:Key="AccentButtonBackground" Color="#366EA8" />
+            <SolidColorBrush x:Key="AccentButtonBackgroundPointerOver" Color="#3B75B0" />
+            <SolidColorBrush x:Key="AccentButtonBackgroundPressed" Color="#2C5C8E" />
+            <SolidColorBrush x:Key="ToggleButtonBackgroundChecked" Color="#366EA8" />
+            <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPointerOver" Color="#3B75B0" />
+            <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPressed" Color="#2C5C8E" />
+            <SolidColorBrush x:Key="SliderTrackValueFill" Color="#366EA8" />
+            <SolidColorBrush x:Key="SliderTrackValueFillPointerOver" Color="#3B75B0" />
+            <SolidColorBrush x:Key="SliderTrackValueFillPressed" Color="#2C5C8E" />
+            <SolidColorBrush x:Key="SliderThumbBackground" Color="#366EA8" />
+            <SolidColorBrush x:Key="SliderThumbBackgroundPointerOver" Color="#3B75B0" />
+            <SolidColorBrush x:Key="SliderThumbBackgroundPressed" Color="#2C5C8E" />
+            <SolidColorBrush x:Key="ToggleSwitchFillOn" Color="#366EA8" />
+            <SolidColorBrush x:Key="ToggleSwitchFillOnPointerOver" Color="#3B75B0" />
+            <SolidColorBrush x:Key="ToggleSwitchFillOnPressed" Color="#2C5C8E" />
+            <SolidColorBrush x:Key="ToggleSwitchStrokeOn" Color="#366EA8" />
+            <SolidColorBrush x:Key="ToggleSwitchStrokeOnPointerOver" Color="#3B75B0" />
+            <SolidColorBrush x:Key="ToggleSwitchStrokeOnPressed" Color="#2C5C8E" />
+            <SolidColorBrush x:Key="AccentButtonForeground" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="AccentButtonForegroundPointerOver" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="AccentButtonForegroundPressed" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="ToggleSwitchKnobFillOn" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPointerOver" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPressed" Color="#FFFFFF" />
+
+            <!-- TabViewItem paints a selected tab with TabViewItemHeaderBackground; idle tabs get
+                 AppTabIdleBgBrush from the implicit TabViewItem style below. -->
+            <SolidColorBrush x:Key="AppTabIdleBgBrush" Color="#202C3B" />
+            <SolidColorBrush x:Key="TabViewSelectedItemBorderBrush" Color="#366EA8" />
         </ResourceDictionary>
     </ResourceDictionary.ThemeDictionaries>
 
@@ -202,6 +310,10 @@
     <x:Double x:Key="TabViewItemMaxWidth">210</x:Double>
     <x:Double x:Key="TabViewItemMinWidth">88</x:Double>
     <Thickness x:Key="TabViewItemHeaderPadding">12,4,10,4</Thickness>
+
+    <Style TargetType="TabViewItem">
+        <Setter Property="Background" Value="{ThemeResource AppTabIdleBgBrush}" />
+    </Style>
 
     <!-- Unified Flyout / MenuFlyout / ContentDialog styles -->
     <Style x:Key="UnifiedFlyoutPresenterStyle" TargetType="FlyoutPresenter">

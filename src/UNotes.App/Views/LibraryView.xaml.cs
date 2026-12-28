@@ -506,7 +506,9 @@ public sealed partial class LibraryView : UserControl
             {
                 Glyph = "\uE735",
                 FontSize = 14,
-                Foreground = ThemeHelper.GetBrush(this, "AppStarActiveBrush"),
+                Foreground = WcagContrastRatio(coverColor, FavoriteStarColor) >= 3.0
+                    ? new SolidColorBrush(FavoriteStarColor)
+                    : titleBrush,
                 VerticalAlignment = VerticalAlignment.Center
             });
         }
@@ -907,6 +909,9 @@ public sealed partial class LibraryView : UserControl
         double darker = Math.Min(la, lb);
         return (lighter + 0.05) / (darker + 0.05);
     }
+
+    // Covers keep their color in both themes, so the star is checked against the cover, not the theme.
+    private static readonly Color FavoriteStarColor = Color.FromArgb(255, 250, 204, 21); // #FACC15
 
     private static Color ArgbToColor(uint argb) => Color.FromArgb(
         (byte)((argb >> 24) & 0xFF),

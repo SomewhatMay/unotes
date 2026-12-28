@@ -54,7 +54,7 @@ public static class ThemeHelper
             if (dark)
             {
                 var fg = Color.FromArgb(255, 238, 243, 248);      // #EEF3F8
-                var muted = Color.FromArgb(255, 109, 127, 150);   // #6D7F96
+                var muted = Color.FromArgb(255, 150, 166, 188);   // #96A6BC
                 var hoverBg = Color.FromArgb(255, 42, 58, 78);    // #2A3A4E
                 var pressBg = Color.FromArgb(255, 50, 69, 93);    // #32455D
 
@@ -74,7 +74,7 @@ public static class ThemeHelper
             else
             {
                 var fg = Color.FromArgb(255, 21, 34, 50);         // #152232
-                var muted = Color.FromArgb(255, 124, 142, 160);   // #7C8EA0
+                var muted = Color.FromArgb(255, 88, 107, 127);    // #586B7F
                 var hoverBg = Color.FromArgb(255, 226, 236, 245); // #E2ECF5
                 var pressBg = Color.FromArgb(255, 214, 228, 240); // #D6E4F0
 

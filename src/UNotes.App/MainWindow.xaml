@@ -168,8 +168,7 @@
                                     VerticalAlignment="Center" />
                                 <Button
                                     HorizontalAlignment="Right"
-                                    Background="{ThemeResource AppAccentBrush}"
-                                    Foreground="White"
+                                    Style="{StaticResource AccentButtonStyle}"
                                     BorderThickness="0"
                                     CornerRadius="8"
                                     Padding="12,6"
