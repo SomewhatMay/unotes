@@ -556,8 +556,8 @@ public sealed class UndoRedoManager
 }
 
 /// <summary>
-/// Crash-safe SQLite WAL persistence with full Library schema (folders, notebooks, pages,
-/// strokes with page_id, FTS5 fts_documents), soft-delete Trash, Favorites, Bookmarks,
+/// Crash-safe write-ahead-log persistence with full Library schema (folders, notebooks, pages,
+/// strokes with page_id, full-text fts_documents), soft-delete Trash, Favorites, Bookmarks,
 /// multi-page operations, and automatic startup migration from Phase 1 schema.
 /// </summary>
 public sealed class SqliteStore : IDisposable
@@ -2711,7 +2711,7 @@ public sealed class SqliteStore : IDisposable
     }
 
     // -------------------------------------------------------------------------
-    // FTS5 Search (Documents + Offline Handwriting OCR)
+    // Full-text search (Documents + Offline Handwriting OCR)
     // -------------------------------------------------------------------------
 
     public void UpsertHandwritingIndex(Guid notebookId, Guid pageId, string recognizedText)

@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.UI.Dispatching;
@@ -8,10 +9,13 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using UNotes.App.Views;
 using UNotes.Core.Benchmarks;
 using UNotes.Core.Model;
 using UNotes.Core.Settings;
+using UNotes.Core.Updates;
+using UNotes.App.Services;
 using UNotes.Core.Storage;
 using Windows.System;
 using Windows.UI;
@@ -28,13 +32,14 @@ public sealed partial class MainWindow : Window
     private bool _isDraggingSplitter;
     private bool _isHoveringSplitter;
     private bool _isFullScreen;
-    private bool _splitViewLoaded;
+    private bool _splitViewReady;
     private double _lastTitleBarLeftInset = -1;
     private double _lastTitleBarRightInset = -1;
     private bool? _lastTitleBarSplitOpen;
     private AppSettings _settings;
+    private AppThemeMode? _themeOverride;
     private bool _diagnosticsStarted;
-    private bool _hasActivated;
+    private bool _hasActivated = HiddenWindow.Requested; // a hidden window is never activated
     private bool _hasLibraryLoaded;
     private readonly TaskCompletionSource<double> _launchReadyTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -52,7 +57,13 @@ public sealed partial class MainWindow : Window
         _options = options;
         InitializeComponent();
 
-        // Chrome-style continuous title bar merged with the TabView tab strip
+        try
+        {
+            AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "unotes.ico"));
+        }
+        catch { }
+
+        // Continuous title bar merged with the TabView tab strip
         ExtendsContentIntoTitleBar = true;
         try
         {
@@ -72,17 +83,21 @@ public sealed partial class MainWindow : Window
         else
         {
             AppSettings.MigrateLegacyDataIfNeeded();
-            string appData = Path.Combine(
-                AppSettings.DefaultDataDirectory,
-                "library.db");
-            _store = new SqliteStore(appData, synchronousFull: true);
+            _store = new SqliteStore(AppSettings.LibraryPath, synchronousFull: true);
         }
 
         _settings = IsAutomatedDiagnosticsLaunch ? new AppSettings() : AppSettings.Load();
+        if (_settings.UpdateChannel == null && AppUpdateService.BuildChannel != UpdateChannel.Stable && !IsAutomatedDiagnosticsLaunch)
+        {
+            // Installed from a pre-release Setup.exe: stay on that channel once a stable build supersedes it.
+            _settings.UpdateChannel = AppUpdateService.BuildChannel;
+            _settings.Save();
+        }
+        _themeOverride = _options.ThemeOverride;
         ApplyCurrentTheme();
         RootSplitGrid.ActualThemeChanged += (_, _) =>
         {
-            ThemeHelper.SyncTitleBar(this, ThemeHelper.IsDark(RootSplitGrid, _settings.ThemeMode));
+            ThemeHelper.SyncTitleBar(this, ThemeHelper.IsDark(RootSplitGrid, EffectiveThemeMode));
             PushCanvasBackdropToAllWorkspaces();
             UpdateSplitterVisuals();
             if (IsSplitViewVisible) RefreshSplitChooserList();
@@ -96,6 +111,7 @@ public sealed partial class MainWindow : Window
         LibraryViewControl.NotebookTrashed += CloseTabIfOpen;
         LibraryViewControl.SettingsRequested += OpenSettingsDialogAsync;
 
+        MainTabView.Loaded += (_, _) => StyleTabStrip(MainTabView);
         MainTabView.Loaded += OnMainTabViewLoaded;
         MainTabView.BringIntoViewRequested += (_, e) => e.Handled = true;
         Activated += OnWindowActivated;
@@ -105,15 +121,19 @@ public sealed partial class MainWindow : Window
         Content.KeyUp += OnKeyUp;
     }
 
+    public UpdateChannel SelectedUpdateChannel => _settings.UpdateChannel ?? AppUpdateService.BuildChannel;
+
+    private AppThemeMode EffectiveThemeMode => _themeOverride ?? _settings.ThemeMode;
+
     private void ApplyCurrentTheme()
     {
-        ThemeHelper.ApplyTheme(this, RootSplitGrid, _settings.ThemeMode);
+        ThemeHelper.ApplyTheme(this, RootSplitGrid, EffectiveThemeMode);
         PushCanvasBackdropToAllWorkspaces();
     }
 
     private void PushCanvasBackdropToAllWorkspaces()
     {
-        uint argb = ThemeHelper.GetCanvasBackdropArgb(RootSplitGrid, _settings.ThemeMode);
+        uint argb = ThemeHelper.GetCanvasBackdropArgb(RootSplitGrid, EffectiveThemeMode);
         foreach (var tab in _openTabs.Values)
         {
             if (tab.Content is WorkspaceView ws) ws.ApplyCanvasBackdropColor(argb);
@@ -147,6 +167,13 @@ public sealed partial class MainWindow : Window
         if (IsAutomatedDiagnosticsLaunch || !string.IsNullOrWhiteSpace(_options.OpenPdfPath))
         {
             _diagnosticsStarted = true;
+            try
+            {
+                await _launchReadyTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            catch (TimeoutException) { }
+            await WaitForUiIdleAsync();
+
             var doc = _store.CreateNotebook(new NotebookModel
             {
                 Title = "Workspace Benchmark",
@@ -211,6 +238,10 @@ public sealed partial class MainWindow : Window
         ThemeHelper.StyleDialog(dlg, RootSplitGrid);
         if (await dlg.ShowAsync() == ContentDialogResult.Primary)
         {
+            if (dlg.ResultSettings.ThemeMode != _settings.ThemeMode)
+            {
+                _themeOverride = null;
+            }
             _settings = dlg.ResultSettings;
             if (!IsAutomatedDiagnosticsLaunch)
             {
@@ -226,6 +257,7 @@ public sealed partial class MainWindow : Window
             {
                 if (tab.Content is WorkspaceView ws) ws.ApplySettings(_settings);
             }
+            PushCanvasBackdropToAllWorkspaces();
         }
     }
 
@@ -246,6 +278,7 @@ public sealed partial class MainWindow : Window
         {
             if (tab.Content is WorkspaceView ws) ws.ApplySettings(_settings);
         }
+        PushCanvasBackdropToAllWorkspaces();
     }
 
     private void OpenNotebookInTab(Guid documentId)
@@ -394,15 +427,25 @@ public sealed partial class MainWindow : Window
     // Symmetric Dual-Pane Split View (Full TabView + Embedded Document Chooser)
     // -------------------------------------------------------------------------
 
-    private bool IsSplitViewVisible => _splitViewLoaded && SplitViewPane?.Visibility == Visibility.Visible;
+    private bool IsSplitViewVisible => _splitViewReady && SplitViewPane?.Visibility == Visibility.Visible;
 
-    private void EnsureSplitViewLoaded()
+    private void EnsureSplitViewReady()
     {
-        if (_splitViewLoaded) return;
-        RootSplitGrid.FindName(nameof(SplitViewSplitter));
-        RootSplitGrid.FindName(nameof(SplitViewPane));
+        if (_splitViewReady) return;
         SplitTabView.BringIntoViewRequested += (_, e) => e.Handled = true;
-        _splitViewLoaded = true;
+        Motion.AnimateVisibility(SplitViewPane, new Vector2(32, 0));
+        Motion.AnimateVisibility(SplitViewSplitter);
+        _splitViewReady = true;
+    }
+
+    private static void StyleTabStrip(TabView tabView)
+    {
+        if (FindDescendantByName(tabView, "AddButton") is Button add)
+            add.Style = ThemeHelper.GetStyle("AppTabAddButtonStyle");
+
+        // The stock add animation keeps a new tab blank for about half a second. Only slide neighbors.
+        if (FindDescendantByName(tabView, "TabListView") is ItemsControl tabs)
+            tabs.ItemContainerTransitions = [new RepositionThemeTransition()];
     }
 
     private void ToggleSplitView()
@@ -421,13 +464,14 @@ public sealed partial class MainWindow : Window
 
     private void ShowSplitViewPane()
     {
-        EnsureSplitViewLoaded();
+        EnsureSplitViewReady();
         if (SplitViewPane.Visibility == Visibility.Visible) return;
         PrimaryPaneColumn.Width = new GridLength(1, GridUnitType.Star);
         SplitPaneColumn.MinWidth = 340;
         SplitPaneColumn.Width = new GridLength(1, GridUnitType.Star);
         SplitViewSplitter.Visibility = Visibility.Visible;
         SplitViewPane.Visibility = Visibility.Visible;
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => StyleTabStrip(SplitTabView)); // its template exists only after layout
         UpdateSplitterVisuals();
         UpdateTitleBarInsets();
         SetTabStripVisibility(SplitTabView, !_isFullScreen);
@@ -490,6 +534,7 @@ public sealed partial class MainWindow : Window
 
     private void RefreshSplitChooserList()
     {
+        if (!_splitViewReady) return;
         SplitChooserListHost.Children.Clear();
         string query = SplitChooserSearchBox.Text?.Trim() ?? string.Empty;
         var notebooks = _store.ListNotebooks(allActive: true);
@@ -510,7 +555,7 @@ public sealed partial class MainWindow : Window
             var card = new Border
             {
                 CornerRadius = new CornerRadius(12),
-                Padding = new Thickness(12, 10, 12, 10),
+                Padding = new Thickness(12),
                 Background = ThemeHelper.GetBrush(RootSplitGrid, "AppSurfaceElevatedBrush"),
                 BorderBrush = ThemeHelper.GetBrush(RootSplitGrid, "AppBorderHairlineBrush"),
                 BorderThickness = new Thickness(1)
@@ -537,7 +582,7 @@ public sealed partial class MainWindow : Window
             info.Children.Add(new TextBlock
             {
                 Text = nb.Title,
-                FontSize = 13.5,
+                FontSize = 14,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = ThemeHelper.GetBrush(RootSplitGrid, "AppTextPrimaryBrush"),
                 TextTrimming = TextTrimming.CharacterEllipsis
@@ -545,7 +590,7 @@ public sealed partial class MainWindow : Window
             info.Children.Add(new TextBlock
             {
                 Text = nb.PdfPath != null ? "PDF Document" : $"{nb.PageSize} · {nb.PaperTemplate}",
-                FontSize = 11.5,
+                FontSize = 12,
                 Foreground = ThemeHelper.GetBrush(RootSplitGrid, "AppTextMutedBrush")
             });
             Grid.SetColumn(info, 1);
@@ -562,6 +607,7 @@ public sealed partial class MainWindow : Window
             row.Children.Add(openIcon);
 
             card.Child = row;
+            Motion.AddCardHover(card);
             card.Tapped += (_, _) => OpenDocumentInSplitView(capturedId);
             SplitChooserListHost.Children.Add(card);
             shown++;
@@ -574,7 +620,7 @@ public sealed partial class MainWindow : Window
                 Text = string.IsNullOrEmpty(query)
                     ? "No notebooks yet. Click QuickNote above to start one."
                     : "No matching notebooks found.",
-                FontSize = 12.5,
+                FontSize = 13,
                 Foreground = ThemeHelper.GetBrush(RootSplitGrid, "AppTextMutedBrush"),
                 Margin = new Thickness(4, 12, 4, 0)
             });
@@ -592,6 +638,7 @@ public sealed partial class MainWindow : Window
 
     private void OnSplitTabSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (!_splitViewReady) return;
         SyncWorkspaceTabActiveStates();
         if (ReferenceEquals(SplitTabView.SelectedItem, SplitChooserTabItem))
         {
@@ -616,7 +663,7 @@ public sealed partial class MainWindow : Window
 
     private void CloseSplitView()
     {
-        if (!_splitViewLoaded) return;
+        if (!_splitViewReady) return;
         foreach (var tab in _splitTabs.Values.ToList())
         {
             CloseSplitTabInternal(tab);
@@ -742,8 +789,7 @@ public sealed partial class MainWindow : Window
         if (SplitViewSplitter == null || SplitViewSplitterGrip == null) return;
         bool active = _isHoveringSplitter || _isDraggingSplitter;
         SplitViewSplitter.Background = ThemeHelper.GetBrush(RootSplitGrid, active ? "AppAccentSoftBgBrush" : "AppChromeBgBrush");
-        SplitViewSplitterGrip.Width = active ? 4.0 : 3.0;
-        SplitViewSplitterGrip.Height = active ? 56.0 : 32.0;
+        SplitViewSplitterGrip.Scale = active ? new Vector3(1f, 1.5f, 1f) : Vector3.One;
         SplitViewSplitterGrip.Background = ThemeHelper.GetBrush(RootSplitGrid, active ? "AppAccentBrush" : "AppTextMutedBrush");
     }
 
@@ -927,7 +973,7 @@ public sealed partial class MainWindow : Window
                 errorCount++;
             }
 
-            // 2. Seed realistic library in ephemeral SQLite DB: 25 notebooks (23 light + 1 small 100-stroke + 1 heavy 10k-stroke)
+            // 2. Seed realistic library in ephemeral DB: 25 notebooks (23 light + 1 small 100-stroke + 1 heavy 10k-stroke)
             Guid warmupId = Guid.Empty;
             Guid smallId = Guid.Empty;
             Guid heavy10kId = Guid.Empty;
@@ -992,7 +1038,7 @@ public sealed partial class MainWindow : Window
 
             double ticksToMs = 1000.0 / Stopwatch.Frequency;
 
-            // Warm up WorkspaceView XAML/Win2D/JIT once so small vs 10k open timings are measured on equal warm footing
+            // Warm up WorkspaceView XAML/graphics/JIT once so small vs 10k open timings are measured on equal warm footing
             using (var ctsWarmup = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
             {
                 var warmupWs = OpenNotebookInTabAndReturn(warmupId, showHudByDefault: false);
@@ -1269,7 +1315,7 @@ public sealed partial class MainWindow : Window
         if (args.WindowActivationState == WindowActivationState.Deactivated)
         {
             ActiveWorkspace?.OnWindowFocusLost();
-            if (_splitViewLoaded && (SplitTabView?.SelectedItem as TabViewItem)?.Content is WorkspaceView sws)
+            if (_splitViewReady && (SplitTabView?.SelectedItem as TabViewItem)?.Content is WorkspaceView sws)
             {
                 sws.OnWindowFocusLost();
             }

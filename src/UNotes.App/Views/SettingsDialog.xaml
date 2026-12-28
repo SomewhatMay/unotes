@@ -9,44 +9,63 @@
     CloseButtonText="Cancel"
     DefaultButton="Primary">
 
-    <ScrollViewer MaxHeight="500" VerticalScrollBarVisibility="Auto" Padding="0,0,12,0">
+    <ScrollViewer MaxHeight="520" VerticalScrollBarVisibility="Auto" Margin="0,0,-16,0" Padding="0,0,16,0">
         <StackPanel Spacing="16" MinWidth="400">
             <!-- About / Version Banner -->
             <Border
-                Background="{ThemeResource AppSurfaceSubtleBrush}"
-                BorderBrush="{ThemeResource AppBorderHairlineBrush}"
+                Background="{ThemeResource AppSurfaceCardBrush}"
+                BorderBrush="{ThemeResource AppCardBorderBrush}"
                 BorderThickness="1"
                 CornerRadius="12"
-                Padding="14,10">
-                <StackPanel Spacing="6">
+                Padding="12">
+                <StackPanel Spacing="8">
                     <Grid ColumnSpacing="8">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <StackPanel Grid.Column="0" Spacing="3">
+                        <StackPanel Grid.Column="0" Spacing="4">
                             <StackPanel Orientation="Horizontal" Spacing="8">
-                                <TextBlock Text="uNotes" FontSize="15" FontWeight="SemiBold" Foreground="{ThemeResource AppTextPrimaryBrush}" />
-                                <Border Background="{ThemeResource AppAccentSoftBgBrush}" CornerRadius="6" Padding="7,1" VerticalAlignment="Center">
+                                <Border Width="20" Height="20" CornerRadius="4" VerticalAlignment="Center">
+                                    <Image Source="ms-appx:///Assets/unotes.png" Width="20" Height="20" />
+                                </Border>
+                                <TextBlock Text="uNotes" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource AppTextPrimaryBrush}" VerticalAlignment="Center" />
+                                <Border Background="{ThemeResource AppAccentSoftBgBrush}" CornerRadius="8" Padding="8,2" VerticalAlignment="Center">
                                     <TextBlock x:Name="TxtAppVersion" Text="v1.0.0" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource AppAccentTextBrush}" />
                                 </Border>
                             </StackPanel>
-                            <TextBlock Text="Hardware-accelerated WinUI 3 + Win2D ink &amp; PDF workspace." FontSize="12" Foreground="{ThemeResource AppTextSecondaryBrush}" />
+                            <TextBlock Text="Hardware-accelerated ink &amp; PDF workspace." FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource AppTextSecondaryBrush}" />
                         </StackPanel>
                         <Button
                             x:Name="BtnCheckUpdates"
                             Grid.Column="1"
                             AutomationProperties.AutomationId="BtnCheckUpdates"
                             Content="Check for Updates"
-                            CornerRadius="8"
-                            Padding="10,5"
+                            Background="{ThemeResource AppSurfaceElevatedBrush}"
+                            BorderBrush="{ThemeResource AppCardBorderBrush}"
+                            BorderThickness="1"
+                            CornerRadius="16"
+                            Height="32"
+                            Padding="12,0"
                             FontSize="12"
                             VerticalAlignment="Center"
                             Click="OnCheckUpdatesClick" />
                     </Grid>
+                    <ComboBox
+                        x:Name="CmbUpdateChannel"
+                        AutomationProperties.AutomationId="CmbUpdateChannel"
+                        Header="Update channel"
+                        HorizontalAlignment="Stretch"
+                        SelectionChanged="OnUpdateChannelChanged" />
+                    <TextBlock
+                        x:Name="TxtChannelHint"
+                        FontSize="12"
+                        Foreground="{ThemeResource AppTextSecondaryBrush}"
+                        TextWrapping="Wrap" />
                     <TextBlock
                         x:Name="TxtUpdateStatus"
-                        FontSize="11.5"
+                        AutomationProperties.AutomationId="TxtUpdateStatus"
+                        FontSize="12"
                         Foreground="{ThemeResource AppAccentTextBrush}"
                         Visibility="Collapsed"
                         TextWrapping="Wrap" />
@@ -55,13 +74,13 @@
 
             <!-- Appearance -->
             <StackPanel Spacing="8">
-                <TextBlock Text="Appearance" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource AppTextPrimaryBrush}" />
+                <TextBlock Text="Appearance" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource AppTextPrimaryBrush}" />
                 <ComboBox x:Name="CmbThemeMode" Header="Theme" HorizontalAlignment="Stretch" />
             </StackPanel>
 
             <!-- Canvas Behavior -->
             <StackPanel Spacing="8">
-                <TextBlock Text="Canvas" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource AppTextPrimaryBrush}" />
+                <TextBlock Text="Canvas" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource AppTextPrimaryBrush}" />
                 <ToggleSwitch
                     x:Name="TglAllowOutsidePageBounds"
                     Header="Allow writing outside page bounds"
@@ -69,23 +88,23 @@
                     OffContent="Restricted to page" />
             </StackPanel>
 
-            <!-- Stylus / HP Active Pen G3 Two-Button Mapping -->
+            <!-- Stylus Two-Button Mapping -->
             <StackPanel Spacing="8">
-                <TextBlock Text="Stylus Buttons (HP Active Pen G3)" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource AppTextPrimaryBrush}" />
+                <TextBlock Text="Stylus Buttons" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource AppTextPrimaryBrush}" />
                 <ComboBox x:Name="CmbPenButton1" Header="Button 1 (Upper / Barrel Button)" HorizontalAlignment="Stretch" />
                 <ComboBox x:Name="CmbPenButton2" Header="Button 2 (Closer-to-Tip / Secondary Button)" HorizontalAlignment="Stretch" />
                 <TextBlock
                     Text="Defaults: closer-to-tip button erases, upper button activates temporary Lasso, returning to your previous tool on release."
-                    FontSize="11.5"
+                    FontSize="12"
                     Foreground="{ThemeResource AppTextMutedBrush}"
                     TextWrapping="Wrap" />
             </StackPanel>
 
             <!-- Ink Engine Stabilization -->
-            <StackPanel Spacing="4">
-                <TextBlock Text="Ink Engine" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource AppTextPrimaryBrush}" />
+            <StackPanel Spacing="8">
+                <TextBlock Text="Ink Engine" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource AppTextPrimaryBrush}" />
                 <Grid>
-                    <TextBlock Text="Stroke Stabilization" FontSize="12.5" Foreground="{ThemeResource AppTextPrimaryBrush}" VerticalAlignment="Center" />
+                    <TextBlock Text="Stroke Stabilization" FontSize="13" Foreground="{ThemeResource AppTextPrimaryBrush}" VerticalAlignment="Center" />
                     <TextBlock x:Name="TxtStabilizationValue" Text="35% (Low)" FontSize="12" Foreground="{ThemeResource AppAccentTextBrush}" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center" />
                 </Grid>
                 <Slider
@@ -104,7 +123,7 @@
 
             <!-- New Notebook & QuickNote Defaults -->
             <StackPanel Spacing="8">
-                <TextBlock Text="New Notebook Defaults" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource AppTextPrimaryBrush}" />
+                <TextBlock Text="New Notebook Defaults" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource AppTextPrimaryBrush}" />
                 <ComboBox x:Name="CmbDefaultTemplate" Header="Default Paper Template" HorizontalAlignment="Stretch" />
                 <ComboBox x:Name="CmbDefaultPaperColor" Header="Default Paper Color" HorizontalAlignment="Stretch" />
                 <ComboBox x:Name="CmbDefaultPageSize" Header="Default Page Size" HorizontalAlignment="Stretch" />
@@ -113,7 +132,7 @@
 
             <!-- Workspace Preferences -->
             <StackPanel Spacing="8">
-                <TextBlock Text="Workspace" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource AppTextPrimaryBrush}" />
+                <TextBlock Text="Workspace" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource AppTextPrimaryBrush}" />
                 <ToggleSwitch
                     x:Name="TglDefaultZoomAutoAdvance"
                     Header="Zoom Window Auto-Advance"
@@ -127,30 +146,29 @@
             </StackPanel>
 
             <!-- Reset All Settings (inline row matching other settings) -->
-            <Border Height="1" Background="{ThemeResource AppBorderHairlineBrush}" Margin="0,4,0,0" />
+            <Border Height="1" Background="{ThemeResource AppBorderHairlineBrush}" />
             <Grid ColumnSpacing="12">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
-                    <TextBlock Text="Reset Settings" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource AppTextPrimaryBrush}" />
-                    <TextBlock Text="Restore theme, stylus buttons, ink engine, defaults, and favorite pens." FontSize="11.5" Foreground="{ThemeResource AppTextMutedBrush}" TextWrapping="Wrap" />
+                    <TextBlock Text="Reset Settings" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource AppTextPrimaryBrush}" />
+                    <TextBlock Text="Restore theme, stylus buttons, ink engine, defaults, and favorite pens." FontSize="12" Foreground="{ThemeResource AppTextMutedBrush}" TextWrapping="Wrap" />
                 </StackPanel>
                 <Button
                     x:Name="BtnResetSettings"
                     Grid.Column="1"
                     AutomationProperties.AutomationId="BtnResetSettings"
-                    Foreground="White"
-                    Background="{ThemeResource AppDangerBrush}"
-                    BorderThickness="0"
-                    CornerRadius="8"
-                    Padding="12,6"
+                    Foreground="{ThemeResource AppDangerBrush}"
+                    CornerRadius="16"
+                    Height="32"
+                            Padding="12,0"
                     VerticalAlignment="Center"
                     Click="OnResetAllSettingsClick">
-                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                         <FontIcon Glyph="&#xE72C;" FontSize="12" />
-                        <TextBlock Text="Reset All Settings" FontSize="12.5" FontWeight="SemiBold" />
+                        <TextBlock Text="Reset All Settings" FontSize="13" FontWeight="SemiBold" />
                     </StackPanel>
                 </Button>
             </Grid>

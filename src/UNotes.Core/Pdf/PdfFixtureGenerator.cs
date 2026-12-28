@@ -86,7 +86,7 @@ public static class PdfFixtureGenerator
                 $"/F1 12 Tf\n" +
                 $"(UniqueMarker_PAGE_{pageNum:D4} Section_{(i / Math.Max(1, chapterInterval)) + 1}) Tj\n" +
                 $"0 -24 Td\n" +
-                $"(Hardware ink engine PDFium lazy tile rasterization and FTS5 verification.) Tj\n" +
+                $"(Hardware ink engine lazy tile rasterization and full-text verification.) Tj\n" +
                 $"ET\n" +
                 $"0.85 0.88 0.94 RG 1 w 72 640 m 540 640 l S\n";
 

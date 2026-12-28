@@ -35,9 +35,8 @@ public sealed record PdfLinkItem(
     string? Uri);
 
 /// <summary>
-/// Strict single-thread serialized PDFium worker.
-/// All calls into pdfium.dll execute on a single dedicated background thread, keeping the
-/// UI and Win2D render threads completely free of synchronous PDF work.
+/// Serialized PDF worker. Each document has its own background thread, keeping the UI and
+/// render threads free of PDF work, and a process-wide lock allows one PDF engine call at a time.
 /// Supports cancelable viewport-generation tile rasterization.
 /// </summary>
 public sealed class PdfService : IDisposable
@@ -62,21 +61,18 @@ public sealed class PdfService : IDisposable
         _workerThread = new Thread(WorkerLoop)
         {
             IsBackground = true,
-            Name = "UNotes.PdfiumWorker"
+            Name = "UNotes.PdfWorker"
         };
         _workerThread.Start();
 
-        // Initialize PDFium on the worker thread
+        // Initialize the PDF engine on the worker thread
         RunOnWorkerAsync(() =>
         {
-            lock (s_libLock)
+            if (s_libRefCount == 0)
             {
-                if (s_libRefCount == 0)
-                {
-                    fpdfview.FPDF_InitLibrary();
-                }
-                s_libRefCount++;
+                fpdfview.FPDF_InitLibrary();
             }
+            s_libRefCount++;
             return true;
         }, CancellationToken.None).GetAwaiter().GetResult();
     }
@@ -93,7 +89,7 @@ public sealed class PdfService : IDisposable
 
             var doc = fpdfview.FPDF_LoadDocument(pdfPath, null);
             if (doc == null || doc.__Instance == IntPtr.Zero)
-                throw new InvalidOperationException($"PDFium failed to open '{pdfPath}'.");
+                throw new InvalidOperationException($"The PDF engine failed to open '{pdfPath}'.");
 
             _document = doc;
             _filePath = pdfPath;
@@ -268,10 +264,10 @@ public sealed class PdfService : IDisposable
                 int startPos = 0;
                 IntPtr linkPtr = IntPtr.Zero;
 
-                while (NativePdfiumLinks.FPDFLink_Enumerate(pagePtr, ref startPos, out linkPtr) != 0 &&
+                while (NativePdfLinks.FPDFLink_Enumerate(pagePtr, ref startPos, out linkPtr) != 0 &&
                        linkPtr != IntPtr.Zero)
                 {
-                    if (NativePdfiumLinks.FPDFLink_GetAnnotRect(linkPtr, out var rect) == 0)
+                    if (NativePdfLinks.FPDFLink_GetAnnotRect(linkPtr, out var rect) == 0)
                         continue;
 
                     var bounds = RectD.FromMinMax(
@@ -283,33 +279,33 @@ public sealed class PdfService : IDisposable
                     int? destPage = null;
                     string? uri = null;
 
-                    IntPtr destPtr = NativePdfiumLinks.FPDFLink_GetDest(docPtr, linkPtr);
+                    IntPtr destPtr = NativePdfLinks.FPDFLink_GetDest(docPtr, linkPtr);
                     if (destPtr != IntPtr.Zero)
                     {
-                        int pIdx = NativePdfiumLinks.FPDFDest_GetDestPageIndex(docPtr, destPtr);
+                        int pIdx = NativePdfLinks.FPDFDest_GetDestPageIndex(docPtr, destPtr);
                         if (pIdx >= 0) destPage = pIdx;
                     }
 
-                    IntPtr actionPtr = NativePdfiumLinks.FPDFLink_GetAction(linkPtr);
+                    IntPtr actionPtr = NativePdfLinks.FPDFLink_GetAction(linkPtr);
                     if (actionPtr != IntPtr.Zero)
                     {
                         if (!destPage.HasValue)
                         {
-                            IntPtr actDest = NativePdfiumLinks.FPDFAction_GetDest(docPtr, actionPtr);
+                            IntPtr actDest = NativePdfLinks.FPDFAction_GetDest(docPtr, actionPtr);
                             if (actDest != IntPtr.Zero)
                             {
-                                int pIdx = NativePdfiumLinks.FPDFDest_GetDestPageIndex(docPtr, actDest);
+                                int pIdx = NativePdfLinks.FPDFDest_GetDestPageIndex(docPtr, actDest);
                                 if (pIdx >= 0) destPage = pIdx;
                             }
                         }
 
-                        uint uriLen = NativePdfiumLinks.FPDFAction_GetURIPath(docPtr, actionPtr, IntPtr.Zero, 0);
+                        uint uriLen = NativePdfLinks.FPDFAction_GetURIPath(docPtr, actionPtr, IntPtr.Zero, 0);
                         if (uriLen > 1)
                         {
                             IntPtr buf = Marshal.AllocHGlobal((int)uriLen);
                             try
                             {
-                                NativePdfiumLinks.FPDFAction_GetURIPath(docPtr, actionPtr, buf, uriLen);
+                                NativePdfLinks.FPDFAction_GetURIPath(docPtr, actionPtr, buf, uriLen);
                                 var bytes = new byte[uriLen - 1];
                                 Marshal.Copy(buf, bytes, 0, bytes.Length);
                                 uri = Encoding.UTF8.GetString(bytes);
@@ -336,7 +332,7 @@ public sealed class PdfService : IDisposable
         }, ct);
     }
 
-    private static class NativePdfiumLinks
+    private static class NativePdfLinks
     {
         [StructLayout(LayoutKind.Sequential)]
         public struct FsRectF
@@ -469,7 +465,11 @@ public sealed class PdfService : IDisposable
     {
         foreach (var action in _queue.GetConsumingEnumerable())
         {
-            action();
+            // The PDF engine keeps process-wide state, so workers of different documents must take turns.
+            lock (s_libLock)
+            {
+                action();
+            }
         }
     }
 
@@ -486,14 +486,11 @@ public sealed class PdfService : IDisposable
                 try
                 {
                     CloseDocumentInternal();
-                    lock (s_libLock)
+                    s_libRefCount--;
+                    if (s_libRefCount <= 0)
                     {
-                        s_libRefCount--;
-                        if (s_libRefCount <= 0)
-                        {
-                            s_libRefCount = 0;
-                            fpdfview.FPDF_DestroyLibrary();
-                        }
+                        s_libRefCount = 0;
+                        fpdfview.FPDF_DestroyLibrary();
                     }
                 }
                 finally

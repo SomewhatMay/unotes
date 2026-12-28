@@ -1,7 +1,7 @@
 namespace UNotes.Core.Geometry;
 
 /// <summary>
-/// GoodNotes-style Laser Pointer Trail state: while the pointer is held down, the entire trail
+/// Laser Pointer Trail state: while the pointer is held down, the entire trail
 /// renders at 100% solid opacity with zero premature fading; smooth fade-out begins only upon
 /// pointer release and clears automatically once alpha reaches zero.
 /// </summary>

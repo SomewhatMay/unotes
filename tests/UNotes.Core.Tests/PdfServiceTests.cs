@@ -14,6 +14,30 @@ public sealed class PdfServiceTests
     public PdfServiceTests(ITestOutputHelper output) => _output = output;
 
     [Fact]
+    public async Task SeveralOpenPdfs_RenderAndCloseConcurrently()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"unotes-pdf-{Guid.NewGuid():N}.pdf");
+        PdfFixtureGenerator.GenerateMultiPagePdf(path, pageCount: 40, chapterInterval: 10);
+        try
+        {
+            await Task.WhenAll(Enumerable.Range(0, 6).Select(_ => Task.Run(async () =>
+            {
+                for (int round = 0; round < 5; round++)
+                {
+                    using var pdf = new PdfService();
+                    Assert.Equal(40, (await pdf.OpenAsync(path)).PageCount);
+                    for (int page = 0; page < 40; page++)
+                        Assert.NotNull(await pdf.RenderPageBgraAsync(page, 64, 82));
+                }
+            })));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
     public async Task Pdf300Page_LazyLoad_OnDemandBgraRaster_TextExtraction_Fts5_AndVectorExport()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), $"unotes-pdf-{Guid.NewGuid():N}");
@@ -58,7 +82,7 @@ public sealed class PdfServiceTests
                 Assert.True(hasInk, $"Rendered page {pageIdx} appeared completely blank.");
             }
 
-            // 3. FPDFText extraction + char boxes + FTS5 search for page 150
+            // 3. FPDFText extraction + char boxes + full-text search for page 150
             var page150Text = await pdf.ExtractPageTextAsync(149);
             Assert.Contains("UniqueMarker_PAGE_0150", page150Text.Text);
             Assert.True(page150Text.CharBoxes.Count > 20, "Expected FPDFTextGetCharBox to return character bounding boxes.");
@@ -91,7 +115,7 @@ public sealed class PdfServiceTests
             string rawPdf = await File.ReadAllTextAsync(exportedPdf);
             Assert.Contains("/BM /Multiply", rawPdf);
 
-            // Re-open exported PDF via PDFium to verify validity & preserved selectable text
+            // Re-open exported PDF via the PDF engine to verify validity & preserved selectable text
             var exportedInfo = await pdf.OpenAsync(exportedPdf);
             Assert.Equal(1, exportedInfo.PageCount);
             var exportedText = await pdf.ExtractPageTextAsync(0);

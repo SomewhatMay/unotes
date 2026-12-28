@@ -9,7 +9,7 @@ using Windows.UI.Input.Inking.Analysis;
 namespace UNotes.App.Services;
 
 /// <summary>
-/// Offline local handwriting OCR indexer using Windows 11 WinRT InkAnalyzer.
+/// Offline local handwriting OCR indexer using the system ink analyzer.
 /// Debounced (~1.5s after stroke commits) on a low-priority background queue so it NEVER
 /// contends with RenderThread or active writing/erasing. Degrades silently if the OS/sandbox
 /// lacks a handwriting recognizer.
@@ -88,18 +88,18 @@ public sealed class HandwritingOcrService : IDisposable
             return;
         }
 
-        string recognized = await RunWinRtInkAnalyzerAsync(penStrokes, ct).ConfigureAwait(false);
+        string recognized = await RunSystemInkAnalyzerAsync(penStrokes, ct).ConfigureAwait(false);
         if (ct.IsCancellationRequested || _disposed) return;
 
         _store.UpsertHandwritingIndex(notebookId, pageId, recognized);
     }
 
-    private static async Task<string> RunWinRtInkAnalyzerAsync(IReadOnlyList<Stroke> strokes, CancellationToken ct)
+    private static async Task<string> RunSystemInkAnalyzerAsync(IReadOnlyList<Stroke> strokes, CancellationToken ct)
     {
         try
         {
             var builder = new InkStrokeBuilder();
-            var winrtStrokes = new List<InkStroke>(strokes.Count);
+            var systemStrokes = new List<InkStroke>(strokes.Count);
 
             for (int i = 0; i < strokes.Count; i++)
             {
@@ -118,13 +118,13 @@ public sealed class HandwritingOcrService : IDisposable
                 }
 
                 var inkStroke = builder.CreateStrokeFromInkPoints(inkPoints, Matrix3x2.Identity);
-                winrtStrokes.Add(inkStroke);
+                systemStrokes.Add(inkStroke);
             }
 
-            if (winrtStrokes.Count == 0) return string.Empty;
+            if (systemStrokes.Count == 0) return string.Empty;
 
             var analyzer = new InkAnalyzer();
-            analyzer.AddDataForStrokes(winrtStrokes);
+            analyzer.AddDataForStrokes(systemStrokes);
             var result = await analyzer.AnalyzeAsync().AsTask(ct).ConfigureAwait(false);
             if (result.Status != InkAnalysisStatus.Updated)
             {

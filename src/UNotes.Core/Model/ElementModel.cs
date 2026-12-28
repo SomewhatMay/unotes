@@ -2,7 +2,7 @@ namespace UNotes.Core.Model;
 
 /// <summary>
 /// A reusable sticker/diagram element (normalized strokes and/or canvas objects)
-/// persisted in SQLite and grouped by CollectionName for the Elements tray.
+/// persisted in the local database and grouped by CollectionName for the Elements tray.
 /// </summary>
 public sealed class ElementModel
 {

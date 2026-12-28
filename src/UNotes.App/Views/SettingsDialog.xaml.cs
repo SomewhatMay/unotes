@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 using UNotes.App.Services;
 using UNotes.Core.Model;
 using UNotes.Core.Settings;
+using UNotes.Core.Updates;
 using Velopack;
 
 namespace UNotes.App.Views;
@@ -17,7 +18,12 @@ public sealed partial class SettingsDialog : ContentDialog
     private static readonly PageSize[] PageSizes = Enum.GetValues<PageSize>();
 
     private readonly AppSettings _workingCopy;
+    private static readonly UpdateChannel[] Channels = Enum.GetValues<UpdateChannel>();
     private UpdateInfo? _pendingUpdate;
+    private bool _channelReady;
+    private int _checkGeneration;
+
+    private UpdateChannel SelectedChannel => Channels[Math.Clamp(CmbUpdateChannel.SelectedIndex, 0, Channels.Length - 1)];
 
     public AppSettings ResultSettings => _workingCopy;
 
@@ -31,16 +37,29 @@ public sealed partial class SettingsDialog : ContentDialog
         if (_pendingUpdate != null)
         {
             string ver = _pendingUpdate.TargetFullRelease.Version.ToString();
-            BtnCheckUpdates.Content = $"Update to v{ver}";
+            BtnCheckUpdates.Content = AppUpdateService.DescribeAction(_pendingUpdate);
             TxtUpdateStatus.Text = $"Update v{ver} is ready to install.";
             TxtUpdateStatus.Visibility = Visibility.Visible;
         }
+
+        foreach (var channel in Channels)
+        {
+            CmbUpdateChannel.Items.Add(channel switch
+            {
+                UpdateChannel.Beta => "Beta (Early access)",
+                UpdateChannel.Nightly => "Nightly (Latest changes)",
+                _ => "Stable (Recommended)"
+            });
+        }
+        CmbUpdateChannel.SelectedIndex = Array.IndexOf(Channels, current.UpdateChannel ?? AppUpdateService.BuildChannel);
+        UpdateChannelHint();
+        _channelReady = true;
 
         foreach (var tm in ThemeModes)
         {
             string label = tm switch
             {
-                AppThemeMode.System => "System (Follow Windows)",
+                AppThemeMode.System => "System",
                 AppThemeMode.Light => "Light",
                 AppThemeMode.Dark => "Dark",
                 _ => tm.ToString()
@@ -141,6 +160,8 @@ public sealed partial class SettingsDialog : ContentDialog
             if (_pendingUpdate != null)
             {
                 string ver = _pendingUpdate.TargetFullRelease.Version.ToString();
+                CmbUpdateChannel.IsEnabled = false;
+                PersistSelectedChannel();
                 TxtUpdateStatus.Text = $"Downloading v{ver}...";
                 await AppUpdateService.DownloadAndRestartAsync(_pendingUpdate, pct =>
                 {
@@ -152,15 +173,7 @@ public sealed partial class SettingsDialog : ContentDialog
                 return;
             }
 
-            TxtUpdateStatus.Text = "Checking GitHub Releases...";
-            var result = await AppUpdateService.CheckForUpdatesAsync();
-            TxtUpdateStatus.Text = result.StatusMessage;
-
-            if (result.UpdateAvailable && result.UpdateInfo != null)
-            {
-                _pendingUpdate = result.UpdateInfo;
-                BtnCheckUpdates.Content = $"Update to v{result.TargetVersion}";
-            }
+            await CheckSelectedChannelAsync();
         }
         catch (Exception ex)
         {
@@ -169,11 +182,54 @@ public sealed partial class SettingsDialog : ContentDialog
         finally
         {
             BtnCheckUpdates.IsEnabled = true;
+            CmbUpdateChannel.IsEnabled = true;
         }
+    }
+
+    private void UpdateChannelHint() => TxtChannelHint.Text = SelectedChannel switch
+    {
+        UpdateChannel.Beta => "Finished features, still being tested. Your library is backed up before each install.",
+        UpdateChannel.Nightly => "Built automatically from the newest code and may break. Your library is backed up before each install.",
+        _ => "Tested releases only."
+    };
+
+    private async void OnUpdateChannelChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_channelReady) return;
+        UpdateChannelHint();
+        await CheckSelectedChannelAsync();
+    }
+
+    private async Task CheckSelectedChannelAsync()
+    {
+        int generation = ++_checkGeneration;
+        _pendingUpdate = null;
+        BtnCheckUpdates.Content = "Check for Updates";
+        TxtUpdateStatus.Visibility = Visibility.Visible;
+        TxtUpdateStatus.Text = "Checking for updates...";
+
+        var result = await AppUpdateService.CheckForUpdatesAsync(SelectedChannel);
+        if (generation != _checkGeneration) return; // A newer channel choice superseded this check.
+
+        TxtUpdateStatus.Text = result.StatusMessage;
+        if (result.UpdateInfo != null)
+        {
+            _pendingUpdate = result.UpdateInfo;
+            BtnCheckUpdates.Content = AppUpdateService.DescribeAction(result.UpdateInfo);
+        }
+    }
+
+    /// <summary>Installing restarts the app without Save, so the channel is stored on its own first.</summary>
+    private void PersistSelectedChannel()
+    {
+        var saved = AppSettings.Load();
+        saved.UpdateChannel = SelectedChannel;
+        saved.Save();
     }
 
     private void OnPrimaryButtonClick(ContentDialog sender, ContentDialogButtonClickEventArgs args)
     {
+        _workingCopy.UpdateChannel = SelectedChannel;
         _workingCopy.ThemeMode = ThemeModes[Math.Clamp(CmbThemeMode.SelectedIndex, 0, ThemeModes.Length - 1)];
         _workingCopy.AllowWritingOutsidePageBounds = TglAllowOutsidePageBounds.IsOn;
         _workingCopy.PenButton1Action = PenActions[Math.Clamp(CmbPenButton1.SelectedIndex, 0, PenActions.Length - 1)];

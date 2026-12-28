@@ -121,7 +121,7 @@ public sealed class RenderThread : IDisposable
     private bool _zoomWindowEnabled;
     private bool _zoomAutoAdvance = true;
 
-    // On-screen Ruler & Protractor state (Pixlr-style global angle-guide projection)
+    // On-screen Ruler & Protractor state (global angle-guide projection)
     private readonly RulerState _ruler = new();
     private RulerDragMode _rulerDragMode = RulerDragMode.None;
     private uint? _rulerDragPointerId;
@@ -193,7 +193,7 @@ public sealed class RenderThread : IDisposable
     private float _tapeStartScreenY;
     private CanvasObject? _tapePreview;
 
-    // Laser pointer state (GoodNotes-style: 100% solid while pressed, 900ms fade only after release)
+    // Laser pointer state (100% solid while pressed, 900ms fade only after release)
     private bool _laserDotActive;
     private (double X, double Y) _laserDotWorld;
     private readonly LaserTrailState _laserTrailState = new(fadeDurationMs: 900.0);
@@ -1452,7 +1452,7 @@ public sealed class RenderThread : IDisposable
 
     private void ApplyArbitratedAction(in ArbitratedAction action)
     {
-        // Route temporary Pen Button 2 overrides (e.g. OneNote-style Lasso while held) & non-Ink tools
+        // Route temporary Pen Button 2 overrides (e.g. Lasso while held) & non-Ink tools
         if (action.Kind is ArbiterActionKind.DrawStart or ArbiterActionKind.DrawMove or ArbiterActionKind.DrawEnd or ArbiterActionKind.DrawCancel)
         {
             if (action.PenOverride == PenButtonAction.Lasso)
@@ -1673,7 +1673,7 @@ public sealed class RenderThread : IDisposable
                     Guid? pageId = _pages.FirstOrDefault(p => p.PageIndex == committed.PageIndex)?.PageId;
                     OnStrokeCommitted?.Invoke(committed.Clone(isDeleted: false), pageId);
 
-                    // GoodNotes Zoom Window Auto-Advance
+                    // Zoom Window Auto-Advance
                     if (_zoomWindowEnabled && _zoomAutoAdvance && committed.Points.Length > 0)
                     {
                         var (endX, endY) = committed.GetWorldXY(committed.Points.Length - 1);

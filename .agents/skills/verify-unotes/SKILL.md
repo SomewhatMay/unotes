@@ -1,11 +1,11 @@
 ---
 name: verify-unotes
-description: Build, test, benchmark, and smoke-verify the uNotes WinUI 3 + Win2D + PDFium + SQLite ink engine on Windows 11.
+description: Build, test, benchmark, and smoke-verify the uNotes app and ink engine on Windows 11.
 ---
 
 # Verify uNotes
 
-Entry point for verifying **uNotes** (`uNotes.sln`, unpackaged WinUI 3 `win-x64` app + `UNotes.Core` engine).
+Entry point for verifying **uNotes** (`uNotes.sln`, unpackaged `win-x64` app + `UNotes.Core` engine).
 
 ## Doctor
 
@@ -28,11 +28,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .agents/skills/verify-unotes
 
 Feature verification guides live in `features/`:
 - [Ink, Erase & Infinite Canvas](features/ink-and-erase.md) — 10k-stroke Stroke/Precision/Highlighter-Only erase benchmarks, dirty tile localization, infinite canvas ±50k precision, bounded LRU VRAM cache.
-- [PDF & SQLite Storage](features/pdf-and-storage.md) — 300-page PDF lazy load, on-demand BGRA rasterization, `FPDFText` extraction, vector PDF export, SQLite WAL incremental persistence, undo/redo, crash recovery, FTS5 search.
+- [PDF & Local Storage](features/pdf-and-storage.md) — 300-page PDF lazy load, on-demand BGRA rasterization, `FPDFText` extraction, vector PDF export, incremental persistence, undo/redo, crash recovery, full-text search.
 - [Library, Tabs & Workspace Toolbar](features/library-and-workspace.md) — Nested folders, notebooks, QuickNote, Favorites, Trash, multi-doc `TabView`, multi-page sidebar, Brush/Pencil/Straight-Line Highlighter, Read-Only mode, Zoom Window Auto-Advance.
-- [Shapes, Lasso, Media & Multi-Page PDF](features/shapes-lasso-media-pdf.md) — Hold-to-Snap & Shapes (+ Fill), Freehand Lasso (selective filters, move/scale/rotate/recolor/copy/paste), Images (+ Crop), DirectWrite TextBoxes, Study Tape, Laser Pointer (Dot/Trail), multi-page PDF LRU streaming, native PDF text selection & hyperlinks.
+- [Shapes, Lasso, Media & Multi-Page PDF](features/shapes-lasso-media-pdf.md) — Hold-to-Snap & Shapes (+ Fill), Freehand Lasso (selective filters, move/scale/rotate/recolor/copy/paste), Images (+ Crop), TextBoxes, Study Tape, Laser Pointer (Dot/Trail), multi-page PDF LRU streaming, native PDF text selection & hyperlinks.
 - [Pro Features](features/pro-features.md) — Favorite Pen Slots, Smart Ink Gestures (Scribble-to-Erase & Circle-to-Lasso), On-Screen Ruler & Protractor, Elements Tray, Side-by-Side Split View, Offline Handwriting OCR Search (`fts_handwriting`).
-- [App Smoke, Overlay & Device-Lost](features/app-smoke.md) — Unpackaged `UNotes.App.exe` launch, `CanvasSwapChainPanel`, independent input, floating Acrylic toolbar `AutomationId`s, Zoom Window, `--simulate-device-lost` recovery, diagnostics JSON.
+- [App Smoke, Overlay & Device-Lost](features/app-smoke.md) — Unpackaged `UNotes.App.exe` launch, `CanvasSwapChainPanel`, independent input, floating toolbar `AutomationId`s, Zoom Window, `--simulate-device-lost` recovery, diagnostics JSON.
 
 ## Cleanup
 

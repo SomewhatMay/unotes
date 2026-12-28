@@ -7,7 +7,7 @@ BundleArtifacts/
 TestResults/
 *.trx
 
-# Visual Studio / Rider / VS Code
+# IDEs
 .vs/
 .idea/
 *.user
@@ -16,7 +16,7 @@ TestResults/
 *.sln.docstates
 *.cache
 
-# SQLite transient files
+# Database transient files
 *.db-wal
 *.db-shm
 *.db-journal

@@ -245,7 +245,7 @@ public sealed class Phase3Tests
                 elementId = elem.Id;
                 store.SaveElement(elem);
 
-                // 2. Handwriting FTS5 index
+                // 2. Handwriting full-text index
                 store.UpsertHandwritingIndex(nbId, pageId, "Thermodynamics entropy conservation equation");
             }
 
@@ -272,7 +272,7 @@ public sealed class Phase3Tests
                 reopened.DeleteElement(elementId);
                 Assert.Empty(reopened.ListElements("Physics"));
 
-                // Search offline handwriting FTS5 index
+                // Search offline handwriting full-text index
                 var hits = reopened.Search("Thermodynamics");
                 Assert.Single(hits);
                 Assert.Equal(nbId, hits[0].DocumentId);

@@ -3,7 +3,7 @@ using UNotes.Core.Model;
 namespace UNotes.Core.Geometry;
 
 /// <summary>
-/// Recognizes GoodNotes-style Smart Ink Gestures:
+/// Recognizes Smart Ink Gestures:
 /// - Scribble-to-Erase (2-stage cursive-safe):
 ///   Stage A (shape): PCA major-axis oscillation, netDisp/pathLen &lt; 0.30, pathLen/majorSpan &gt;= 3.0,
 ///     &gt;= 4 major reversals &amp;&amp; &gt;= 4 sharp 130-deg smoothed reversals, AND

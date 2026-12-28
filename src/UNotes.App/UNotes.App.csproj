@@ -20,6 +20,7 @@
     <Version>1.0.2</Version>
     <AssemblyTitle>uNotes</AssemblyTitle>
     <Product>uNotes</Product>
+    <ApplicationIcon>Assets\unotes.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
@@ -35,5 +36,6 @@
 
   <ItemGroup>
     <Manifest Include="$(ApplicationManifest)" />
+    <Content Include="Assets\**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
