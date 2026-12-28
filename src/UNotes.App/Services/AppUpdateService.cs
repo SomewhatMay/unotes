@@ -23,6 +23,13 @@ public static class AppUpdateService
     private static volatile bool _velopackInitialized;
     private static UpdateInfo? _cachedUpdate;
 
+    // Velopack allows one download at a time and throws otherwise, so an install requested
+    // during the startup download waits for it, or cancels it when it is for another version.
+    private static readonly SemaphoreSlim _downloadGate = new(1, 1);
+    private static readonly CancellationTokenSource _backgroundCancel = new();
+    private static volatile string? _backgroundVersion;
+    private static volatile Action<int>? _progress;
+
     public static UpdateInfo? CachedUpdate => _cachedUpdate;
 
     /// <summary>Channel this build was made for, read from the assembly so startup never loads Velopack.</summary>
@@ -153,7 +160,9 @@ public static class AppUpdateService
     public static async Task DownloadAndRestartAsync(UpdateInfo update, Action<int>? onProgress = null)
     {
         var mgr = CreateManager();
-        await mgr.DownloadUpdatesAsync(update, progress => onProgress?.Invoke(progress)).ConfigureAwait(false);
+        _progress = onProgress;
+        if (_backgroundVersion != update.TargetFullRelease.Version.ToString()) _backgroundCancel.Cancel();
+        await DownloadAsync(mgr, update, CancellationToken.None).ConfigureAwait(false);
 
         string installed = mgr.CurrentVersion?.ToString() ?? CurrentVersionDisplay;
         bool prereleaseInvolved =
@@ -165,6 +174,20 @@ public static class AppUpdateService
         }
         string[]? restartArgs = AppSettings.DataDirectoryOverride is { } dataDir ? ["--data-dir", dataDir] : null;
         mgr.ApplyUpdatesAndRestart(update, restartArgs);
+    }
+
+    private static async Task DownloadAsync(UpdateManager mgr, UpdateInfo update, CancellationToken ct)
+    {
+        await _downloadGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            // Returns at once when this version is already on disk.
+            await mgr.DownloadUpdatesAsync(update, p => _progress?.Invoke(p), ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _downloadGate.Release();
+        }
     }
 
     public static void CheckInBackgroundFireAndForget(UpdateChannel channel)
@@ -181,7 +204,8 @@ public static class AppUpdateService
                 {
                     _cachedUpdate = info;
                     // Silently pre-download package in the background so installing from Settings is instant.
-                    await mgr.DownloadUpdatesAsync(info).ConfigureAwait(false);
+                    _backgroundVersion = info.TargetFullRelease.Version.ToString();
+                    await DownloadAsync(mgr, info, _backgroundCancel.Token).ConfigureAwait(false);
                 }
             }
             catch
