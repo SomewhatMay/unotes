@@ -34,13 +34,13 @@
                     Orientation="Horizontal"
                     Spacing="8"
                     VerticalAlignment="Center"
-                    Margin="14,0,10,0">
-                    <Border Width="20" Height="20" CornerRadius="5">
+                    Margin="12,0,8,0">
+                    <Border Width="20" Height="20" CornerRadius="4">
                         <Image Source="ms-appx:///Assets/unotes.png" Width="20" Height="20" />
                     </Border>
                     <TextBlock
                         Text="uNotes"
-                        FontSize="13.5"
+                        FontSize="14"
                         FontWeight="SemiBold"
                         Foreground="{ThemeResource AppTextPrimaryBrush}"
                         VerticalAlignment="Center" />
@@ -59,8 +59,6 @@
                     x:Name="LibraryTabItem"
                     AutomationProperties.AutomationId="LibraryTab"
                     Header="Library"
-                    CornerRadius="14"
-                    Margin="2,3,2,3"
                     IsClosable="False">
                     <TabViewItem.IconSource>
                         <SymbolIconSource Symbol="Library" />
@@ -73,7 +71,6 @@
         <!-- Draggable 8 DIP Split View Divider with SizeWestEast cursor & hover grip -->
         <controls:SplitterHost
             x:Name="SplitViewSplitter"
-            x:Load="False"
             Grid.Column="1"
             Width="8"
             Visibility="Collapsed"
@@ -88,18 +85,25 @@
             PointerCaptureLost="OnSplitterPointerCaptureLost">
             <Border
                 x:Name="SplitViewSplitterGrip"
-                Width="3"
+                Width="4"
                 Height="32"
                 CornerRadius="2"
+                CenterPoint="2,16,0"
                 Background="{ThemeResource AppTextMutedBrush}"
                 HorizontalAlignment="Center"
-                VerticalAlignment="Center" />
+                VerticalAlignment="Center">
+                <Border.BackgroundTransition>
+                    <BrushTransition Duration="0:0:0.15" />
+                </Border.BackgroundTransition>
+                <Border.ScaleTransition>
+                    <Vector3Transition Duration="0:0:0.15" />
+                </Border.ScaleTransition>
+            </Border>
         </controls:SplitterHost>
 
-        <!-- Symmetric Right-Pane Split View TabView -->
+        <!-- Symmetric Right-Pane Split View TabView. Not x:Load: FindName cannot realize deferred elements when the root is a Window. -->
         <Border
             x:Name="SplitViewPane"
-            x:Load="False"
             Grid.Column="2"
             Visibility="Collapsed"
             Background="{ThemeResource AppChromeBgBrush}">
@@ -127,8 +131,10 @@
                             HorizontalAlignment="Right"
                             VerticalAlignment="Center"
                             Margin="4,0,8,0"
-                            Padding="8,4"
-                            CornerRadius="8"
+                            Width="32"
+                            Height="28"
+                            Padding="0"
+                            CornerRadius="14"
                             Background="Transparent"
                             BorderThickness="0"
                             Content="✕"
@@ -142,17 +148,13 @@
                     <TabViewItem
                         x:Name="SplitChooserTabItem"
                         Header="Documents"
-                        CornerRadius="14"
-                        Margin="2,3,2,3"
                         IsClosable="False">
                         <TabViewItem.IconSource>
                             <SymbolIconSource Symbol="Library" />
                         </TabViewItem.IconSource>
                         <Border
-                            Background="{ThemeResource AppChromeBgBrush}"
-                            BorderBrush="{ThemeResource AppBorderHairlineBrush}"
-                            BorderThickness="0,1,0,0">
-                            <Grid Padding="20,16">
+                            Background="{ThemeResource AppChromeBgBrush}">
+                            <Grid Padding="16">
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
@@ -171,11 +173,13 @@
                                     Style="{StaticResource AccentButtonStyle}"
                                     BorderThickness="0"
                                     CornerRadius="8"
-                                    Padding="12,6"
+                                    Height="32"
+                                    Padding="12,0"
+                                    AutomationProperties.AutomationId="BtnSplitQuickNote"
                                     Click="OnSplitChooserQuickNoteClick">
-                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
                                         <FontIcon Glyph="&#xE945;" FontSize="12" />
-                                        <TextBlock Text="QuickNote" FontSize="12.5" FontWeight="SemiBold" />
+                                        <TextBlock Text="QuickNote" FontSize="13" FontWeight="SemiBold" />
                                     </StackPanel>
                                 </Button>
                             </Grid>
@@ -184,7 +188,13 @@
                                 x:Name="SplitChooserSearchBox"
                                 Grid.Row="1"
                                 PlaceholderText="Filter notebooks..."
-                                CornerRadius="10"
+                                Height="32"
+                                FontSize="13"
+                                Padding="12,6,8,0"
+                                Background="{ThemeResource AppSurfaceElevatedBrush}"
+                                BorderBrush="{ThemeResource AppCardBorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="16"
                                 Margin="0,0,0,12"
                                 TextChanged="OnSplitChooserSearchChanged" />
 

@@ -48,23 +48,6 @@
             <SolidColorBrush x:Key="TabViewBackground" Color="#EDF3F8" />
             <SolidColorBrush x:Key="TabViewBorderBrush" Color="Transparent" />
             <SolidColorBrush x:Key="TabViewItemSeparator" Color="Transparent" />
-            <SolidColorBrush x:Key="TabViewItemHeaderBackground" Color="#FFFFFF" />
-            <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPointerOver" Color="#D6E4F0" />
-            <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPressed" Color="#C8DAEA" />
-            <SolidColorBrush x:Key="TabViewItemHeaderBackgroundSelected" Color="Transparent" />
-            <SolidColorBrush x:Key="TabViewItemHeaderForeground" Color="#53667A" />
-            <SolidColorBrush x:Key="TabViewItemHeaderForegroundPointerOver" Color="#152232" />
-            <SolidColorBrush x:Key="TabViewItemHeaderForegroundPressed" Color="#152232" />
-            <SolidColorBrush x:Key="TabViewItemHeaderForegroundSelected" Color="#152232" />
-            <SolidColorBrush x:Key="TabViewItemIconForeground" Color="#53667A" />
-            <SolidColorBrush x:Key="TabViewItemIconForegroundPointerOver" Color="#152232" />
-            <SolidColorBrush x:Key="TabViewItemIconForegroundPressed" Color="#152232" />
-            <SolidColorBrush x:Key="TabViewItemIconForegroundSelected" Color="#152232" />
-            <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonForeground" Color="#53667A" />
-            <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonForegroundPointerOver" Color="#152232" />
-            <SolidColorBrush x:Key="TabViewItemHeaderSelectedCloseButtonForeground" Color="#152232" />
-            <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonBackgroundPointerOver" Color="#1F152232" />
-            <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonBackgroundPressed" Color="#33152232" />
 
 
             <!-- The UI framework aliases these with StaticResource inside its own dictionary, so overriding
@@ -97,10 +80,12 @@
             <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPointerOver" Color="#FFFFFF" />
             <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPressed" Color="#FFFFFF" />
 
-            <!-- TabViewItem paints a selected tab with TabViewItemHeaderBackground; idle tabs get
-                 AppTabIdleBgBrush from the implicit TabViewItem style below. -->
+            <!-- Tab pills. Idle tab text is AppTabTextBrush at 75% (see Controls.xaml). -->
             <SolidColorBrush x:Key="AppTabIdleBgBrush" Color="#E2ECF5" />
-            <SolidColorBrush x:Key="TabViewSelectedItemBorderBrush" Color="#D4E0EC" />
+            <SolidColorBrush x:Key="AppTabSelectedBgBrush" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="AppTabSelectedBorderBrush" Color="#D4E0EC" />
+            <SolidColorBrush x:Key="AppTabTextBrush" Color="#152232" />
+            <SolidColorBrush x:Key="AppControlBgBrush" Color="#FFFFFF" />
         </ResourceDictionary>
 
         <ResourceDictionary x:Key="Dark">
@@ -147,23 +132,6 @@
             <SolidColorBrush x:Key="TabViewBackground" Color="#151D28" />
             <SolidColorBrush x:Key="TabViewBorderBrush" Color="Transparent" />
             <SolidColorBrush x:Key="TabViewItemSeparator" Color="Transparent" />
-            <SolidColorBrush x:Key="TabViewItemHeaderBackground" Color="#366EA8" />
-            <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPointerOver" Color="#2A3A4E" />
-            <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPressed" Color="#314256" />
-            <SolidColorBrush x:Key="TabViewItemHeaderBackgroundSelected" Color="Transparent" />
-            <SolidColorBrush x:Key="TabViewItemHeaderForeground" Color="#AAB8CB" />
-            <SolidColorBrush x:Key="TabViewItemHeaderForegroundPointerOver" Color="#EEF3F8" />
-            <SolidColorBrush x:Key="TabViewItemHeaderForegroundPressed" Color="#EEF3F8" />
-            <SolidColorBrush x:Key="TabViewItemHeaderForegroundSelected" Color="#FFFFFF" />
-            <SolidColorBrush x:Key="TabViewItemIconForeground" Color="#AAB8CB" />
-            <SolidColorBrush x:Key="TabViewItemIconForegroundPointerOver" Color="#EEF3F8" />
-            <SolidColorBrush x:Key="TabViewItemIconForegroundPressed" Color="#EEF3F8" />
-            <SolidColorBrush x:Key="TabViewItemIconForegroundSelected" Color="#FFFFFF" />
-            <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonForeground" Color="#AAB8CB" />
-            <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonForegroundPointerOver" Color="#EEF3F8" />
-            <SolidColorBrush x:Key="TabViewItemHeaderSelectedCloseButtonForeground" Color="#FFFFFF" />
-            <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonBackgroundPointerOver" Color="#22FFFFFF" />
-            <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonBackgroundPressed" Color="#33FFFFFF" />
 
 
             <!-- The UI framework aliases these with StaticResource inside its own dictionary, so overriding
@@ -196,10 +164,12 @@
             <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPointerOver" Color="#FFFFFF" />
             <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPressed" Color="#FFFFFF" />
 
-            <!-- TabViewItem paints a selected tab with TabViewItemHeaderBackground; idle tabs get
-                 AppTabIdleBgBrush from the implicit TabViewItem style below. -->
+            <!-- Tab pills. Idle tab text is AppTabTextBrush at 75% (see Controls.xaml). -->
             <SolidColorBrush x:Key="AppTabIdleBgBrush" Color="#202C3B" />
-            <SolidColorBrush x:Key="TabViewSelectedItemBorderBrush" Color="#366EA8" />
+            <SolidColorBrush x:Key="AppTabSelectedBgBrush" Color="#366EA8" />
+            <SolidColorBrush x:Key="AppTabSelectedBorderBrush" Color="#366EA8" />
+            <SolidColorBrush x:Key="AppTabTextBrush" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="AppControlBgBrush" Color="#243244" />
         </ResourceDictionary>
 
         <ResourceDictionary x:Key="Default">
@@ -246,23 +216,6 @@
             <SolidColorBrush x:Key="TabViewBackground" Color="#151D28" />
             <SolidColorBrush x:Key="TabViewBorderBrush" Color="Transparent" />
             <SolidColorBrush x:Key="TabViewItemSeparator" Color="Transparent" />
-            <SolidColorBrush x:Key="TabViewItemHeaderBackground" Color="#366EA8" />
-            <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPointerOver" Color="#2A3A4E" />
-            <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPressed" Color="#314256" />
-            <SolidColorBrush x:Key="TabViewItemHeaderBackgroundSelected" Color="Transparent" />
-            <SolidColorBrush x:Key="TabViewItemHeaderForeground" Color="#AAB8CB" />
-            <SolidColorBrush x:Key="TabViewItemHeaderForegroundPointerOver" Color="#EEF3F8" />
-            <SolidColorBrush x:Key="TabViewItemHeaderForegroundPressed" Color="#EEF3F8" />
-            <SolidColorBrush x:Key="TabViewItemHeaderForegroundSelected" Color="#FFFFFF" />
-            <SolidColorBrush x:Key="TabViewItemIconForeground" Color="#AAB8CB" />
-            <SolidColorBrush x:Key="TabViewItemIconForegroundPointerOver" Color="#EEF3F8" />
-            <SolidColorBrush x:Key="TabViewItemIconForegroundPressed" Color="#EEF3F8" />
-            <SolidColorBrush x:Key="TabViewItemIconForegroundSelected" Color="#FFFFFF" />
-            <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonForeground" Color="#AAB8CB" />
-            <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonForegroundPointerOver" Color="#EEF3F8" />
-            <SolidColorBrush x:Key="TabViewItemHeaderSelectedCloseButtonForeground" Color="#FFFFFF" />
-            <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonBackgroundPointerOver" Color="#22FFFFFF" />
-            <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonBackgroundPressed" Color="#33FFFFFF" />
 
 
             <!-- The UI framework aliases these with StaticResource inside its own dictionary, so overriding
@@ -295,32 +248,38 @@
             <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPointerOver" Color="#FFFFFF" />
             <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPressed" Color="#FFFFFF" />
 
-            <!-- TabViewItem paints a selected tab with TabViewItemHeaderBackground; idle tabs get
-                 AppTabIdleBgBrush from the implicit TabViewItem style below. -->
+            <!-- Tab pills. Idle tab text is AppTabTextBrush at 75% (see Controls.xaml). -->
             <SolidColorBrush x:Key="AppTabIdleBgBrush" Color="#202C3B" />
-            <SolidColorBrush x:Key="TabViewSelectedItemBorderBrush" Color="#366EA8" />
+            <SolidColorBrush x:Key="AppTabSelectedBgBrush" Color="#366EA8" />
+            <SolidColorBrush x:Key="AppTabSelectedBorderBrush" Color="#366EA8" />
+            <SolidColorBrush x:Key="AppTabTextBrush" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="AppControlBgBrush" Color="#243244" />
         </ResourceDictionary>
     </ResourceDictionary.ThemeDictionaries>
 
-    <!-- Global rounded corner tokens -->
-    <CornerRadius x:Key="ControlCornerRadius">10</CornerRadius>
-    <CornerRadius x:Key="OverlayCornerRadius">14</CornerRadius>
+    <!--
+        Sizing scale (keep every view on it):
+          gaps, padding, margins  4, 8, 12, 16, 24  (2 only between a title and its subtitle)
+          corner radius           8 controls, 12 cards/flyouts/bars, 16 page surfaces, half the height for pills
+          control height          32 (28 or 24 for secondary controls inside a card or bar)
+          font size               11, 12, 13, 14, 16, 18
+    -->
+    <CornerRadius x:Key="ControlCornerRadius">8</CornerRadius>
+    <CornerRadius x:Key="OverlayCornerRadius">12</CornerRadius>
 
     <!-- Equal tab width bounds with scrollable overflow & compact pill geometry -->
     <x:Double x:Key="TabViewItemMaxWidth">210</x:Double>
+    <Thickness x:Key="TabViewHeaderPadding">2,0,0,0</Thickness>
+    <Thickness x:Key="TabViewItemAddButtonContainerPadding">4,0,0,6</Thickness>
     <x:Double x:Key="TabViewItemMinWidth">88</x:Double>
-    <Thickness x:Key="TabViewItemHeaderPadding">12,4,10,4</Thickness>
-
-    <Style TargetType="TabViewItem">
-        <Setter Property="Background" Value="{ThemeResource AppTabIdleBgBrush}" />
-    </Style>
+    <Thickness x:Key="TabViewItemHeaderPadding">12,0</Thickness>
 
     <!-- Unified Flyout / MenuFlyout / ContentDialog styles -->
     <Style x:Key="UnifiedFlyoutPresenterStyle" TargetType="FlyoutPresenter">
         <Setter Property="Background" Value="{ThemeResource AppFlyoutBgBrush}" />
         <Setter Property="BorderBrush" Value="{ThemeResource AppCardBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="CornerRadius" Value="14" />
+        <Setter Property="CornerRadius" Value="12" />
         <Setter Property="Padding" Value="12" />
     </Style>
 
@@ -328,7 +287,7 @@
         <Setter Property="Background" Value="{ThemeResource AppFlyoutBgBrush}" />
         <Setter Property="BorderBrush" Value="{ThemeResource AppCardBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="CornerRadius" Value="14" />
+        <Setter Property="CornerRadius" Value="12" />
         <Setter Property="Padding" Value="4" />
     </Style>
 

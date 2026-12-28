@@ -78,7 +78,8 @@ public partial class App : Application
         }
         _window = new MainWindow(options);
         MainWindowInstance = _window;
-        _window.Activate();
+        if (HiddenWindow.Requested) HiddenWindow.Show(_window);
+        else _window.Activate();
 
         if (!options.ExitAfterDiagnostics && !options.Benchmark && !options.SwiftnessBench && !options.InkPerfBench)
         {

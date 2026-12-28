@@ -162,7 +162,7 @@ Beta and Nightly also receive any newer stable release. All channels share the s
 
 To start on a pre-release directly, download its `Setup.exe` from [Releases](https://github.com/SomewhatMay/unotes/releases). It replaces the installed version and keeps your notebooks.
 
-> **Code signing:** releases are not signed yet, so your system may warn about the installer. Installers are built by the public [release workflow](.github/workflows/release.yml). You can also build from source below.
+> **Code signing policy:** Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). The application is in progress, so releases are not signed yet and your system may warn about the installer. Installers are built from public source by the [release workflow](.github/workflows/release.yml). You can also build from source below.
 
 - **Privacy:** uNotes is 100% offline and collects zero user data — see [PRIVACY.md](PRIVACY.md).
 

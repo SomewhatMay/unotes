@@ -36,6 +36,16 @@ public static class ThemeHelper
     public static uint GetCanvasBackdropArgb(FrameworkElement? element, AppThemeMode mode) =>
         IsDark(element, mode) ? DarkCanvasBackdropArgb : LightCanvasBackdropArgb;
 
+    /// <summary>
+    /// A fully transparent version of a theme brush. Fade to this instead of Colors.Transparent, which is
+    /// transparent <i>white</i> and makes dark surfaces flash light halfway through.
+    /// </summary>
+    public static SolidColorBrush GetClearBrush(FrameworkElement element, string key)
+    {
+        var c = ((SolidColorBrush)GetBrush(element, key)).Color;
+        return new SolidColorBrush(Color.FromArgb(0, c.R, c.G, c.B));
+    }
+
     public static void ApplyTheme(Window window, FrameworkElement root, AppThemeMode mode)
     {
         root.RequestedTheme = ResolveElementTheme(mode);

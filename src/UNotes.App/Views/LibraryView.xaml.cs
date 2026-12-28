@@ -92,6 +92,10 @@ public sealed partial class LibraryView : UserControl
             return;
         }
 
+        // Animate only real navigation; edits, searches and theme changes update in place.
+        bool navigated = _hasRenderedOnce &&
+            (_lastRenderedSection != _activeSection || _lastRenderedFolderId != _currentFolderId);
+
         _hasRenderedOnce = true;
         _lastRenderedStore = _store;
         _lastRenderedLibraryVersion = currentVersion;
@@ -105,6 +109,11 @@ public sealed partial class LibraryView : UserControl
         BtnEmptyTrash.Visibility = _activeSection == LibrarySection.Trash ? Visibility.Visible : Visibility.Collapsed;
 
         LibraryGrid.Items.Clear();
+        if (navigated)
+        {
+            Motion.Enter(LibraryGrid);
+            Motion.Enter(EmptyStatePanel);
+        }
 
         if (!string.IsNullOrWhiteSpace(_searchQuery))
         {
@@ -141,6 +150,7 @@ public sealed partial class LibraryView : UserControl
             ItemCountText.Text = $"· {count} result{(count == 1 ? "" : "s")}";
             EmptyStatePanel.Visibility = count == 0 ? Visibility.Visible : Visibility.Collapsed;
             EmptyStateTitle.Text = "No matching notebooks";
+            EmptyStateHint.Visibility = Visibility.Collapsed;
             return;
         }
 
@@ -208,6 +218,7 @@ public sealed partial class LibraryView : UserControl
         }
 
         EmptyStatePanel.Visibility = itemCount == 0 ? Visibility.Visible : Visibility.Collapsed;
+        EmptyStateHint.Visibility = _activeSection == LibrarySection.Documents ? Visibility.Visible : Visibility.Collapsed;
         EmptyStateTitle.Text = _activeSection switch
         {
             LibrarySection.Favorites => "No favorites yet",
@@ -221,8 +232,8 @@ public sealed partial class LibraryView : UserControl
         var activeBg = ThemeHelper.GetBrush(this, "AppSurfaceElevatedBrush");
         var activeBorder = ThemeHelper.GetBrush(this, "AppCardBorderBrush");
         var activeFg = ThemeHelper.GetBrush(this, "AppTextPrimaryBrush");
-        var normalBg = new SolidColorBrush(Colors.Transparent);
-        var normalBorder = new SolidColorBrush(Colors.Transparent);
+        var normalBg = ThemeHelper.GetClearBrush(this, "AppSurfaceElevatedBrush");
+        var normalBorder = ThemeHelper.GetClearBrush(this, "AppCardBorderBrush");
         var normalFg = ThemeHelper.GetBrush(this, "AppTextSecondaryBrush");
 
         void ApplyNav(Button btn, bool active)
@@ -279,9 +290,8 @@ public sealed partial class LibraryView : UserControl
         {
             Width = 200,
             Height = 146,
-            Margin = new Thickness(0, 0, 12, 12),
-            Padding = new Thickness(14, 12, 14, 12),
-            CornerRadius = new CornerRadius(14),
+            Padding = new Thickness(12),
+            CornerRadius = new CornerRadius(12),
             Background = ThemeHelper.GetBrush(this, "AppSurfaceSubtleBrush"),
             BorderBrush = ThemeHelper.GetBrush(this, "AppCardBorderBrush"),
             BorderThickness = new Thickness(1)
@@ -307,7 +317,7 @@ public sealed partial class LibraryView : UserControl
         {
             Text = folder.Name,
             FontWeight = FontWeights.SemiBold,
-            FontSize = 14.5,
+            FontSize = 14,
             Foreground = ThemeHelper.GetBrush(this, "AppTextPrimaryBrush"),
             TextTrimming = TextTrimming.CharacterEllipsis
         });
@@ -316,13 +326,14 @@ public sealed partial class LibraryView : UserControl
             Text = inTrash
                 ? "Deleted Folder"
                 : $"Folder · {childCount} item{(childCount == 1 ? "" : "s")}",
-            FontSize = 11.5,
+            FontSize = 12,
             Foreground = ThemeHelper.GetBrush(this, "AppTextSecondaryBrush")
         });
         Grid.SetRow(footer, 1);
         root.Children.Add(footer);
 
         card.Child = root;
+        Motion.AddCardHover(card);
 
         if (!inTrash)
         {
@@ -400,8 +411,7 @@ public sealed partial class LibraryView : UserControl
         {
             Width = 200,
             Height = 146,
-            Margin = new Thickness(0, 0, 12, 12),
-            CornerRadius = new CornerRadius(14),
+            CornerRadius = new CornerRadius(12),
             Background = new SolidColorBrush(coverColor),
             BorderBrush = ThemeHelper.GetBrush(this, "AppCardBorderBrush"),
             BorderThickness = new Thickness(1)
@@ -454,14 +464,14 @@ public sealed partial class LibraryView : UserControl
             contentHost.Children.Add(scrim);
         }
 
-        var contentGrid = new Grid { Padding = new Thickness(12, 12, 14, 12) };
+        var contentGrid = new Grid { Padding = new Thickness(12) };
         contentHost.Children.Add(contentGrid);
 
         // Top-right badge & favorite star
         var topRight = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 6,
+            Spacing = 8,
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Top
         };
@@ -489,11 +499,11 @@ public sealed partial class LibraryView : UserControl
             {
                 Background = new SolidColorBrush(badgeBgColor),
                 CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(7, 2, 7, 2),
+                Padding = new Thickness(8, 2, 8, 2),
                 Child = new TextBlock
                 {
                     Text = badgeText,
-                    FontSize = 10.5,
+                    FontSize = 11,
                     FontWeight = FontWeights.SemiBold,
                     Foreground = badgeFgBrush
                 }
@@ -515,12 +525,12 @@ public sealed partial class LibraryView : UserControl
         contentGrid.Children.Add(topRight);
 
         // Bottom-left notebook title & page count
-        var footer = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Bottom };
+        var footer = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Bottom };
         footer.Children.Add(new TextBlock
         {
             Text = nb.Title,
             FontWeight = FontWeights.SemiBold,
-            FontSize = 15.5,
+            FontSize = 16,
             Foreground = titleBrush,
             TextTrimming = TextTrimming.CharacterEllipsis
         });
@@ -538,6 +548,7 @@ public sealed partial class LibraryView : UserControl
 
         root.Children.Add(contentHost);
         card.Child = root;
+        Motion.AddCardHover(card);
 
         if (!nb.IsDeleted)
         {
@@ -683,7 +694,7 @@ public sealed partial class LibraryView : UserControl
             SelectedIndex = _settings.DefaultCanvasMode == CanvasMode.InfiniteCanvas ? 1 : 0
         };
 
-        var panel = new StackPanel { Spacing = 10, MinWidth = 340 };
+        var panel = new StackPanel { Spacing = 12, MinWidth = 340 };
         panel.Children.Add(titleBox);
         panel.Children.Add(coverCombo);
         panel.Children.Add(templateCombo);
@@ -696,7 +707,8 @@ public sealed partial class LibraryView : UserControl
         {
             MaxHeight = 480,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            Padding = new Thickness(0, 0, 12, 0),
+            Margin = new Thickness(0, 0, -16, 0),
+            Padding = new Thickness(0, 0, 16, 0),
             Content = panel
         };
 

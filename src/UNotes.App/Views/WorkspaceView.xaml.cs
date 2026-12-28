@@ -664,6 +664,14 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _settings.NormalizeFavoritePenSlots();
         _handwritingOcr = new HandwritingOcrService(_store);
         InitializeComponent();
+        Motion.AnimateVisibility(PageSidebar, new Vector2(-24, 0));
+        Motion.AnimateVisibility(SecondaryToolShelf, new Vector2(0, -12));
+        Motion.AnimateVisibility(ZoomWindowHost, new Vector2(0, 24));
+        Motion.AnimateVisibility(EditingToolsPanel);
+        Motion.AnimateVisibility(SecondaryEditingToolsPanel);
+        Motion.AnimateVisibility(LassoActionBar);
+        Motion.AnimateVisibility(PdfSelectionBar);
+        Motion.AnimateVisibility(BinderTabTooltip);
 
         bool showHud = showHudByDefault || _settings.ShowTelemetryHudByDefault;
         TelemetryHud.Visibility = showHud ? Visibility.Visible : Visibility.Collapsed;
@@ -705,6 +713,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         MainCanvasPanel.Loaded += OnMainCanvasLoaded;
         MainCanvasPanel.Unloaded += OnMainCanvasUnloaded;
         MainCanvasPanel.SizeChanged += OnMainCanvasSizeChanged;
+        CanvasHostGrid.SizeChanged += (_, e) => FitToolbarToWidth(e.NewSize.Width);
         ZoomCanvasPanel.SizeChanged += OnZoomCanvasSizeChanged;
         ActualThemeChanged += OnWorkspaceActualThemeChanged;
 
@@ -791,22 +800,29 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     {
         _isFullScreen = isFullScreen;
 
-        UnifiedWorkspaceBar.HorizontalAlignment = HorizontalAlignment.Center;
-        UnifiedWorkspaceBar.CornerRadius = new CornerRadius(16);
-        UnifiedWorkspaceBar.BorderThickness = new Thickness(1);
-        UnifiedWorkspaceBar.Margin = new Thickness(8, 6, 8, 4);
         UnifiedWorkspaceBar.Background = ThemeHelper.GetBrush(this, "AppSurfaceElevatedBrush");
         UnifiedWorkspaceBar.Shadow = isFullScreen ? _floatingPillShadow : null;
         UnifiedWorkspaceBar.Translation = isFullScreen ? new Vector3(0, 0, 24) : Vector3.Zero;
 
-        TxtDocTitle.Visibility = isFullScreen ? Visibility.Collapsed : Visibility.Visible;
         BtnSplitView.Visibility = isFullScreen ? Visibility.Collapsed : Visibility.Visible;
-        BtnFullScreen.Visibility = isFullScreen ? Visibility.Collapsed : Visibility.Visible;
         BtnExitFullScreen.Visibility = isFullScreen ? Visibility.Visible : Visibility.Collapsed;
         TglPageSidebar.Visibility = Visibility.Visible;
+        FitToolbarToWidth(CanvasHostGrid.ActualWidth);
+    }
 
-        SecondaryToolShelf.Margin = new Thickness(8, 52, 8, 0);
-        VerticalCanvasScrollBar.Margin = new Thickness(0, 8, 0, 14);
+    /// <summary>
+    /// Drops the least important toolbar items as the canvas narrows (Split View, open sidebar), so the
+    /// drawing tools always keep room. Everything hidden here is also in a menu or has a shortcut.
+    /// </summary>
+    private void FitToolbarToWidth(double width)
+    {
+        static Visibility When(bool show) => show ? Visibility.Visible : Visibility.Collapsed;
+        TxtDocTitle.Visibility = When(!_isFullScreen && width >= 1080);
+        PageIndicatorBadge.Visibility = When(width >= 840);
+        BtnZoomPercent.Visibility = When(width >= 760);
+        BtnAddPageSplit.Visibility = When(width >= 700);
+        BtnFullScreen.Visibility = When(!_isFullScreen && width >= 560);
+        ZoomWindowHost.Width = Math.Clamp(width - 32, 280, 448);
     }
 
     private void OnWorkspaceActualThemeChanged(FrameworkElement sender, object args)
@@ -2577,7 +2593,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         if (BtnModeStrokeEraser == null) return;
         var accentSoftBg = ThemeHelper.GetBrush(this, "AppAccentSoftBgBrush");
         var accentText = ThemeHelper.GetBrush(this, "AppAccentTextBrush");
-        var transparent = new SolidColorBrush(Colors.Transparent);
+        var transparent = ThemeHelper.GetClearBrush(this, "AppAccentSoftBgBrush");
         var defaultFg = ThemeHelper.GetBrush(this, "AppTextPrimaryBrush");
 
         void Style(Button btn, EraserMode mode)
@@ -2665,7 +2681,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     {
         if (ShapesFlyout.Content == null || _shapesFlyoutTheme != ActualTheme)
         {
-            var panel = new StackPanel { Spacing = 6, Width = 228 };
+            var panel = new StackPanel { Spacing = 8, Width = 228 };
             panel.Children.Add(new TextBlock
             {
                 Text = "Shape Mode",
@@ -2720,12 +2736,12 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             {
                 Height = 1,
                 Background = ThemeHelper.GetBrush(this, "AppBorderHairlineBrush"),
-                Margin = new Thickness(0, 2, 0, 2)
+                Margin = new Thickness(0, 4, 0, 4)
             });
 
-            var fillHeader = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+            var fillHeader = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
             fillHeader.Children.Add(new FontIcon { Glyph = "\uE790", FontSize = 12, Foreground = ThemeHelper.GetBrush(this, "AppTextSecondaryBrush") });
-            fillHeader.Children.Add(new TextBlock { Text = "Fill Closed Shapes", FontSize = 12.5 });
+            fillHeader.Children.Add(new TextBlock { Text = "Fill Closed Shapes", FontSize = 13 });
             _tglShapeFill = new ToggleSwitch
             {
                 Header = fillHeader,
@@ -2738,7 +2754,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
             var opacityStack = new StackPanel { Spacing = 2, Margin = new Thickness(0, 2, 0, 0) };
             var opacityHeader = new Grid();
-            var opacityLabel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+            var opacityLabel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
             opacityLabel.Children.Add(new FontIcon { Glyph = "\uE793", FontSize = 12, Foreground = ThemeHelper.GetBrush(this, "AppTextSecondaryBrush") });
             opacityLabel.Children.Add(new TextBlock { Text = "Fill Opacity", FontSize = 12, Foreground = ThemeHelper.GetBrush(this, "AppTextSecondaryBrush"), VerticalAlignment = VerticalAlignment.Center });
             _txtShapeFillOpacity = new TextBlock
@@ -2802,7 +2818,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
         var accentSoftBg = ThemeHelper.GetBrush(this, "AppAccentSoftBgBrush");
         var accentText = ThemeHelper.GetBrush(this, "AppAccentTextBrush");
-        var transparent = new SolidColorBrush(Colors.Transparent);
+        var transparent = ThemeHelper.GetClearBrush(this, "AppAccentSoftBgBrush");
         var defaultFg = ThemeHelper.GetBrush(this, "AppTextPrimaryBrush");
 
         void Style(Button? btn, DirectShapeTool shape)
@@ -2844,7 +2860,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     {
         var accentBg = ThemeHelper.GetBrush(this, "AppAccentBrush");
         var whiteFg = new SolidColorBrush(Colors.White);
-        var transparent = new SolidColorBrush(Colors.Transparent);
+        var transparent = ThemeHelper.GetClearBrush(this, "AppAccentBrush");
         var defaultFg = ThemeHelper.GetBrush(this, "AppTextPrimaryBrush");
 
         void ApplyToolStyle(Control control, bool isActive)
@@ -2941,14 +2957,14 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             var lbl = new TextBlock
             {
                 Text = GetToolAbbrev(slot.Tool),
-                FontSize = 10,
+                FontSize = 11,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = ThemeHelper.GetBrush(this, "AppTextPrimaryBrush")
             };
             var content = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
-                Spacing = 3,
+                Spacing = 4,
                 VerticalAlignment = VerticalAlignment.Center
             };
             content.Children.Add(dot);
@@ -2958,7 +2974,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             {
                 Height = 28,
                 MinWidth = 28,
-                Padding = new Thickness(7, 0, 7, 0),
+                Padding = new Thickness(8, 0, 8, 0),
                 CornerRadius = new CornerRadius(14),
                 Background = ThemeHelper.GetBrush(this, "AppSurfaceSubtleBrush"),
                 BorderBrush = ThemeHelper.GetBrush(this, "AppBorderHairlineBrush"),
@@ -3090,7 +3106,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
         var titleBox = new TextBox { Header = "Element Name", Text = $"Element {DateTime.Now:HH:mm}" };
         var collectionBox = new TextBox { Header = "Collection", Text = "General" };
-        var panel = new StackPanel { Spacing = 10, MinWidth = 280 };
+        var panel = new StackPanel { Spacing = 12, MinWidth = 280 };
         panel.Children.Add(titleBox);
         panel.Children.Add(collectionBox);
 
@@ -3140,7 +3156,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             ElementsTrayHost.Children.Add(new TextBlock
             {
                 Text = group.Key,
-                FontSize = 11.5,
+                FontSize = 12,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = ThemeHelper.GetBrush(this, "AppAccentTextBrush"),
                 Margin = new Thickness(0, 4, 0, 0)
@@ -3158,8 +3174,8 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                     Content = $"{captured.Title} ({captured.Width:F0}×{captured.Height:F0})",
                     HorizontalAlignment = HorizontalAlignment.Stretch,
                     HorizontalContentAlignment = HorizontalAlignment.Left,
-                    Padding = new Thickness(8, 5, 8, 5),
-                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(8, 4, 8, 4),
+                    CornerRadius = new CornerRadius(8),
                     FontSize = 12
                 };
                 stampBtn.Click += async (_, _) =>
@@ -3173,9 +3189,9 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                 var delBtn = new Button
                 {
                     Content = "✕",
-                    Padding = new Thickness(6, 5, 6, 5),
+                    Padding = new Thickness(8, 4, 8, 4),
                     Margin = new Thickness(4, 0, 0, 0),
-                    CornerRadius = new CornerRadius(6),
+                    CornerRadius = new CornerRadius(8),
                     FontSize = 11,
                     Foreground = ThemeHelper.GetBrush(this, "AppDangerBrush")
                 };
@@ -3248,7 +3264,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     {
         if (LassoFlyout.Content != null && _lassoFlyoutTheme == ActualTheme) return;
 
-        var panel = new StackPanel { Spacing = 6, Width = 216 };
+        var panel = new StackPanel { Spacing = 8, Width = 216 };
         panel.Children.Add(new TextBlock
         {
             Text = "Lasso Selection Filter",
@@ -3463,7 +3479,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             };
             applyBtn.Click += OnApplyCustomColorClick;
 
-            var panel = new StackPanel { Spacing = 10 };
+            var panel = new StackPanel { Spacing = 12 };
             panel.Children.Add(_customColorPicker);
             panel.Children.Add(applyBtn);
             ColorPickerFlyout.Content = panel;
@@ -3831,7 +3847,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
         var activeBg = ThemeHelper.GetBrush(this, "AppAccentSoftBgBrush");
         var activeFg = ThemeHelper.GetBrush(this, "AppAccentTextBrush");
-        var normalBg = new SolidColorBrush(Colors.Transparent);
+        var normalBg = ThemeHelper.GetClearBrush(this, "AppAccentSoftBgBrush");
         var normalFg = ThemeHelper.GetBrush(this, "AppTextSecondaryBrush");
         BtnSidebarPages.Background = _sidebarTab == SidebarTab.Pages ? activeBg : normalBg;
         BtnSidebarPages.Foreground = _sidebarTab == SidebarTab.Pages ? activeFg : normalFg;
@@ -3854,9 +3870,9 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                 {
                     Text = $"Showing first {limit} of {_document.Pages.Count} pages. Use Outline tab to jump further.",
                     TextWrapping = TextWrapping.Wrap,
-                    FontSize = 11.5,
+                    FontSize = 12,
                     Foreground = ThemeHelper.GetBrush(this, "AppTextMutedBrush"),
-                    Margin = new Thickness(4, 6, 4, 0)
+                    Margin = new Thickness(4, 8, 4, 0)
                 });
             }
         }
@@ -3910,8 +3926,8 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             {
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Left,
-                Padding = new Thickness(8 + depth * 12, 6, 8, 6),
-                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(8 + depth * 12, 8, 8, 8),
+                CornerRadius = new CornerRadius(8),
                 Content = $"{item.Title}  (p.{Math.Max(1, item.PageIndex + 1)})",
                 FontSize = 12
             };
@@ -3948,7 +3964,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             BorderThickness = new Thickness(isCurrent ? 2 : 1)
         };
 
-        var stack = new StackPanel { Spacing = 6 };
+        var stack = new StackPanel { Spacing = 8 };
 
         var thumb = new Border
         {
@@ -3989,7 +4005,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         var bmBtn = new Button
         {
             Content = page.IsBookmarked ? "★" : "☆",
-            Padding = new Thickness(5, 2, 5, 2),
+            Width = 24, Height = 24, Padding = new Thickness(0), BorderThickness = new Thickness(0), Background = new SolidColorBrush(Colors.Transparent),
             FontSize = 11,
             Foreground = ThemeHelper.GetBrush(this, page.IsBookmarked ? "AppStarActiveBrush" : "AppTextMutedBrush")
         };
@@ -4003,7 +4019,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
         if (page.PageIndex > 0)
         {
-            var upBtn = new Button { Content = "↑", Padding = new Thickness(5, 2, 5, 2), FontSize = 11 };
+            var upBtn = new Button { Content = "↑", Width = 24, Height = 24, Padding = new Thickness(0), BorderThickness = new Thickness(0), Background = new SolidColorBrush(Colors.Transparent), FontSize = 11 };
             upBtn.Click += (_, _) =>
             {
                 FlushPersistence();
@@ -4018,7 +4034,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
         if (page.PageIndex < _document.Pages.Count - 1)
         {
-            var dnBtn = new Button { Content = "↓", Padding = new Thickness(5, 2, 5, 2), FontSize = 11 };
+            var dnBtn = new Button { Content = "↓", Width = 24, Height = 24, Padding = new Thickness(0), BorderThickness = new Thickness(0), Background = new SolidColorBrush(Colors.Transparent), FontSize = 11 };
             dnBtn.Click += (_, _) =>
             {
                 FlushPersistence();
@@ -4033,7 +4049,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
         if (_document.Pages.Count > 1)
         {
-            var delBtn = new Button { Content = "✕", Padding = new Thickness(5, 2, 5, 2), FontSize = 11, Foreground = ThemeHelper.GetBrush(this, "AppDangerBrush") };
+            var delBtn = new Button { Content = "✕", Width = 24, Height = 24, Padding = new Thickness(0), BorderThickness = new Thickness(0), Background = new SolidColorBrush(Colors.Transparent), FontSize = 11, Foreground = ThemeHelper.GetBrush(this, "AppDangerBrush") };
             delBtn.Click += (_, _) =>
             {
                 FlushPersistence();

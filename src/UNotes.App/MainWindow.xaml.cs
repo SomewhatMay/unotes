@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.UI.Dispatching;
@@ -30,14 +31,14 @@ public sealed partial class MainWindow : Window
     private bool _isDraggingSplitter;
     private bool _isHoveringSplitter;
     private bool _isFullScreen;
-    private bool _splitViewLoaded;
+    private bool _splitViewReady;
     private double _lastTitleBarLeftInset = -1;
     private double _lastTitleBarRightInset = -1;
     private bool? _lastTitleBarSplitOpen;
     private AppSettings _settings;
     private AppThemeMode? _themeOverride;
     private bool _diagnosticsStarted;
-    private bool _hasActivated;
+    private bool _hasActivated = HiddenWindow.Requested; // a hidden window is never activated
     private bool _hasLibraryLoaded;
     private readonly TaskCompletionSource<double> _launchReadyTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -110,6 +111,7 @@ public sealed partial class MainWindow : Window
         LibraryViewControl.NotebookTrashed += CloseTabIfOpen;
         LibraryViewControl.SettingsRequested += OpenSettingsDialogAsync;
 
+        MainTabView.Loaded += (_, _) => StyleAddTabButton(MainTabView);
         MainTabView.Loaded += OnMainTabViewLoaded;
         MainTabView.BringIntoViewRequested += (_, e) => e.Handled = true;
         Activated += OnWindowActivated;
@@ -304,8 +306,6 @@ public sealed partial class MainWindow : Window
         {
             Header = doc.Title,
             IsClosable = true,
-            CornerRadius = new CornerRadius(14),
-            Margin = new Thickness(2, 3, 2, 3),
             IconSource = new SymbolIconSource { Symbol = doc.PdfPath != null ? Symbol.Document : Symbol.Edit },
             Content = workspace,
             Tag = documentId
@@ -428,15 +428,21 @@ public sealed partial class MainWindow : Window
     // Symmetric Dual-Pane Split View (Full TabView + Embedded Document Chooser)
     // -------------------------------------------------------------------------
 
-    private bool IsSplitViewVisible => _splitViewLoaded && SplitViewPane?.Visibility == Visibility.Visible;
+    private bool IsSplitViewVisible => _splitViewReady && SplitViewPane?.Visibility == Visibility.Visible;
 
-    private void EnsureSplitViewLoaded()
+    private void EnsureSplitViewReady()
     {
-        if (_splitViewLoaded) return;
-        RootSplitGrid.FindName(nameof(SplitViewSplitter));
-        RootSplitGrid.FindName(nameof(SplitViewPane));
+        if (_splitViewReady) return;
         SplitTabView.BringIntoViewRequested += (_, e) => e.Handled = true;
-        _splitViewLoaded = true;
+        Motion.AnimateVisibility(SplitViewPane, new Vector2(32, 0));
+        Motion.AnimateVisibility(SplitViewSplitter);
+        _splitViewReady = true;
+    }
+
+    private static void StyleAddTabButton(TabView tabView)
+    {
+        if (FindDescendantByName(tabView, "AddButton") is Button add)
+            add.Style = ThemeHelper.GetStyle("AppTabAddButtonStyle");
     }
 
     private void ToggleSplitView()
@@ -455,13 +461,14 @@ public sealed partial class MainWindow : Window
 
     private void ShowSplitViewPane()
     {
-        EnsureSplitViewLoaded();
+        EnsureSplitViewReady();
         if (SplitViewPane.Visibility == Visibility.Visible) return;
         PrimaryPaneColumn.Width = new GridLength(1, GridUnitType.Star);
         SplitPaneColumn.MinWidth = 340;
         SplitPaneColumn.Width = new GridLength(1, GridUnitType.Star);
         SplitViewSplitter.Visibility = Visibility.Visible;
         SplitViewPane.Visibility = Visibility.Visible;
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => StyleAddTabButton(SplitTabView)); // its template exists only after layout
         UpdateSplitterVisuals();
         UpdateTitleBarInsets();
         SetTabStripVisibility(SplitTabView, !_isFullScreen);
@@ -490,8 +497,6 @@ public sealed partial class MainWindow : Window
         {
             Header = doc.Title,
             IsClosable = true,
-            CornerRadius = new CornerRadius(14),
-            Margin = new Thickness(2, 3, 2, 3),
             IconSource = new SymbolIconSource { Symbol = doc.PdfPath != null ? Symbol.Document : Symbol.Edit },
             Content = secondary,
             Tag = documentId
@@ -526,6 +531,7 @@ public sealed partial class MainWindow : Window
 
     private void RefreshSplitChooserList()
     {
+        if (!_splitViewReady) return;
         SplitChooserListHost.Children.Clear();
         string query = SplitChooserSearchBox.Text?.Trim() ?? string.Empty;
         var notebooks = _store.ListNotebooks(allActive: true);
@@ -546,7 +552,7 @@ public sealed partial class MainWindow : Window
             var card = new Border
             {
                 CornerRadius = new CornerRadius(12),
-                Padding = new Thickness(12, 10, 12, 10),
+                Padding = new Thickness(12),
                 Background = ThemeHelper.GetBrush(RootSplitGrid, "AppSurfaceElevatedBrush"),
                 BorderBrush = ThemeHelper.GetBrush(RootSplitGrid, "AppBorderHairlineBrush"),
                 BorderThickness = new Thickness(1)
@@ -573,7 +579,7 @@ public sealed partial class MainWindow : Window
             info.Children.Add(new TextBlock
             {
                 Text = nb.Title,
-                FontSize = 13.5,
+                FontSize = 14,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = ThemeHelper.GetBrush(RootSplitGrid, "AppTextPrimaryBrush"),
                 TextTrimming = TextTrimming.CharacterEllipsis
@@ -581,7 +587,7 @@ public sealed partial class MainWindow : Window
             info.Children.Add(new TextBlock
             {
                 Text = nb.PdfPath != null ? "PDF Document" : $"{nb.PageSize} · {nb.PaperTemplate}",
-                FontSize = 11.5,
+                FontSize = 12,
                 Foreground = ThemeHelper.GetBrush(RootSplitGrid, "AppTextMutedBrush")
             });
             Grid.SetColumn(info, 1);
@@ -598,6 +604,7 @@ public sealed partial class MainWindow : Window
             row.Children.Add(openIcon);
 
             card.Child = row;
+            Motion.AddCardHover(card);
             card.Tapped += (_, _) => OpenDocumentInSplitView(capturedId);
             SplitChooserListHost.Children.Add(card);
             shown++;
@@ -610,7 +617,7 @@ public sealed partial class MainWindow : Window
                 Text = string.IsNullOrEmpty(query)
                     ? "No notebooks yet. Click QuickNote above to start one."
                     : "No matching notebooks found.",
-                FontSize = 12.5,
+                FontSize = 13,
                 Foreground = ThemeHelper.GetBrush(RootSplitGrid, "AppTextMutedBrush"),
                 Margin = new Thickness(4, 12, 4, 0)
             });
@@ -628,6 +635,7 @@ public sealed partial class MainWindow : Window
 
     private void OnSplitTabSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (!_splitViewReady) return;
         SyncWorkspaceTabActiveStates();
         if (ReferenceEquals(SplitTabView.SelectedItem, SplitChooserTabItem))
         {
@@ -652,7 +660,7 @@ public sealed partial class MainWindow : Window
 
     private void CloseSplitView()
     {
-        if (!_splitViewLoaded) return;
+        if (!_splitViewReady) return;
         foreach (var tab in _splitTabs.Values.ToList())
         {
             CloseSplitTabInternal(tab);
@@ -778,8 +786,7 @@ public sealed partial class MainWindow : Window
         if (SplitViewSplitter == null || SplitViewSplitterGrip == null) return;
         bool active = _isHoveringSplitter || _isDraggingSplitter;
         SplitViewSplitter.Background = ThemeHelper.GetBrush(RootSplitGrid, active ? "AppAccentSoftBgBrush" : "AppChromeBgBrush");
-        SplitViewSplitterGrip.Width = active ? 4.0 : 3.0;
-        SplitViewSplitterGrip.Height = active ? 56.0 : 32.0;
+        SplitViewSplitterGrip.Scale = active ? new Vector3(1f, 1.5f, 1f) : Vector3.One;
         SplitViewSplitterGrip.Background = ThemeHelper.GetBrush(RootSplitGrid, active ? "AppAccentBrush" : "AppTextMutedBrush");
     }
 
@@ -1314,7 +1321,7 @@ public sealed partial class MainWindow : Window
         if (args.WindowActivationState == WindowActivationState.Deactivated)
         {
             ActiveWorkspace?.OnWindowFocusLost();
-            if (_splitViewLoaded && (SplitTabView?.SelectedItem as TabViewItem)?.Content is WorkspaceView sws)
+            if (_splitViewReady && (SplitTabView?.SelectedItem as TabViewItem)?.Content is WorkspaceView sws)
             {
                 sws.OnWindowFocusLost();
             }
