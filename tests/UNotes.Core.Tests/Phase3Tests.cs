@@ -1,7 +1,6 @@
 using Microsoft.Data.Sqlite;
 using UNotes.Core.Geometry;
 using UNotes.Core.Model;
-using UNotes.Core.Settings;
 using UNotes.Core.Storage;
 using Xunit;
 
@@ -178,41 +177,6 @@ public sealed class Phase3Tests
         Assert.True(ruler.TrySnapPointToEdge(nearWx, nearWy, 14.0, out double rotSx, out double rotSy));
         Assert.Equal(edgeWx, rotSx, 3);
         Assert.Equal(edgeWy, rotSy, 3);
-    }
-
-    [Fact]
-    public void AppSettings_FavoritePenSlotsAndSmartInkGestures_RoundTripJson()
-    {
-        string path = Path.Combine(Path.GetTempPath(), $"unotes-phase3-settings-{Guid.NewGuid():N}.json");
-        try
-        {
-            var settings = new AppSettings();
-            Assert.True(settings.EnableSmartInkGestures);
-            Assert.Equal(3, settings.FavoritePenSlots.Count);
-
-            settings.EnableSmartInkGestures = false;
-            settings.FavoritePenSlots.Add(new FavoritePenSlot
-            {
-                Name = "Red Brush 4.5",
-                Tool = StrokeTool.BrushPen,
-                ColorArgb = 0xFFDC2626,
-                Width = 4.5f,
-                HighlighterSnap = false
-            });
-            settings.Save(path);
-
-            var loaded = AppSettings.Load(path);
-            Assert.False(loaded.EnableSmartInkGestures);
-            Assert.Equal(4, loaded.FavoritePenSlots.Count);
-            Assert.Equal("Red Brush 4.5", loaded.FavoritePenSlots[3].Name);
-            Assert.Equal(StrokeTool.BrushPen, loaded.FavoritePenSlots[3].Tool);
-            Assert.Equal(0xFFDC2626u, loaded.FavoritePenSlots[3].ColorArgb);
-            Assert.Equal(4.5f, loaded.FavoritePenSlots[3].Width, 2);
-        }
-        finally
-        {
-            if (File.Exists(path)) File.Delete(path);
-        }
     }
 
     [Fact]

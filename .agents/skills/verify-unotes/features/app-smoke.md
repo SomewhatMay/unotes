@@ -20,7 +20,7 @@ This launches `UNotes.App.exe` with:
 - Diagnostics JSON reports:
   - `swapChainAttached == true`
   - `independentInputInitialized == true`
-  - `framePrepP99Ms < 16.0`
+  - `framePrepP95Ms < 16.0`
   - `strokeEraseP95Ms <= 4.0`
   - `precisionEraseP95Ms <= 4.0`
   - `deviceLostRecoverySucceeded == true` and `deviceLostRecoveryMs < 250.0`

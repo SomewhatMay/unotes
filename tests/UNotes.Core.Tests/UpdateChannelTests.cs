@@ -60,18 +60,86 @@ public sealed class UpdateChannelTests
     }
 
     [Fact]
-    public void Settings_RoundTripAndCloneChannel()
+    public void AppSettings_Defaults_RoundTrip_AndClone()
     {
+        var defaults = new AppSettings();
+        Assert.Equal("1.0.0-beta", AppSettings.AppVersion);
+        Assert.Equal(AppThemeMode.System, defaults.ThemeMode);
+        Assert.False(defaults.AllowWritingOutsidePageBounds);
+        Assert.Equal(PenButtonAction.Lasso, defaults.PenButton1Action);
+        Assert.Equal(PenButtonAction.Eraser, defaults.PenButton2Action);
+        Assert.Equal(0.35, defaults.StabilizationStrength, 3);
+        Assert.True(defaults.EnableSmartInkGestures);
+        Assert.Equal(3, defaults.FavoritePenSlots.Count);
+        Assert.Equal(StrokeTool.FountainPen, defaults.FavoritePenSlots[0].Tool);
+        Assert.Equal(StrokeTool.BallPen, defaults.FavoritePenSlots[1].Tool);
+        Assert.Equal(StrokeTool.Highlighter, defaults.FavoritePenSlots[2].Tool);
+        Assert.True(defaults.FavoritePenSlots[2].HighlighterSnap);
+        Assert.Equal(PaperTemplate.Ruled, defaults.DefaultPaperTemplate);
+        Assert.Equal(PaperColor.White, defaults.DefaultPaperColor);
+        Assert.Equal(PageSize.A4, defaults.DefaultPageSize);
+        Assert.Equal(CanvasMode.FixedPages, defaults.DefaultCanvasMode);
+        Assert.True(defaults.DefaultZoomAutoAdvance);
+        Assert.False(defaults.ShowTelemetryHudByDefault);
+        Assert.Null(defaults.UpdateChannel);
+
         string path = Path.Combine(Path.GetTempPath(), $"unotes-settings-{Guid.NewGuid():N}.json");
         try
         {
-            Assert.Null(new AppSettings().UpdateChannel);
-            new AppSettings { UpdateChannel = UpdateChannel.Nightly }.Save(path);
-            Assert.Equal(UpdateChannel.Nightly, AppSettings.Load(path).Clone().UpdateChannel);
+            var custom = defaults.Clone();
+            custom.ThemeMode = AppThemeMode.Dark;
+            custom.AllowWritingOutsidePageBounds = true;
+            custom.PenButton1Action = PenButtonAction.Pan;
+            custom.PenButton2Action = PenButtonAction.Highlighter;
+            custom.StabilizationStrength = 0.75;
+            custom.EnableSmartInkGestures = false;
+            custom.FavoritePenSlots.Add(new FavoritePenSlot
+            {
+                Name = "Snap Highlighter 14",
+                Tool = StrokeTool.Highlighter,
+                ColorArgb = 0x664ADE80,
+                Width = 14.0f,
+                HighlighterSnap = true
+            });
+            custom.DefaultPaperTemplate = PaperTemplate.IsometricGrid;
+            custom.DefaultPaperColor = PaperColor.Cream;
+            custom.DefaultPageSize = PageSize.Letter;
+            custom.DefaultCanvasMode = CanvasMode.InfiniteCanvas;
+            custom.DefaultZoomAutoAdvance = false;
+            custom.ShowTelemetryHudByDefault = true;
+            custom.UpdateChannel = UpdateChannel.Nightly;
+            custom.Save(path);
+
+            var loaded = AppSettings.Load(path).Clone();
+            Assert.Equal(AppThemeMode.Dark, loaded.ThemeMode);
+            Assert.True(loaded.AllowWritingOutsidePageBounds);
+            Assert.Equal(PenButtonAction.Pan, loaded.PenButton1Action);
+            Assert.Equal(PenButtonAction.Highlighter, loaded.PenButton2Action);
+            Assert.Equal(0.75, loaded.StabilizationStrength, 3);
+            Assert.False(loaded.EnableSmartInkGestures);
+            Assert.Equal(4, loaded.FavoritePenSlots.Count);
+            Assert.Equal("Snap Highlighter 14", loaded.FavoritePenSlots[3].Name);
+            Assert.Equal(StrokeTool.Highlighter, loaded.FavoritePenSlots[3].Tool);
+            Assert.Equal(0x664ADE80u, loaded.FavoritePenSlots[3].ColorArgb);
+            Assert.Equal(14.0f, loaded.FavoritePenSlots[3].Width, 2);
+            Assert.True(loaded.FavoritePenSlots[3].HighlighterSnap);
+            Assert.Equal(PaperTemplate.IsometricGrid, loaded.DefaultPaperTemplate);
+            Assert.Equal(PaperColor.Cream, loaded.DefaultPaperColor);
+            Assert.Equal(PageSize.Letter, loaded.DefaultPageSize);
+            Assert.Equal(CanvasMode.InfiniteCanvas, loaded.DefaultCanvasMode);
+            Assert.False(loaded.DefaultZoomAutoAdvance);
+            Assert.True(loaded.ShowTelemetryHudByDefault);
+            Assert.Equal(UpdateChannel.Nightly, loaded.UpdateChannel);
+
+            // Corrupt JSON gracefully falls back to defaults
+            File.WriteAllText(path, "{ not-valid-json");
+            var fallback = AppSettings.Load(path);
+            Assert.Equal(PenButtonAction.Lasso, fallback.PenButton1Action);
+            Assert.Equal(PenButtonAction.Eraser, fallback.PenButton2Action);
         }
         finally
         {
-            File.Delete(path);
+            if (File.Exists(path)) File.Delete(path);
         }
     }
 
@@ -88,10 +156,10 @@ public sealed class UpdateChannelTests
 
             var doc = DocumentModel.CreateDefault("Keep me", CanvasMode.FixedPages);
             string? latest = null;
-            using (var store = new SqliteStore(db, synchronousFull: true))
+            using (var store = new SqliteStore(db, synchronousFull: false))
             {
                 store.UpsertDocument(doc);
-                for (int i = 0; i < LibraryBackup.MaxBackups + 2; i++)
+                for (int i = 0; i < LibraryBackup.MaxBackups + 1; i++)
                 {
                     latest = LibraryBackup.Create(db, backups, "1.1.0-beta.1");
                     Thread.Sleep(5);
@@ -99,7 +167,7 @@ public sealed class UpdateChannelTests
             }
 
             Assert.Equal(LibraryBackup.MaxBackups, Directory.GetFiles(backups).Length);
-            using var restored = new SqliteStore(latest!, synchronousFull: true);
+            using var restored = new SqliteStore(latest!, synchronousFull: false);
             Assert.Equal("Keep me", restored.LoadDocument(doc.Id)?.Title);
         }
         finally

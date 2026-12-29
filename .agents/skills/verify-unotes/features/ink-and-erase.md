@@ -9,7 +9,8 @@ Run the core unit & benchmark suite and the app benchmark mode:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .agents/skills/verify-unotes/scripts/verify-unotes.ps1 test-core
-powershell -NoProfile -ExecutionPolicy Bypass -File .agents/skills/verify-unotes/scripts/verify-unotes.ps1 benchmark -Configuration Release
+powershell -NoProfile -ExecutionPolicy Bypass -File .agents/skills/verify-unotes/scripts/verify-unotes.ps1 smoke -Configuration Release
+powershell -NoProfile -ExecutionPolicy Bypass -File .agents/skills/verify-unotes/scripts/verify-unotes.ps1 ink-perf -Configuration Release
 ```
 
 ## End State That Proves It Works
