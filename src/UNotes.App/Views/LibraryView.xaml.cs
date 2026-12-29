@@ -888,7 +888,7 @@ public sealed partial class LibraryView : UserControl
         }
         if (!_cachedPageCounts.TryGetValue(notebookId, out int count))
         {
-            count = _store.LoadPages(notebookId).Count;
+            count = _store.GetPageCount(notebookId);
             _cachedPageCounts[notebookId] = count;
         }
         return count;

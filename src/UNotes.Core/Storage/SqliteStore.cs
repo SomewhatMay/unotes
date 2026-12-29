@@ -516,8 +516,16 @@ public sealed class SelectionBatchOperation : IUndoableOperation
 
 public sealed class UndoRedoManager
 {
-    private readonly Stack<IUndoableOperation> _undo = new();
+    public const int DefaultMaxHistory = 150;
+
+    private readonly int _maxHistory;
+    private readonly LinkedList<IUndoableOperation> _undo = new();
     private readonly Stack<IUndoableOperation> _redo = new();
+
+    public UndoRedoManager(int maxHistory = DefaultMaxHistory)
+    {
+        _maxHistory = Math.Max(1, maxHistory);
+    }
 
     public bool CanUndo => _undo.Count > 0;
     public bool CanRedo => _redo.Count > 0;
@@ -526,14 +534,19 @@ public sealed class UndoRedoManager
 
     public void Record(IUndoableOperation op)
     {
-        _undo.Push(op);
+        _undo.AddLast(op);
+        while (_undo.Count > _maxHistory)
+        {
+            _undo.RemoveFirst();
+        }
         _redo.Clear();
     }
 
     public bool Undo(SqliteStore store, Guid documentId, Action<Stroke>? onStrokeAdded = null, Action<Guid>? onStrokeDeleted = null)
     {
-        if (_undo.Count == 0) return false;
-        var op = _undo.Pop();
+        if (_undo.Last == null) return false;
+        var op = _undo.Last.Value;
+        _undo.RemoveLast();
         op.Revert(store, documentId, onStrokeAdded, onStrokeDeleted);
         _redo.Push(op);
         return true;
@@ -544,7 +557,11 @@ public sealed class UndoRedoManager
         if (_redo.Count == 0) return false;
         var op = _redo.Pop();
         op.Apply(store, documentId, onStrokeAdded, onStrokeDeleted);
-        _undo.Push(op);
+        _undo.AddLast(op);
+        while (_undo.Count > _maxHistory)
+        {
+            _undo.RemoveFirst();
+        }
         return true;
     }
 
@@ -2714,6 +2731,30 @@ public sealed class SqliteStore : IDisposable
     // Full-text search (Documents + Offline Handwriting OCR)
     // -------------------------------------------------------------------------
 
+    public PaperTemplate? GetNotebookPaperTemplate(Guid documentId)
+    {
+        lock (_sync)
+        {
+            using var cmd = CreateCommand("SELECT paper_template FROM notebooks WHERE id = $id LIMIT 1;");
+            cmd.Parameters.AddWithValue("$id", documentId.ToString("D"));
+            var result = cmd.ExecuteScalar();
+            if (result == null || result == DBNull.Value) return null;
+            return (PaperTemplate)Convert.ToInt32(result);
+        }
+    }
+
+    public int GetPageCount(Guid documentId, bool includeDeleted = false)
+    {
+        lock (_sync)
+        {
+            using var cmd = CreateCommand(includeDeleted
+                ? "SELECT COUNT(*) FROM pages WHERE notebook_id = $docId;"
+                : "SELECT COUNT(*) FROM pages WHERE notebook_id = $docId AND deleted_at_ms IS NULL;");
+            cmd.Parameters.AddWithValue("$docId", documentId.ToString("D"));
+            return Convert.ToInt32(cmd.ExecuteScalar());
+        }
+    }
+
     public void UpsertHandwritingIndex(Guid notebookId, Guid pageId, string recognizedText)
     {
         lock (_sync)
@@ -2738,7 +2779,6 @@ public sealed class SqliteStore : IDisposable
                 ins.ExecuteNonQuery();
             }
         }
-        BumpLibraryVersion();
     }
 
     public void IndexSearchText(Guid documentId, int? pageIndex, string title, string body)
