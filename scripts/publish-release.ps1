@@ -36,10 +36,12 @@ $pattern = switch ($Channel) {
 if ($Version -notmatch $pattern) { throw "Version '$Version' is not a valid $Channel version." }
 $tag = "v$Version"
 
+$allReleases = @()
 if (-not $LocalOnly) {
-    $existing = & gh release list --limit 100 --json tagName --jq ".[].tagName"
+    $releasesJson = & gh release list --limit 100 --json tagName,isPrerelease,isDraft,publishedAt
     if ($LASTEXITCODE -ne 0) { throw "Could not list releases." }
-    if ($existing -contains $tag) { throw "$tag is already published. Released versions are never replaced." }
+    $allReleases = @($releasesJson | ConvertFrom-Json)
+    if ($allReleases.tagName -contains $tag) { throw "$tag is already published. Released versions are never replaced." }
 }
 
 # Start clean so packages from an earlier version are never uploaded with this one.
@@ -88,7 +90,7 @@ $files = @(Get-ChildItem -Path $releasesDir -File | ForEach-Object { $_.FullName
 $commit = & git -C $repoRoot rev-parse HEAD
 $createArgs = @("release", "create", $tag) + $files + @("--target", $commit, "--title", "uNotes $tag", "--generate-notes")
 
-$latestStable = & gh release list --exclude-pre-releases --exclude-drafts --limit 1 --json tagName --jq ".[].tagName"
+$latestStable = ($allReleases | Where-Object { -not $_.isPrerelease -and -not $_.isDraft } | Sort-Object publishedAt -Descending | Select-Object -First 1).tagName
 if ($latestStable) { $createArgs += @("--notes-start-tag", $latestStable) }
 
 if ($Channel -eq "stable") {
@@ -103,9 +105,18 @@ if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTE
 # uNotes only reads the 10 newest releases when it checks for updates. Old pre-releases must
 # go, or they would push the stable release out of that window and stable users would stop updating.
 $keep = @{ nightly = 2; beta = 4 }
+$releasesAfterCreate = @($allReleases) + @([pscustomobject]@{
+    tagName      = $tag
+    isPrerelease = ($Channel -ne "stable")
+    isDraft      = $false
+    publishedAt  = (Get-Date).ToUniversalTime().ToString("o")
+})
 foreach ($label in $keep.Keys) {
-    $stale = @(& gh release list --limit 100 --json tagName,isPrerelease,createdAt,publishedAt `
-        --jq "map(select(.isPrerelease and (.tagName | contains(`"-$label.`")))) | sort_by(.publishedAt) | reverse | .[$($keep[$label]):] | .[].tagName")
+    $stale = @($releasesAfterCreate |
+        Where-Object { $_.isPrerelease -and $_.tagName -like "*-$label.*" } |
+        Sort-Object publishedAt -Descending |
+        Select-Object -Skip $keep[$label] |
+        Select-Object -ExpandProperty tagName)
     foreach ($old in $stale) {
         if (-not $old) { continue }
         Write-Host "==> Removing superseded $old"
