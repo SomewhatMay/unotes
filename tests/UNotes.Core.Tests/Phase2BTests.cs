@@ -290,18 +290,18 @@ public sealed class Phase2BTests
     {
         string tempDir = Path.Combine(Path.GetTempPath(), $"unotes-pdf2b-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
-        string fixturePdf = Path.Combine(tempDir, "fixture-3.pdf");
+        string fixturePdf = Path.Combine(tempDir, "fixture-11.pdf");
 
         try
         {
-            PdfFixtureGenerator.GenerateMultiPagePdf(fixturePdf, pageCount: 3, chapterInterval: 1);
+            PdfFixtureGenerator.GenerateMultiPagePdf(fixturePdf, pageCount: 11, chapterInterval: 5);
 
             using var pdf = new PdfService();
             var info = await pdf.OpenAsync(fixturePdf);
-            Assert.Equal(3, info.PageCount);
+            Assert.Equal(11, info.PageCount);
 
             // Render first and last pages on demand
-            foreach (int p in new[] { 0, 2 })
+            foreach (int p in new[] { 0, 10 })
             {
                 var tile = await pdf.RenderPageBgraAsync(p, 256, 331);
                 Assert.NotNull(tile);
@@ -309,10 +309,10 @@ public sealed class Phase2BTests
                 Assert.Equal(256 * 4 * 331, tile.BgraPixels.Length);
             }
 
-            // Extract hyperlinks from page 0 (internal page jump to last page + external URI)
+            // Extract hyperlinks from page 0 (two-digit internal page jump to page 10 + external URI)
             var links = await pdf.GetPageLinksAsync(0);
             Assert.True(links.Count >= 2, $"Expected >= 2 links on page 0, got {links.Count}");
-            Assert.Contains(links, l => l.DestPageIndex == 2);
+            Assert.Contains(links, l => l.DestPageIndex == 10);
             Assert.Contains(links, l => string.Equals(l.Uri, "https://example.com/unotes", StringComparison.OrdinalIgnoreCase));
         }
         finally

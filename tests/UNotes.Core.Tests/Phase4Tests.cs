@@ -181,6 +181,8 @@ public sealed class Phase4Tests
     public void MixedPerPagePaperTemplates_PersistAcrossSqliteReopen()
     {
         var allTemplates = Enum.GetValues<PaperTemplate>();
+        Assert.Equal(12, allTemplates.Length);
+        Assert.Contains(PaperTemplate.TwoColumn, allTemplates);
         Assert.All(allTemplates, tpl => Assert.False(string.IsNullOrWhiteSpace(tpl.GetDisplayName())));
 
         string dbPath = Path.Combine(Path.GetTempPath(), $"unotes-phase4e-mixed-{Guid.NewGuid():N}.db");
@@ -213,6 +215,19 @@ public sealed class Phase4Tests
                 Assert.Equal(PaperTemplate.Ruled, pages[0].Template);
                 Assert.Equal(PaperTemplate.Grid, pages[1].Template);
                 Assert.Equal(PaperTemplate.MusicStaff, pages[2].Template);
+
+                // Verify SetNotebookPaperTemplate updates both the notebook default and every existing page.
+                reopened.SetNotebookPaperTemplate(nbId, PaperTemplate.Cornell);
+                reopened.CheckpointWal();
+            }
+
+            using (var reopenedAgain = new SqliteStore(dbPath, synchronousFull: false))
+            {
+                var nb = Assert.Single(reopenedAgain.ListNotebooks(allActive: true), n => n.Id == nbId);
+                Assert.Equal(PaperTemplate.Cornell, nb.PaperTemplate);
+                var pages = reopenedAgain.LoadPages(nbId);
+                Assert.Equal(3, pages.Count);
+                Assert.All(pages, p => Assert.Equal(PaperTemplate.Cornell, p.Template));
             }
         }
         finally

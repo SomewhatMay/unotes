@@ -26,4 +26,4 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .agents/skills/verify-unotes
 Confirm:
 - All 37 `AutomationId`s (14 Phase 1 + 16 Phase 2A + 7 Phase 2B: `ToolShapes`, `ToolLasso`, `BtnInsertImage`, `ToolTextBox`, `ToolTape`, `ToolLaser`, `BtnMoreMenu`) are reported in `automationIdsPresent`.
 - Compact dark frosted `FloatingToolbar` fits cleanly on 1280–1424px screens with zero horizontal scrollbar (secondary/diagnostic buttons housed in `⋯` `BtnMoreMenu` flyout).
-- All Phase 1 & 2A performance gates remain green (`framePrepP99Under16Ms`, `strokeEraseP95Under4Ms`, `precisionEraseP95Under4Ms`, `deviceLostRecoveryOk`).
+- All Phase 1 & 2A performance gates remain green (`framePrepP95Under16Ms`, `strokeEraseP95Under4Ms`, `precisionEraseP95Under4Ms`, `deviceLostRecoveryOk`).

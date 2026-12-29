@@ -9,6 +9,7 @@ public sealed class Phase2CTests
 {
     [Theory]
     [InlineData(1.0, 1.0)]
+    [InlineData(1.25, 0.75)]
     [InlineData(1.25, 1.33)]
     [InlineData(1.5, 2.5)]
     public void TileLayoutMath_AdjacentTiles_ShareBitIdenticalContiguousEdges(double dpiScale, double zoom)

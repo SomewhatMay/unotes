@@ -71,7 +71,14 @@ public sealed class UpdateChannelTests
         Assert.Equal(0.35, defaults.StabilizationStrength, 3);
         Assert.True(defaults.EnableSmartInkGestures);
         Assert.Equal(3, defaults.FavoritePenSlots.Count);
+        Assert.Equal(StrokeTool.FountainPen, defaults.FavoritePenSlots[0].Tool);
+        Assert.Equal(StrokeTool.BallPen, defaults.FavoritePenSlots[1].Tool);
+        Assert.Equal(StrokeTool.Highlighter, defaults.FavoritePenSlots[2].Tool);
+        Assert.True(defaults.FavoritePenSlots[2].HighlighterSnap);
         Assert.Equal(PaperTemplate.Ruled, defaults.DefaultPaperTemplate);
+        Assert.Equal(PaperColor.White, defaults.DefaultPaperColor);
+        Assert.Equal(PageSize.A4, defaults.DefaultPageSize);
+        Assert.Equal(CanvasMode.FixedPages, defaults.DefaultCanvasMode);
         Assert.True(defaults.DefaultZoomAutoAdvance);
         Assert.False(defaults.ShowTelemetryHudByDefault);
         Assert.Null(defaults.UpdateChannel);
@@ -88,11 +95,11 @@ public sealed class UpdateChannelTests
             custom.EnableSmartInkGestures = false;
             custom.FavoritePenSlots.Add(new FavoritePenSlot
             {
-                Name = "Red Brush 4.5",
-                Tool = StrokeTool.BrushPen,
-                ColorArgb = 0xFFDC2626,
-                Width = 4.5f,
-                HighlighterSnap = false
+                Name = "Snap Highlighter 14",
+                Tool = StrokeTool.Highlighter,
+                ColorArgb = 0x664ADE80,
+                Width = 14.0f,
+                HighlighterSnap = true
             });
             custom.DefaultPaperTemplate = PaperTemplate.IsometricGrid;
             custom.DefaultPaperColor = PaperColor.Cream;
@@ -111,10 +118,11 @@ public sealed class UpdateChannelTests
             Assert.Equal(0.75, loaded.StabilizationStrength, 3);
             Assert.False(loaded.EnableSmartInkGestures);
             Assert.Equal(4, loaded.FavoritePenSlots.Count);
-            Assert.Equal("Red Brush 4.5", loaded.FavoritePenSlots[3].Name);
-            Assert.Equal(StrokeTool.BrushPen, loaded.FavoritePenSlots[3].Tool);
-            Assert.Equal(0xFFDC2626u, loaded.FavoritePenSlots[3].ColorArgb);
-            Assert.Equal(4.5f, loaded.FavoritePenSlots[3].Width, 2);
+            Assert.Equal("Snap Highlighter 14", loaded.FavoritePenSlots[3].Name);
+            Assert.Equal(StrokeTool.Highlighter, loaded.FavoritePenSlots[3].Tool);
+            Assert.Equal(0x664ADE80u, loaded.FavoritePenSlots[3].ColorArgb);
+            Assert.Equal(14.0f, loaded.FavoritePenSlots[3].Width, 2);
+            Assert.True(loaded.FavoritePenSlots[3].HighlighterSnap);
             Assert.Equal(PaperTemplate.IsometricGrid, loaded.DefaultPaperTemplate);
             Assert.Equal(PaperColor.Cream, loaded.DefaultPaperColor);
             Assert.Equal(PageSize.Letter, loaded.DefaultPageSize);
