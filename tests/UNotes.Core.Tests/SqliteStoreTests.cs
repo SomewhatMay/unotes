@@ -79,6 +79,52 @@ public sealed class SqliteStoreTests
         }
     }
 
+    [Fact]
+    public void LightweightMetadataQueries_BoundedUndo_AndHandwritingIndexDoesNotBumpLibraryVersion()
+    {
+        string dbPath = Path.Combine(Path.GetTempPath(), $"unotes_opt_{Guid.NewGuid():N}.db");
+        try
+        {
+            using var store = new SqliteStore(dbPath, synchronousFull: false);
+            var doc = new DocumentModel
+            {
+                Title = "Compute Opt Test",
+                PaperTemplate = PaperTemplate.Cornell
+            };
+            store.UpsertDocument(doc);
+            var p0 = store.AddPage(doc.Id, 0);
+            store.AddPage(doc.Id, 1);
+
+            Assert.Equal(PaperTemplate.Cornell, store.GetNotebookPaperTemplate(doc.Id));
+            Assert.Null(store.GetNotebookPaperTemplate(Guid.NewGuid()));
+            Assert.Equal(2, store.GetPageCount(doc.Id));
+
+            long verBefore = store.LibraryVersion;
+            store.UpsertHandwritingIndex(doc.Id, p0.PageId, "quantum mechanics");
+            Assert.Equal(verBefore, store.LibraryVersion);
+
+            var undo = new UndoRedoManager(maxHistory: 3);
+            var strokes = Enumerable.Range(0, 5).Select(i => MakeStroke(i * 10, 0, i + 1)).ToList();
+            foreach (var s in strokes)
+            {
+                store.UpsertStroke(doc.Id, s, p0.PageId);
+                undo.Record(new AddStrokeOperation(s, p0.PageId));
+            }
+            Assert.Equal(3, undo.UndoCount);
+            Assert.True(undo.Undo(store, doc.Id));
+            Assert.True(undo.Undo(store, doc.Id));
+            Assert.True(undo.Undo(store, doc.Id));
+            Assert.False(undo.Undo(store, doc.Id));
+            Assert.Equal(2, store.LoadStrokes(doc.Id, includeDeleted: false).Count);
+        }
+        finally
+        {
+            TryDelete(dbPath);
+            TryDelete(dbPath + "-wal");
+            TryDelete(dbPath + "-shm");
+        }
+    }
+
     private static Stroke MakeStroke(double ox, double oy, long z)
     {
         var pts = new StrokePoint[12];

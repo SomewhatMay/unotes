@@ -20,6 +20,7 @@ public sealed class HandwritingOcrService : IDisposable
     private readonly ConcurrentDictionary<(Guid NotebookId, Guid PageId), CancellationTokenSource> _pending = new();
     private readonly TimeSpan _debounceDelay;
     private volatile bool _disposed;
+    private volatile bool _recognizerUnavailable;
 
     public HandwritingOcrService(SqliteStore store, TimeSpan? debounceDelay = null)
     {
@@ -29,14 +30,14 @@ public sealed class HandwritingOcrService : IDisposable
 
     public void SchedulePageRecognition(Guid notebookId, Guid pageId, int pageIndex)
     {
-        if (_disposed || notebookId == Guid.Empty || pageId == Guid.Empty) return;
+        if (_disposed || _recognizerUnavailable || notebookId == Guid.Empty || pageId == Guid.Empty) return;
 
         var key = (notebookId, pageId);
         var cts = new CancellationTokenSource();
         if (_pending.TryGetValue(key, out var previous))
         {
+            // Only cancel; the owning task's finally block disposes previous to avoid a dispose race.
             try { previous.Cancel(); } catch { }
-            try { previous.Dispose(); } catch { }
         }
         _pending[key] = cts;
 
@@ -45,9 +46,8 @@ public sealed class HandwritingOcrService : IDisposable
             try
             {
                 await Task.Delay(_debounceDelay, cts.Token).ConfigureAwait(false);
-                if (cts.IsCancellationRequested || _disposed) return;
+                if (cts.IsCancellationRequested || _disposed || _recognizerUnavailable) return;
 
-                Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
                 await RecognizeAndIndexPageAsync(notebookId, pageId, pageIndex, cts.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
@@ -56,7 +56,8 @@ public sealed class HandwritingOcrService : IDisposable
             }
             catch
             {
-                // Silently degrade on systems/sandboxes without handwriting recognition packages
+                // Circuit-break on systems/sandboxes without handwriting recognition packages
+                _recognizerUnavailable = true;
             }
             finally
             {
@@ -88,13 +89,18 @@ public sealed class HandwritingOcrService : IDisposable
             return;
         }
 
-        string recognized = await RunSystemInkAnalyzerAsync(penStrokes, ct).ConfigureAwait(false);
+        string? recognized = await RunSystemInkAnalyzerAsync(penStrokes, ct).ConfigureAwait(false);
+        if (recognized == null)
+        {
+            _recognizerUnavailable = true;
+            return;
+        }
         if (ct.IsCancellationRequested || _disposed) return;
 
         _store.UpsertHandwritingIndex(notebookId, pageId, recognized);
     }
 
-    private static async Task<string> RunSystemInkAnalyzerAsync(IReadOnlyList<Stroke> strokes, CancellationToken ct)
+    private static async Task<string?> RunSystemInkAnalyzerAsync(IReadOnlyList<Stroke> strokes, CancellationToken ct)
     {
         try
         {
@@ -133,10 +139,14 @@ public sealed class HandwritingOcrService : IDisposable
 
             return analyzer.AnalysisRoot?.RecognizedText ?? string.Empty;
         }
+        catch (OperationCanceledException)
+        {
+            return string.Empty;
+        }
         catch
         {
-            // Defensively swallow COMException / recognizer-unavailable errors
-            return string.Empty;
+            // Signal caller to circuit-break on COMException / recognizer-unavailable errors
+            return null;
         }
     }
 

@@ -39,13 +39,15 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private static Guid s_clipboardSourceDocumentId;
     private static int s_clipboardSourcePageIndex = -1;
 
+    private readonly record struct PersistItem(Action? Work, ManualResetEventSlim? FlushGate);
+
     private readonly SqliteStore _store;
     private readonly DocumentModel _document;
     private readonly RenderThread _renderThread;
     private readonly PdfService _pdfService = new();
     private readonly UndoRedoManager _undoRedo = new();
     private readonly HandwritingOcrService _handwritingOcr;
-    private readonly Channel<Action> _persistChannel = Channel.CreateUnbounded<Action>(
+    private readonly Channel<PersistItem> _persistChannel = Channel.CreateUnbounded<PersistItem>(
         new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
     private readonly Task _persistWorker;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _hudTimer;
@@ -998,6 +1000,8 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                     var s = pageStrokes[j];
                     if (!s.IsDeleted) existingStrokes.Add(s);
                 }
+                // RenderThread takes ownership of loaded strokes; drop duplicate roots from _document.Pages.
+                pageStrokes.Clear();
             }
             if (existingStrokes.Count > 0)
             {
@@ -1196,21 +1200,50 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private async Task RunPersistenceLoopAsync()
     {
         var reader = _persistChannel.Reader;
+        var workBatch = new List<Action>(16);
+        var flushGates = new List<ManualResetEventSlim>(4);
         while (await reader.WaitToReadAsync().ConfigureAwait(false))
         {
-            while (reader.TryRead(out var work))
+            workBatch.Clear();
+            flushGates.Clear();
+            while (reader.TryRead(out var item))
             {
-                try { work(); } catch { }
+                if (item.Work != null) workBatch.Add(item.Work);
+                if (item.FlushGate != null) flushGates.Add(item.FlushGate);
+            }
+
+            if (workBatch.Count == 1)
+            {
+                try { workBatch[0](); } catch { }
+            }
+            else if (workBatch.Count > 1)
+            {
+                try
+                {
+                    _store.ExecuteInTransaction(() =>
+                    {
+                        for (int i = 0; i < workBatch.Count; i++)
+                        {
+                            try { workBatch[i](); } catch { }
+                        }
+                    });
+                }
+                catch { }
+            }
+
+            for (int i = 0; i < flushGates.Count; i++)
+            {
+                try { flushGates[i].Set(); } catch { }
             }
         }
     }
 
-    private void EnqueuePersist(Action work) => _persistChannel.Writer.TryWrite(work);
+    private void EnqueuePersist(Action work) => _persistChannel.Writer.TryWrite(new PersistItem(work, null));
 
     private void FlushPersistence()
     {
         using var gate = new ManualResetEventSlim(false);
-        if (_persistChannel.Writer.TryWrite(() => gate.Set()))
+        if (_persistChannel.Writer.TryWrite(new PersistItem(null, gate)))
         {
             gate.Wait(TimeSpan.FromSeconds(3));
         }
@@ -1486,18 +1519,13 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             _document.Pages.Add(p);
         }
         var freshStrokes = _store.LoadStrokes(_document.Id, includeDeleted: false);
-        var byIndex = _document.Pages.ToDictionary(p => p.PageIndex);
-        foreach (var s in freshStrokes)
-        {
-            if (byIndex.TryGetValue(s.PageIndex, out var page)) page.Strokes.Add(s);
-        }
         var freshObjects = _store.LoadCanvasObjects(_document.Id, includeDeleted: false);
         _activePageIndex = Math.Clamp(_activePageIndex, 0, _document.Pages.Count - 1);
 
-        var loadedDoc = _store.LoadDocument(_document.Id);
-        if (loadedDoc != null)
+        var latestTemplate = _store.GetNotebookPaperTemplate(_document.Id);
+        if (latestTemplate.HasValue)
         {
-            _document.PaperTemplate = loadedDoc.PaperTemplate;
+            _document.PaperTemplate = latestTemplate.Value;
             var allTemplates = Enum.GetValues<PaperTemplate>();
             _suppressTemplateEvent = true;
             CmbPageTemplate.SelectedIndex = Math.Max(0, Array.IndexOf(allTemplates, _document.PaperTemplate));
