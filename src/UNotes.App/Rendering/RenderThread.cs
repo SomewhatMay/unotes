@@ -192,6 +192,7 @@ public sealed class RenderThread : IDisposable
     private float _tapeStartScreenX;
     private float _tapeStartScreenY;
     private CanvasObject? _tapePreview;
+    private readonly List<CanvasObject> _renderObjectsWithTape = new();
 
     // Laser pointer state (100% solid while pressed, 900ms fade only after release)
     private bool _laserDotActive;
@@ -510,9 +511,18 @@ public sealed class RenderThread : IDisposable
 
                     var lassoOverlay = BuildLassoOverlayState();
                     var laserOverlay = BuildLaserOverlayState(nowMs);
-                    var renderObjects = _tapePreview != null
-                        ? _canvasObjects.Append(_tapePreview).ToList()
-                        : _canvasObjects;
+                    IReadOnlyList<CanvasObject> renderObjects;
+                    if (_tapePreview != null)
+                    {
+                        _renderObjectsWithTape.Clear();
+                        _renderObjectsWithTape.AddRange(_canvasObjects);
+                        _renderObjectsWithTape.Add(_tapePreview);
+                        renderObjects = _renderObjectsWithTape;
+                    }
+                    else
+                    {
+                        renderObjects = _canvasObjects;
+                    }
 
                     var binderTabOverlay = (!_arbiter.IsReadOnly && _mainCamera.Mode == CanvasMode.FixedPages && _pageLayout.Layouts.Count > 0)
                         ? new BinderTabOverlayState(_hoveredBinderTabPageIndex, _hoveredBinderTabButton, _pages.Count)
@@ -1005,6 +1015,13 @@ public sealed class RenderThread : IDisposable
                 _requestedPdfPages.Remove(pdfPage.PageIndex);
                 break;
             }
+
+            case ReleaseRequestedPdfPagesCmd releasePdf:
+                foreach (int idx in releasePdf.PageIndices)
+                {
+                    _requestedPdfPages.Remove(idx);
+                }
+                break;
 
             case SetHasPdfDocumentCmd hasPdf:
                 _hasPdfDocument = hasPdf.HasPdf;

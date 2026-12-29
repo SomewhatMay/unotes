@@ -61,6 +61,8 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private readonly ConcurrentDictionary<int, Task<PdfPageText>> _pdfTextCache = new();
     private readonly ConcurrentDictionary<int, Task<IReadOnlyList<PdfLinkItem>>> _pdfLinkCache = new();
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _inactiveTrimTimer;
+    private CancellationTokenSource? _pdfRenderCts;
+    private int _viewportSyncQueued;
 
     private IInkInputAdapter? _inputAdapter;
     private ActiveInteractionMode _activeInteractionMode = ActiveInteractionMode.Ink;
@@ -955,7 +957,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
         if (!_renderingHooked)
         {
-            CompositionTarget.Rendering += OnCompositionTargetRendering;
+            _renderThread.OnFramePresented += OnRenderFramePresented;
             _renderingHooked = true;
         }
 
@@ -1605,22 +1607,55 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void HandlePdfPagesNeeded(IReadOnlyList<int> pageIndices)
     {
         if (_disposed || !_pdfService.IsOpen) return;
+        long gen = _pdfService.AdvanceViewportGeneration();
+        var nextCts = new CancellationTokenSource();
+        var prevCts = Interlocked.Exchange(ref _pdfRenderCts, nextCts);
+        try { prevCts?.Cancel(); } catch { }
+        try { prevCts?.Dispose(); } catch { }
+        var ct = nextCts.Token;
+
         _ = Task.Run(async () =>
         {
             int rw = Math.Clamp((int)Math.Round(_pdfDefaultWidthPt * (96.0 / 72.0)), 512, 1024);
             int rh = Math.Clamp((int)Math.Round(_pdfDefaultHeightPt * (96.0 / 72.0)), 512, 1440);
-            foreach (int pIdx in pageIndices)
+            List<int>? unfulfilled = null;
+            for (int i = 0; i < pageIndices.Count; i++)
             {
-                if (_disposed || !_pdfService.IsOpen) break;
+                int pIdx = pageIndices[i];
+                if (_disposed || !_pdfService.IsOpen || ct.IsCancellationRequested)
+                {
+                    unfulfilled ??= new List<int>();
+                    for (int j = i; j < pageIndices.Count; j++) unfulfilled.Add(pageIndices[j]);
+                    break;
+                }
                 try
                 {
-                    var tile = await _pdfService.RenderPageBgraAsync(pIdx, rw, rh);
-                    if (tile != null && !_disposed)
+                    var tile = await _pdfService.RenderPageBgraAsync(pIdx, rw, rh, viewportGeneration: gen, ct: ct);
+                    if (tile != null && !_disposed && !ct.IsCancellationRequested)
                     {
                         _renderThread.Commands.TryWrite(new SetPdfPageTileCmd(pIdx, tile));
                     }
+                    else
+                    {
+                        unfulfilled ??= new List<int>();
+                        unfulfilled.Add(pIdx);
+                    }
                 }
-                catch { }
+                catch (OperationCanceledException)
+                {
+                    unfulfilled ??= new List<int>();
+                    for (int j = i; j < pageIndices.Count; j++) unfulfilled.Add(pageIndices[j]);
+                    break;
+                }
+                catch
+                {
+                    unfulfilled ??= new List<int>();
+                    unfulfilled.Add(pIdx);
+                }
+            }
+            if (unfulfilled is { Count: > 0 } && !_disposed)
+            {
+                _renderThread.Commands.TryWrite(new ReleaseRequestedPdfPagesCmd(unfulfilled));
             }
         });
     }
@@ -2020,7 +2055,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     {
         if (_renderingHooked)
         {
-            CompositionTarget.Rendering -= OnCompositionTargetRendering;
+            _renderThread.OnFramePresented -= OnRenderFramePresented;
             _renderingHooked = false;
         }
         if (_trackedXamlRoot != null)
@@ -2030,12 +2065,18 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         }
     }
 
-    private void OnCompositionTargetRendering(object? sender, object e)
+    private void OnRenderFramePresented(TelemetrySnapshot _, long __)
     {
         if (_disposed || !_started || !_isTabActive) return;
-        var vp = _renderThread.LatestViewport;
-        SyncCanvasScrollBars(vp);
-        SyncHeaderIndicatorsIfChanged(vp);
+        if (Interlocked.Exchange(ref _viewportSyncQueued, 1) != 0) return;
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            Interlocked.Exchange(ref _viewportSyncQueued, 0);
+            if (_disposed || !_started || !_isTabActive) return;
+            var vp = _renderThread.LatestViewport;
+            SyncCanvasScrollBars(vp);
+            SyncHeaderIndicatorsIfChanged(vp);
+        });
     }
 
     private void SyncHeaderIndicatorsIfChanged(CameraViewportSnapshot vp)
@@ -4170,9 +4211,12 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _inactiveTrimTimer.Stop();
         if (_renderingHooked)
         {
-            CompositionTarget.Rendering -= OnCompositionTargetRendering;
+            _renderThread.OnFramePresented -= OnRenderFramePresented;
             _renderingHooked = false;
         }
+        var pdfCts = Interlocked.Exchange(ref _pdfRenderCts, null);
+        try { pdfCts?.Cancel(); } catch { }
+        try { pdfCts?.Dispose(); } catch { }
         ActualThemeChanged -= OnWorkspaceActualThemeChanged;
         if (_trackedXamlRoot != null)
         {

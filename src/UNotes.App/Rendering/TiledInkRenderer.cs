@@ -200,6 +200,11 @@ public sealed class TiledInkRenderer : IDisposable
     private CanvasRenderTarget? _scratchPaper;
     private CanvasRenderTarget? _scratchHighlighter;
 
+    // Bounded pool of evicted tile CanvasRenderTargets (reused across BuildTile misses to avoid GPU texture alloc/free churn)
+    private const int MaxPooledTileTargets = 24;
+    private readonly Stack<CanvasRenderTarget> _tileTargetPool = new(MaxPooledTileTargets);
+    private bool _bypassTilePool;
+
     // Multi-page PDF bitmap LRU cache (byte-bounded to MaxPdfCacheBytes and MaxPdfCachedPages;
     // drops managed BgraPixels immediately after GPU upload to avoid duplicating ~90 MB on LOH)
     private readonly Dictionary<int, PdfPageCacheEntry> _pdfPageCache = new();
@@ -257,6 +262,32 @@ public sealed class TiledInkRenderer : IDisposable
         StartCap = CanvasCapStyle.Round,
         EndCap = CanvasCapStyle.Round
     };
+    private readonly CanvasStrokeStyle _dashedStrokeStyle = new()
+    {
+        DashStyle = CanvasDashStyle.Dash
+    };
+    private readonly CanvasStrokeStyle _roundOverlayStrokeStyle = new()
+    {
+        StartCap = CanvasCapStyle.Round,
+        EndCap = CanvasCapStyle.Round,
+        LineJoin = CanvasLineJoin.Round
+    };
+    private readonly CanvasTextFormat _rulerTextFormat = new()
+    {
+        FontFamily = "Segoe UI",
+        FontSize = 11.5f,
+        FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+        HorizontalAlignment = CanvasHorizontalAlignment.Center,
+        VerticalAlignment = CanvasVerticalAlignment.Center
+    };
+    private readonly CanvasTextFormat _binderTagTextFormat = new()
+    {
+        FontFamily = "Segoe UI",
+        FontSize = 9.5f,
+        FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+        HorizontalAlignment = CanvasHorizontalAlignment.Center,
+        VerticalAlignment = CanvasVerticalAlignment.Center
+    };
 
     private float _mainWidth = 1280;
     private float _mainHeight = 800;
@@ -290,7 +321,27 @@ public sealed class TiledInkRenderer : IDisposable
         _attachMainSwapChain = attachMainSwapChain;
         _attachZoomSwapChain = attachZoomSwapChain;
         _onDeviceRecreated = onDeviceRecreated;
-        _tileCache = new LruTileCache<TileLayers>(vramBudgetBytes, layers => layers.Dispose());
+        _tileCache = new LruTileCache<TileLayers>(vramBudgetBytes, RecycleTileLayers);
+    }
+
+    private void RecycleTileLayers(TileLayers layers)
+    {
+        if (!_bypassTilePool && _device != null && _tileTargetPool.Count < MaxPooledTileTargets)
+        {
+            _tileTargetPool.Push(layers.CompositeLayer);
+        }
+        else
+        {
+            layers.Dispose();
+        }
+    }
+
+    private void ClearTileTargetPool()
+    {
+        while (_tileTargetPool.Count > 0)
+        {
+            _tileTargetPool.Pop().Dispose();
+        }
     }
 
     public void InitializeDevice(float mainWidth, float mainHeight, float dpi)
@@ -333,7 +384,10 @@ public sealed class TiledInkRenderer : IDisposable
 
         if (dpiChanged)
         {
+            _bypassTilePool = true;
             _tileCache.Clear();
+            ClearTileTargetPool();
+            _bypassTilePool = false;
             _scratchPaper?.Dispose();
             _scratchHighlighter?.Dispose();
             _scratchPaper = new CanvasRenderTarget(_device, TileSize, TileSize, _mainDpi);
@@ -450,7 +504,10 @@ public sealed class TiledInkRenderer : IDisposable
 
     public void TrimInactiveCaches()
     {
+        _bypassTilePool = true;
         _tileCache.Clear();
+        ClearTileTargetPool();
+        _bypassTilePool = false;
         ClearPdfPages();
         ClearImageBitmaps();
     }
@@ -1036,7 +1093,10 @@ public sealed class TiledInkRenderer : IDisposable
     {
         ClearWetFrozenChunks();
         ClearHotRing();
+        _bypassTilePool = true;
         _tileCache.Clear();
+        ClearTileTargetPool();
+        _bypassTilePool = false;
         ClearImageBitmaps();
         ClearPdfPages();
         _scratchPaper?.Dispose();
@@ -1399,7 +1459,9 @@ public sealed class TiledInkRenderer : IDisposable
         IReadOnlyList<PageModel>? pages,
         IReadOnlyList<CanvasObject>? canvasObjects)
     {
-        var composite = new CanvasRenderTarget(_device!, TileSize, TileSize, _mainDpi);
+        var composite = _tileTargetPool.Count > 0
+            ? _tileTargetPool.Pop()
+            : new CanvasRenderTarget(_device!, TileSize, TileSize, _mainDpi);
         var worldRect = key.GetWorldRect();
         float scale = (float)key.LodBucket;
 
@@ -2391,14 +2453,13 @@ public sealed class TiledInkRenderer : IDisposable
         ds.DrawText(obj.Text ?? string.Empty, textRect, fg, fmt);
     }
 
-    private static void DrawTapeObject(CanvasDrawingSession ds, CanvasObject obj, Rect destRect, float scale)
+    private void DrawTapeObject(CanvasDrawingSession ds, CanvasObject obj, Rect destRect, float scale)
     {
         var fill = ArgbToColor(obj.FillColorArgb);
         if (obj.IsRevealed)
         {
             ds.FillRoundedRectangle(destRect, 4f * scale, 4f * scale, Color.FromArgb(24, fill.R, fill.G, fill.B));
-            using var dashStyle = new CanvasStrokeStyle { DashStyle = CanvasDashStyle.Dash };
-            ds.DrawRoundedRectangle(destRect, 4f * scale, 4f * scale, Color.FromArgb(140, fill.R, fill.G, fill.B), 1.5f, dashStyle);
+            ds.DrawRoundedRectangle(destRect, 4f * scale, 4f * scale, Color.FromArgb(140, fill.R, fill.G, fill.B), 1.5f, _dashedStrokeStyle);
         }
         else
         {
@@ -2443,7 +2504,6 @@ public sealed class TiledInkRenderer : IDisposable
     private void DrawLassoOverlay(CanvasDrawingSession ds, ViewportCamera camera, LassoOverlayState overlay)
     {
         var accent = Color.FromArgb(230, 37, 99, 235);
-        using var dashStyle = new CanvasStrokeStyle { DashStyle = CanvasDashStyle.Dash };
 
         if (overlay.DrawingLoop != null && overlay.DrawingLoop.Count >= 2)
         {
@@ -2456,7 +2516,7 @@ public sealed class TiledInkRenderer : IDisposable
             }
             pb.EndFigure(CanvasFigureLoop.Open);
             using var geom = CanvasGeometry.CreatePath(pb);
-            ds.DrawGeometry(geom, accent, 1.8f, dashStyle);
+            ds.DrawGeometry(geom, accent, 1.8f, _dashedStrokeStyle);
         }
 
         if (overlay.SelectionBounds.HasValue && !overlay.SelectionBounds.Value.IsEmpty)
@@ -2469,22 +2529,19 @@ public sealed class TiledInkRenderer : IDisposable
             var rect = new Rect(tl.X, tl.Y, w, h);
 
             ds.FillRectangle(rect, Color.FromArgb(22, 37, 99, 235));
-            ds.DrawRectangle(rect, accent, 1.6f, dashStyle);
+            ds.DrawRectangle(rect, accent, 1.6f, _dashedStrokeStyle);
 
-            // 4 corner resize handles
+            // 4 corner resize handles (no heap array allocation per frame)
             const float hr = 5.5f;
-            var corners = new[]
-            {
-                new Vector2(tl.X, tl.Y),
-                new Vector2(tl.X + w, tl.Y),
-                new Vector2(tl.X + w, tl.Y + h),
-                new Vector2(tl.X, tl.Y + h)
-            };
-            for (int i = 0; i < corners.Length; i++)
-            {
-                ds.FillCircle(corners[i], hr, Color.FromArgb(255, 255, 255, 255));
-                ds.DrawCircle(corners[i], hr, accent, 2.0f);
-            }
+            var white = Color.FromArgb(255, 255, 255, 255);
+            var c0 = new Vector2(tl.X, tl.Y);
+            var c1 = new Vector2(tl.X + w, tl.Y);
+            var c2 = new Vector2(tl.X + w, tl.Y + h);
+            var c3 = new Vector2(tl.X, tl.Y + h);
+            ds.FillCircle(c0, hr, white); ds.DrawCircle(c0, hr, accent, 2.0f);
+            ds.FillCircle(c1, hr, white); ds.DrawCircle(c1, hr, accent, 2.0f);
+            ds.FillCircle(c2, hr, white); ds.DrawCircle(c2, hr, accent, 2.0f);
+            ds.FillCircle(c3, hr, white); ds.DrawCircle(c3, hr, accent, 2.0f);
 
             // Top rotation handle
             float midX = tl.X + w * 0.5f;
@@ -2511,17 +2568,11 @@ public sealed class TiledInkRenderer : IDisposable
                 }
                 pb.EndFigure(CanvasFigureLoop.Open);
                 using var geom = CanvasGeometry.CreatePath(pb);
-                using var strokeStyle = new CanvasStrokeStyle
-                {
-                    StartCap = CanvasCapStyle.Round,
-                    EndCap = CanvasCapStyle.Round,
-                    LineJoin = CanvasLineJoin.Round
-                };
 
                 byte glowAlpha = (byte)Math.Clamp((int)Math.Round(0.28f * fadeAlpha * 255f), 0, 255);
                 byte coreAlpha = (byte)Math.Clamp((int)Math.Round(0.95f * fadeAlpha * 255f), 0, 255);
-                ds.DrawGeometry(geom, Color.FromArgb(glowAlpha, 239, 68, 68), 10.0f, strokeStyle);
-                ds.DrawGeometry(geom, Color.FromArgb(coreAlpha, 255, 68, 68), 3.5f, strokeStyle);
+                ds.DrawGeometry(geom, Color.FromArgb(glowAlpha, 239, 68, 68), 10.0f, _roundOverlayStrokeStyle);
+                ds.DrawGeometry(geom, Color.FromArgb(coreAlpha, 255, 68, 68), 3.5f, _roundOverlayStrokeStyle);
             }
         }
 
@@ -2535,7 +2586,7 @@ public sealed class TiledInkRenderer : IDisposable
         }
     }
 
-    private static void DrawRulerOverlay(CanvasDrawingSession ds, ViewportCamera camera, RulerState ruler)
+    private void DrawRulerOverlay(CanvasDrawingSession ds, ViewportCamera camera, RulerState ruler)
     {
         var center = camera.WorldToScreen(ruler.CenterX, ruler.CenterY);
         float zoom = (float)camera.Zoom;
@@ -2598,15 +2649,7 @@ public sealed class TiledInkRenderer : IDisposable
         ds.DrawRoundedRectangle(pillRect, 12f, 12f, Color.FromArgb(140, 255, 255, 255), 1.0f);
 
         double displayAngle = Math.Abs(ruler.AngleDegrees) < 0.05 ? 0.0 : ruler.AngleDegrees;
-        using var fmt = new CanvasTextFormat
-        {
-            FontFamily = "Segoe UI",
-            FontSize = 11.5f,
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            HorizontalAlignment = CanvasHorizontalAlignment.Center,
-            VerticalAlignment = CanvasVerticalAlignment.Center
-        };
-        ds.DrawText($"{displayAngle:F1}°", pillRect, Color.FromArgb(255, 248, 250, 252), fmt);
+        ds.DrawText($"{displayAngle:F1}°", pillRect, Color.FromArgb(255, 248, 250, 252), _rulerTextFormat);
 
         ds.Transform = prevTransform;
     }
@@ -2638,27 +2681,16 @@ public sealed class TiledInkRenderer : IDisposable
         const float btnH = BinderTabLayout.ButtonHeight;
         const float gapH = BinderTabLayout.GroupGapHeight;
 
-        using var tagFmt = new CanvasTextFormat
-        {
-            FontFamily = "Segoe UI",
-            FontSize = 9.5f,
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            HorizontalAlignment = CanvasHorizontalAlignment.Center,
-            VerticalAlignment = CanvasVerticalAlignment.Center
-        };
-
-        using var iconStrokeStyle = new CanvasStrokeStyle
-        {
-            StartCap = CanvasCapStyle.Round,
-            EndCap = CanvasCapStyle.Round,
-            LineJoin = CanvasLineJoin.Round
-        };
+        var tagFmt = _binderTagTextFormat;
+        var iconStrokeStyle = _roundOverlayStrokeStyle;
 
         int totalPages = Math.Max(1, state.TotalPageCount);
+        var visibleWorld = camera.GetVisibleWorldRect().Inflate(BinderTabLayout.TabWidth / Math.Max(0.1, camera.Zoom) + 16.0);
 
         for (int i = 0; i < pageLayouts.Count; i++)
         {
             var pl = pageLayouts[i];
+            if (!visibleWorld.Intersects(pl.WorldRect)) continue;
             var bl = camera.WorldToScreen(pl.WorldRect.MinX, pl.WorldRect.MaxY);
             // Snap to the exact physical-pixel grid used by TileLayoutMath so the tab aligns
             // 0.0px flush with the page's left and bottom edges at 100%/125%/150%/200% DPI.
@@ -2887,12 +2919,20 @@ public sealed class TiledInkRenderer : IDisposable
         _attachMainSwapChain(null);
         _attachZoomSwapChain(null);
 
+        _bypassTilePool = true;
+        _tileCache.Clear();
+        ClearTileTargetPool();
+        _bypassTilePool = false;
         _mainSwapChain?.Dispose();
         _mainSwapChain = null;
         _zoomSwapChain?.Dispose();
         _zoomSwapChain = null;
         _geometricClosedStrokeStyle.Dispose();
         _geometricOpenStrokeStyle.Dispose();
+        _dashedStrokeStyle.Dispose();
+        _roundOverlayStrokeStyle.Dispose();
+        _rulerTextFormat.Dispose();
+        _binderTagTextFormat.Dispose();
         _device?.Dispose();
         _device = null;
     }
