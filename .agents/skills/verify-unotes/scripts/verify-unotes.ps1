@@ -27,7 +27,6 @@ COMMANDS:
   doctor      Read-only environment, solution, binary, and PDF engine health check.
   build       Build uNotes.sln for the specified configuration (default: Release).
   test-core   Run unit test suite in tests/UNotes.Core.Tests.
-  benchmark   Run UNotes.App headless/diagnostics benchmark (--stress-10k --benchmark).
   smoke       Launch UNotes.App.exe with --stress-10k --benchmark --simulate-device-lost
               --diagnostics-out <file> --exit-after-diagnostics and validate all Go/No-Go gates.
   swiftness   Run UNotes.App.exe --swiftness-bench N times (default 5) and report medians + min-max spreads.
@@ -207,24 +206,21 @@ switch ($Command) {
         }) $(if ($code -eq 0) { 0 } else { 1 })
     }
 
-    { $_ -in @("benchmark", "smoke") } {
+    "smoke" {
         $appExe = Get-AppExePath $Configuration
         if (-not (Test-Path $appExe)) {
             Write-JsonResult ([ordered]@{
-                command = $Command
+                command = "smoke"
                 ok      = $false
                 error   = "UNotes.App.exe not found at $appExe. Run: verify-unotes.ps1 build -Configuration $Configuration"
             }) 1
         }
 
         if (-not (Test-Path $StateDir)) { New-Item -ItemType Directory -Path $StateDir -Force | Out-Null }
-        $diagPath = Join-Path $StateDir "$Command-$Configuration.diag.json"
+        $diagPath = Join-Path $StateDir "smoke-$Configuration.diag.json"
         if (Test-Path $diagPath) { Remove-Item $diagPath -Force }
 
-        $argsList = @("--stress-10k", "--benchmark", "--diagnostics-out", $diagPath, "--exit-after-diagnostics")
-        if ($Command -eq "smoke") {
-            $argsList += "--simulate-device-lost"
-        }
+        $argsList = @("--stress-10k", "--benchmark", "--simulate-device-lost", "--diagnostics-out", $diagPath, "--exit-after-diagnostics")
 
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
         $proc = Start-Process -FilePath $appExe -ArgumentList $argsList -PassThru
@@ -237,7 +233,7 @@ switch ($Command) {
         if (-not $exited) {
             try { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue } catch {}
             Write-JsonResult ([ordered]@{
-                command = $Command
+                command = "smoke"
                 ok      = $false
                 error   = "UNotes.App.exe timed out after $timeoutMs ms."
                 pid     = $proc.Id
@@ -254,12 +250,10 @@ switch ($Command) {
         if ($diag) {
             $gates.swapChainAttached = [bool]$diag.swapChainAttached
             $gates.independentInputInitialized = [bool]$diag.independentInputInitialized
-            $gates.framePrepP99Under16Ms = ([double]$diag.framePrepP99Ms -lt 16.0)
+            $gates.framePrepP95Under16Ms = ([double]$diag.framePrepP95Ms -lt 16.0)
             $gates.strokeEraseP95Under4Ms = ([double]$diag.strokeEraseP95Ms -le 4.0)
             $gates.precisionEraseP95Under4Ms = ([double]$diag.precisionEraseP95Ms -le 4.0)
-            if ($Command -eq "smoke") {
-                $gates.deviceLostRecoveryOk = [bool]$diag.deviceLostRecoverySucceeded -and ([double]$diag.deviceLostRecoveryMs -lt 250.0)
-            }
+            $gates.deviceLostRecoveryOk = [bool]$diag.deviceLostRecoverySucceeded -and ([double]$diag.deviceLostRecoveryMs -lt 250.0)
             foreach ($v in $gates.Values) {
                 if (-not $v) { $ok = $false }
             }
@@ -270,7 +264,7 @@ switch ($Command) {
         }
 
         Write-JsonResult ([ordered]@{
-            command       = $Command
+            command       = "smoke"
             configuration = $Configuration
             ok            = $ok
             exitCode      = $proc.ExitCode

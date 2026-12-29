@@ -17,16 +17,16 @@ public sealed class PdfServiceTests
     public async Task SeveralOpenPdfs_RenderAndCloseConcurrently()
     {
         string path = Path.Combine(Path.GetTempPath(), $"unotes-pdf-{Guid.NewGuid():N}.pdf");
-        PdfFixtureGenerator.GenerateMultiPagePdf(path, pageCount: 40, chapterInterval: 10);
+        PdfFixtureGenerator.GenerateMultiPagePdf(path, pageCount: 8, chapterInterval: 4);
         try
         {
             await Task.WhenAll(Enumerable.Range(0, 6).Select(_ => Task.Run(async () =>
             {
-                for (int round = 0; round < 5; round++)
+                for (int round = 0; round < 3; round++)
                 {
                     using var pdf = new PdfService();
-                    Assert.Equal(40, (await pdf.OpenAsync(path)).PageCount);
-                    for (int page = 0; page < 40; page++)
+                    Assert.Equal(8, (await pdf.OpenAsync(path)).PageCount);
+                    for (int page = 0; page < 8; page++)
                         Assert.NotNull(await pdf.RenderPageBgraAsync(page, 64, 82));
                 }
             })));

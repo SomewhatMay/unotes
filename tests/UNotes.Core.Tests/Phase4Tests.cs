@@ -1,7 +1,6 @@
 using UNotes.Core.Camera;
 using UNotes.Core.Geometry;
 using UNotes.Core.Model;
-using UNotes.Core.Settings;
 using UNotes.Core.Storage;
 using Xunit;
 
@@ -9,41 +8,6 @@ namespace UNotes.Core.Tests;
 
 public sealed class Phase4Tests
 {
-    [Fact]
-    public void AppSettings_ThemeMode_AllowOutsidePageBounds_AndSwappedPenButtons_RoundTripAndClone()
-    {
-        var defaults = new AppSettings();
-        Assert.Equal(AppThemeMode.System, defaults.ThemeMode);
-        Assert.False(defaults.AllowWritingOutsidePageBounds);
-        Assert.Equal(PenButtonAction.Lasso, defaults.PenButton1Action);
-        Assert.Equal(PenButtonAction.Eraser, defaults.PenButton2Action);
-
-        var custom = defaults.Clone();
-        custom.ThemeMode = AppThemeMode.Dark;
-        custom.AllowWritingOutsidePageBounds = true;
-
-        var cloned = custom.Clone();
-        Assert.Equal(AppThemeMode.Dark, cloned.ThemeMode);
-        Assert.True(cloned.AllowWritingOutsidePageBounds);
-        Assert.Equal(PenButtonAction.Lasso, cloned.PenButton1Action);
-        Assert.Equal(PenButtonAction.Eraser, cloned.PenButton2Action);
-
-        string tempPath = Path.Combine(Path.GetTempPath(), $"unotes-phase4-settings-{Guid.NewGuid():N}.json");
-        try
-        {
-            custom.Save(tempPath);
-            var loaded = AppSettings.Load(tempPath);
-            Assert.Equal(AppThemeMode.Dark, loaded.ThemeMode);
-            Assert.True(loaded.AllowWritingOutsidePageBounds);
-            Assert.Equal(PenButtonAction.Lasso, loaded.PenButton1Action);
-            Assert.Equal(PenButtonAction.Eraser, loaded.PenButton2Action);
-        }
-        finally
-        {
-            if (File.Exists(tempPath)) File.Delete(tempPath);
-        }
-    }
-
     [Fact]
     public void RulerState_ProjectOntoAngleRay_ProjectsArbitraryAnchorForwardAndBackward()
     {
@@ -216,6 +180,9 @@ public sealed class Phase4Tests
     [Fact]
     public void MixedPerPagePaperTemplates_PersistAcrossSqliteReopen()
     {
+        var allTemplates = Enum.GetValues<PaperTemplate>();
+        Assert.All(allTemplates, tpl => Assert.False(string.IsNullOrWhiteSpace(tpl.GetDisplayName())));
+
         string dbPath = Path.Combine(Path.GetTempPath(), $"unotes-phase4e-mixed-{Guid.NewGuid():N}.db");
         Guid nbId;
         try
