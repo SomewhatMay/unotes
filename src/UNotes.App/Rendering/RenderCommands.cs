@@ -110,6 +110,7 @@ public sealed record DeleteCanvasObjectsCmd(IReadOnlyList<Guid> Ids) : RenderCmd
 public sealed record ClearPageCmd(int? PageIndex = null) : RenderCmd;
 public sealed record SetPdfBackgroundCmd(PdfRenderedTile? Tile) : RenderCmd;
 public sealed record SetPdfPageTileCmd(int PageIndex, PdfRenderedTile Tile) : RenderCmd;
+public sealed record ReleaseRequestedPdfPagesCmd(IReadOnlyList<int> PageIndices) : RenderCmd;
 public sealed record SetHasPdfDocumentCmd(bool HasPdf, int PdfPageCount) : RenderCmd;
 public sealed record SetPdfTextSelectionCmd(IReadOnlyList<RectD> WorldRects) : RenderCmd;
 public sealed record LassoRecolorCmd(uint ColorArgb) : RenderCmd;
