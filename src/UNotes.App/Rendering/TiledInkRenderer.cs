@@ -121,6 +121,8 @@ public sealed class TiledInkRenderer : IDisposable
     public const int MaxHotStrokes = 96;
     public const int HotBakeBatchSize = 6;
     public const int MaxPdfCachedPages = 16;
+    public const long MaxPdfCacheBytes = 64L * 1024 * 1024;
+    public const long MaxImageCacheBytes = 64L * 1024 * 1024;
     private const int WetChunkPoints = 32;
     private static readonly int[] LodBuckets = [1, 2, 4];
     private static readonly long TileBudgetTicks = (long)(0.004 * Stopwatch.Frequency);
@@ -146,14 +148,25 @@ public sealed class TiledInkRenderer : IDisposable
 
     private sealed class PdfPageCacheEntry : IDisposable
     {
-        public required PdfRenderedTile Tile { get; init; }
-        public CanvasBitmap? Bitmap { get; set; }
+        public required CanvasBitmap Bitmap { get; init; }
+        public required long ByteSize { get; init; }
         public required LinkedListNode<int> LruNode { get; init; }
 
         public void Dispose()
         {
-            Bitmap?.Dispose();
-            Bitmap = null;
+            Bitmap.Dispose();
+        }
+    }
+
+    private sealed class ImageCacheEntry : IDisposable
+    {
+        public required CanvasBitmap Bitmap { get; init; }
+        public required long ByteSize { get; init; }
+        public required LinkedListNode<string> LruNode { get; init; }
+
+        public void Dispose()
+        {
+            Bitmap.Dispose();
         }
     }
 
@@ -187,12 +200,17 @@ public sealed class TiledInkRenderer : IDisposable
     private CanvasRenderTarget? _scratchPaper;
     private CanvasRenderTarget? _scratchHighlighter;
 
-    // Multi-page PDF bitmap LRU cache (capped at MaxPdfCachedPages)
+    // Multi-page PDF bitmap LRU cache (byte-bounded to MaxPdfCacheBytes and MaxPdfCachedPages;
+    // drops managed BgraPixels immediately after GPU upload to avoid duplicating ~90 MB on LOH)
     private readonly Dictionary<int, PdfPageCacheEntry> _pdfPageCache = new();
     private readonly LinkedList<int> _pdfLru = new();
+    private long _pdfCacheBytes;
 
-    // Cached image bitmaps keyed by AssetPath
-    private readonly Dictionary<string, CanvasBitmap> _imageCache = new(StringComparer.OrdinalIgnoreCase);
+    // Byte-bounded LRU cache for image bitmaps keyed by AssetPath
+    private readonly Dictionary<string, ImageCacheEntry> _imageCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly LinkedList<string> _imageLru = new();
+    private long _imageCacheBytes;
+    private readonly Action? _onDeviceRecreated;
 
     private readonly LruTileCache<TileLayers> _tileCache;
     private readonly List<RTreeIndex.IndexedStroke> _queryBuffer = new(256);
@@ -266,10 +284,12 @@ public sealed class TiledInkRenderer : IDisposable
     public TiledInkRenderer(
         Action<CanvasSwapChain?> attachMainSwapChain,
         Action<CanvasSwapChain?> attachZoomSwapChain,
-        long vramBudgetBytes = 192L * 1024 * 1024)
+        long vramBudgetBytes = 192L * 1024 * 1024,
+        Action? onDeviceRecreated = null)
     {
         _attachMainSwapChain = attachMainSwapChain;
         _attachZoomSwapChain = attachZoomSwapChain;
+        _onDeviceRecreated = onDeviceRecreated;
         _tileCache = new LruTileCache<TileLayers>(vramBudgetBytes, layers => layers.Dispose());
     }
 
@@ -372,32 +392,40 @@ public sealed class TiledInkRenderer : IDisposable
 
     public void SetPdfPageTile(int pageIndex, PdfRenderedTile tile, RectD? invalidateWorldRect)
     {
+        if (_device == null) return;
+
         if (_pdfPageCache.TryGetValue(pageIndex, out var existing))
         {
             _pdfLru.Remove(existing.LruNode);
+            _pdfCacheBytes -= existing.ByteSize;
             existing.Dispose();
             _pdfPageCache.Remove(pageIndex);
         }
 
-        while (_pdfPageCache.Count >= MaxPdfCachedPages && _pdfLru.Last != null)
+        long newBytes = (long)tile.WidthPx * tile.HeightPx * 4L;
+        while ((_pdfPageCache.Count >= MaxPdfCachedPages || (_pdfCacheBytes + newBytes > MaxPdfCacheBytes && _pdfPageCache.Count > 0))
+               && _pdfLru.Last != null)
         {
             int victim = _pdfLru.Last.Value;
             _pdfLru.RemoveLast();
             if (_pdfPageCache.TryGetValue(victim, out var vEntry))
             {
+                _pdfCacheBytes -= vEntry.ByteSize;
                 vEntry.Dispose();
                 _pdfPageCache.Remove(victim);
             }
         }
 
+        // Upload to GPU immediately and drop the managed BgraPixels array (no LOH duplication)
+        CanvasBitmap bmp = CreatePdfBitmap(_device, tile);
         var node = _pdfLru.AddFirst(pageIndex);
-        CanvasBitmap? bmp = _device != null ? CreatePdfBitmap(_device, tile) : null;
         _pdfPageCache[pageIndex] = new PdfPageCacheEntry
         {
-            Tile = tile,
             Bitmap = bmp,
+            ByteSize = newBytes,
             LruNode = node
         };
+        _pdfCacheBytes += newBytes;
 
         if (invalidateWorldRect.HasValue && !invalidateWorldRect.Value.IsEmpty)
         {
@@ -417,6 +445,14 @@ public sealed class TiledInkRenderer : IDisposable
         }
         _pdfPageCache.Clear();
         _pdfLru.Clear();
+        _pdfCacheBytes = 0;
+    }
+
+    public void TrimInactiveCaches()
+    {
+        _tileCache.Clear();
+        ClearPdfPages();
+        ClearImageBitmaps();
     }
 
     private CanvasBitmap? TryGetPdfBitmap(int pageIndex)
@@ -428,10 +464,6 @@ public sealed class TiledInkRenderer : IDisposable
         {
             _pdfLru.Remove(entry.LruNode);
             _pdfLru.AddFirst(entry.LruNode);
-        }
-        if (entry.Bitmap == null && _device != null)
-        {
-            entry.Bitmap = CreatePdfBitmap(_device, entry.Tile);
         }
         return entry.Bitmap;
     }
@@ -445,23 +477,15 @@ public sealed class TiledInkRenderer : IDisposable
             Windows.Graphics.DirectX.DirectXPixelFormat.B8G8R8A8UIntNormalized,
             96.0f);
 
-    private void RestorePdfBitmaps()
-    {
-        if (_device == null) return;
-        foreach (var entry in _pdfPageCache.Values)
-        {
-            entry.Bitmap?.Dispose();
-            entry.Bitmap = CreatePdfBitmap(_device, entry.Tile);
-        }
-    }
-
     private void ClearImageBitmaps()
     {
-        foreach (var bmp in _imageCache.Values)
+        foreach (var entry in _imageCache.Values)
         {
-            bmp.Dispose();
+            entry.Dispose();
         }
         _imageCache.Clear();
+        _imageLru.Clear();
+        _imageCacheBytes = 0;
     }
 
     private CanvasBitmap? TryGetOrLoadImageBitmap(string? assetPath)
@@ -470,12 +494,39 @@ public sealed class TiledInkRenderer : IDisposable
             return null;
 
         if (_imageCache.TryGetValue(assetPath, out var cached))
-            return cached;
+        {
+            if (_imageLru.First != cached.LruNode)
+            {
+                _imageLru.Remove(cached.LruNode);
+                _imageLru.AddFirst(cached.LruNode);
+            }
+            return cached.Bitmap;
+        }
 
         try
         {
             var bmp = CanvasBitmap.LoadAsync(_device, assetPath).AsTask().GetAwaiter().GetResult();
-            _imageCache[assetPath] = bmp;
+            long bytes = Math.Max(4096L, (long)bmp.SizeInPixels.Width * bmp.SizeInPixels.Height * 4L);
+            while (_imageCacheBytes + bytes > MaxImageCacheBytes && _imageLru.Last != null)
+            {
+                string victim = _imageLru.Last.Value;
+                _imageLru.RemoveLast();
+                if (_imageCache.TryGetValue(victim, out var vEntry))
+                {
+                    _imageCacheBytes -= vEntry.ByteSize;
+                    vEntry.Dispose();
+                    _imageCache.Remove(victim);
+                }
+            }
+
+            var node = _imageLru.AddFirst(assetPath);
+            _imageCache[assetPath] = new ImageCacheEntry
+            {
+                Bitmap = bmp,
+                ByteSize = bytes,
+                LruNode = node
+            };
+            _imageCacheBytes += bytes;
             return bmp;
         }
         catch
@@ -987,11 +1038,7 @@ public sealed class TiledInkRenderer : IDisposable
         ClearHotRing();
         _tileCache.Clear();
         ClearImageBitmaps();
-        foreach (var entry in _pdfPageCache.Values)
-        {
-            entry.Bitmap?.Dispose();
-            entry.Bitmap = null;
-        }
+        ClearPdfPages();
         _scratchPaper?.Dispose();
         _scratchPaper = null;
         _scratchHighlighter?.Dispose();
@@ -1016,7 +1063,7 @@ public sealed class TiledInkRenderer : IDisposable
         _device = new CanvasDevice(forceSoftwareRenderer: false);
         _scratchPaper = new CanvasRenderTarget(_device, TileSize, TileSize, _mainDpi);
         _scratchHighlighter = new CanvasRenderTarget(_device, TileSize, TileSize, _mainDpi);
-        RestorePdfBitmaps();
+        _onDeviceRecreated?.Invoke();
 
         _mainSwapChain = new CanvasSwapChain(_device, _mainWidth, _mainHeight, _mainDpi);
         using (var ds = _mainSwapChain.CreateDrawingSession(_backdropColor)) { }

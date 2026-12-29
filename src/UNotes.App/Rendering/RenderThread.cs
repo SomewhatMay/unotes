@@ -287,7 +287,10 @@ public sealed class RenderThread : IDisposable
     {
         _cmdWriter = new WakingChannelWriter<RenderCmd>(_cmdChannel.Writer, _wakeEvent);
         _inputWriter = new WakingChannelWriter<RawInputSample>(_inputChannel.Writer, _wakeEvent);
-        _renderer = new TiledInkRenderer(attachMainSwapChain, attachZoomSwapChain);
+        _renderer = new TiledInkRenderer(
+            attachMainSwapChain,
+            attachZoomSwapChain,
+            onDeviceRecreated: () => _requestedPdfPages.Clear());
         _zoomCamera.SetZoomDirect(2.5);
         _zoomCamera.WorldX = 60;
         _zoomCamera.WorldY = 60;
@@ -320,6 +323,22 @@ public sealed class RenderThread : IDisposable
         _thread.Start();
     }
 
+    private int _trimCachesRequested;
+
+    public void RequestTrimInactiveCaches()
+    {
+        lock (_suspendLock)
+        {
+            if (_disposed) return;
+            Interlocked.Exchange(ref _trimCachesRequested, 1);
+            if (_suspended)
+            {
+                _resumeEvent.Set();
+                _wakeEvent.Set();
+            }
+        }
+    }
+
     public void SetSuspended(bool suspended)
     {
         lock (_suspendLock)
@@ -333,6 +352,7 @@ public sealed class RenderThread : IDisposable
             }
             else
             {
+                Interlocked.Exchange(ref _trimCachesRequested, 0);
                 _needsRedrawOnResume = true;
                 _resumeEvent.Set();
                 _wakeEvent.Set();
@@ -352,9 +372,30 @@ public sealed class RenderThread : IDisposable
             {
                 if (_suspended)
                 {
+                    bool doTrim = false;
+                    lock (_suspendLock)
+                    {
+                        if (_suspended)
+                        {
+                            if (Interlocked.Exchange(ref _trimCachesRequested, 0) != 0)
+                            {
+                                doTrim = true;
+                            }
+                            else
+                            {
+                                _resumeEvent.Reset();
+                            }
+                        }
+                    }
+                    if (doTrim)
+                    {
+                        _renderer.TrimInactiveCaches();
+                        _requestedPdfPages.Clear();
+                        continue;
+                    }
                     _resumeEvent.Wait();
                     if (!_running) break;
-                    if (_needsRedrawOnResume)
+                    if (!_suspended && _needsRedrawOnResume)
                     {
                         _needsRedrawOnResume = false;
                         dirty = true;

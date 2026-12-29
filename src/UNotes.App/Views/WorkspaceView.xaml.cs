@@ -54,8 +54,11 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private readonly PenPreset _penPreset = PenPreset.CreateDefaultPen();
     private readonly PenPreset _highlighterPreset = PenPreset.CreateDefaultHighlighter();
 
+    private const int MaxPdfTextCachePages = 24;
+    private const int MaxPdfLinkCachePages = 48;
     private readonly ConcurrentDictionary<int, Task<PdfPageText>> _pdfTextCache = new();
     private readonly ConcurrentDictionary<int, Task<IReadOnlyList<PdfLinkItem>>> _pdfLinkCache = new();
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _inactiveTrimTimer;
 
     private IInkInputAdapter? _inputAdapter;
     private ActiveInteractionMode _activeInteractionMode = ActiveInteractionMode.Ink;
@@ -725,6 +728,17 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             UpdateHeaderAndFooterIndicators();
         };
 
+        _inactiveTrimTimer = DispatcherQueue.CreateTimer();
+        _inactiveTrimTimer.IsRepeating = false;
+        _inactiveTrimTimer.Interval = TimeSpan.FromSeconds(5);
+        _inactiveTrimTimer.Tick += (_, _) =>
+        {
+            if (_disposed || _isTabActive) return;
+            _pdfTextCache.Clear();
+            _pdfLinkCache.Clear();
+            _renderThread.RequestTrimInactiveCaches();
+        };
+
         SyncPresetVisuals();
         UpdatePenButtonIcon();
         UpdateEraserButtonIcon();
@@ -745,7 +759,13 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         SyncHudTimerState();
         if (isActive)
         {
+            _inactiveTrimTimer.Stop();
             UpdateHeaderAndFooterIndicators();
+        }
+        else
+        {
+            _inactiveTrimTimer.Stop();
+            _inactiveTrimTimer.Start();
         }
     }
 
@@ -1589,6 +1609,10 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
         try
         {
+            if (_pdfLinkCache.Count >= MaxPdfLinkCachePages && !_pdfLinkCache.ContainsKey(pageIndex))
+            {
+                _pdfLinkCache.Clear();
+            }
             var linkTask = _pdfLinkCache.GetOrAdd(pageIndex, idx => _pdfService.GetPageLinksAsync(idx));
             IReadOnlyList<PdfLinkItem> links;
             try
@@ -1642,6 +1666,10 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
         try
         {
+            if (_pdfTextCache.Count >= MaxPdfTextCachePages && !_pdfTextCache.ContainsKey(pageIndex))
+            {
+                _pdfTextCache.Clear();
+            }
             var textTask = _pdfTextCache.GetOrAdd(pageIndex, idx => _pdfService.ExtractPageTextAsync(idx));
             PdfPageText pageText;
             try
@@ -4111,6 +4139,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         if (_disposed) return;
         _disposed = true;
         _hudTimer.Stop();
+        _inactiveTrimTimer.Stop();
         if (_renderingHooked)
         {
             CompositionTarget.Rendering -= OnCompositionTargetRendering;
