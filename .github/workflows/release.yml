@@ -35,12 +35,13 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
+          fetch-depth: 1
 
       - name: Check for new commits
         id: changes
         shell: pwsh
         run: |
+          git fetch --tags --depth=1 origin
           $released = @(git tag --points-at HEAD --list 'v*')
           $build = "${{ github.event_name }}" -ne "schedule" -or $released.Count -eq 0
           if (-not $build) { Write-Host "Already released as $($released -join ', ')." }
@@ -72,7 +73,7 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/test-resolve-version.ps1
-          dotnet test tests/UNotes.Core.Tests/UNotes.Core.Tests.csproj -c Release
+          dotnet test tests/UNotes.Core.Tests/UNotes.Core.Tests.csproj -c Release -p:Platform=x64
           exit $LASTEXITCODE
 
       - name: Build and publish

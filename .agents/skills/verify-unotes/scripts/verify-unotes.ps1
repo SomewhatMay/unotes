@@ -11,6 +11,9 @@ param(
 
     [switch]$DryRun,
     [switch]$KeepArtifacts,
+    [switch]$Serial,
+    [switch]$NoBuild,
+    [switch]$CoreOnly,
     [switch]$Help
 )
 
@@ -21,12 +24,13 @@ function Show-Help {
 verify-unotes.ps1 - Verification helper for uNotes
 
 USAGE:
-  verify-unotes.ps1 <command> [-Configuration Release|Debug] [-Runs 5] [-DryRun] [-KeepArtifacts]
+  verify-unotes.ps1 <command> [-Configuration Release|Debug] [-Runs 5] [-DryRun] [-KeepArtifacts] [-Serial] [-NoBuild] [-CoreOnly]
 
 COMMANDS:
   doctor      Read-only environment, solution, binary, and PDF engine health check.
-  build       Build uNotes.sln for the specified configuration (default: Release).
-  test-core   Run unit test suite in tests/UNotes.Core.Tests.
+  build       Build uNotes.sln (or only UNotes.Core.Tests with -CoreOnly) for the specified configuration (default: Release).
+              Uses parallel MSBuild by default; pass -Serial (-m:1) only in restricted sandboxes.
+  test-core   Run unit test suite in tests/UNotes.Core.Tests (pass -NoBuild to skip MSBuild when already built).
   smoke       Launch UNotes.App.exe with --stress-10k --benchmark --simulate-device-lost
               --diagnostics-out <file> --exit-after-diagnostics and validate all Go/No-Go gates.
   swiftness   Run UNotes.App.exe --swiftness-bench N times (default 5) and report medians + min-max spreads.
@@ -156,10 +160,17 @@ switch ($Command) {
             Write-JsonResult ([ordered]@{ command = "build"; ok = $false; error = "dotnet SDK not found. Install .NET 9 SDK." }) 1
         }
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
-        $hasAssets = (Test-Path (Join-Path $RepoRoot "src\UNotes.Core\obj\project.assets.json")) -and
-                     (Test-Path (Join-Path $RepoRoot "src\UNotes.App\obj\project.assets.json")) -and
-                     (Test-Path (Join-Path $RepoRoot "tests\UNotes.Core.Tests\obj\project.assets.json"))
-        $buildArgs = @("build", $SlnPath, "-c", $Configuration, "-m:1", "--nologo")
+        $targetPath = if ($CoreOnly) { Join-Path $RepoRoot "tests\UNotes.Core.Tests\UNotes.Core.Tests.csproj" } else { $SlnPath }
+        $hasAssets = if ($CoreOnly) {
+            (Test-Path (Join-Path $RepoRoot "src\UNotes.Core\obj\project.assets.json")) -and
+            (Test-Path (Join-Path $RepoRoot "tests\UNotes.Core.Tests\obj\project.assets.json"))
+        } else {
+            (Test-Path (Join-Path $RepoRoot "src\UNotes.Core\obj\project.assets.json")) -and
+            (Test-Path (Join-Path $RepoRoot "src\UNotes.App\obj\project.assets.json")) -and
+            (Test-Path (Join-Path $RepoRoot "tests\UNotes.Core.Tests\obj\project.assets.json"))
+        }
+        $buildArgs = @("build", $targetPath, "-c", $Configuration, "--nologo")
+        if ($Serial) { $buildArgs += "-m:1" } else { $buildArgs += "-m" }
         if ($hasAssets) { $buildArgs += "--no-restore" }
         $output = & $Dotnet @buildArgs 2>&1 | Out-String
         $code = $LASTEXITCODE
@@ -168,11 +179,13 @@ switch ($Command) {
         $appExe = Get-AppExePath $Configuration
         $appDir = Split-Path $appExe -Parent
         $pdfium = Find-PdfiumDll $appDir
-        $ok = ($code -eq 0) -and (Test-Path $appExe) -and [bool]$pdfium
+        $ok = if ($CoreOnly) { ($code -eq 0) } else { ($code -eq 0) -and (Test-Path $appExe) -and [bool]$pdfium }
 
         Write-JsonResult ([ordered]@{
             command       = "build"
             configuration = $Configuration
+            coreOnly      = [bool]$CoreOnly
+            serial        = [bool]$Serial
             ok            = $ok
             exitCode      = $code
             elapsedMs     = [math]::Round($sw.Elapsed.TotalMilliseconds, 1)
@@ -192,13 +205,23 @@ switch ($Command) {
             Write-JsonResult ([ordered]@{ command = "test-core"; ok = $false; error = "Test project not found at $testProj." }) 1
         }
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
-        $output = & $Dotnet test $testProj -c $Configuration -m:1 --no-restore --nologo --verbosity normal 2>&1 | Out-String
+        $hasAssets = (Test-Path (Join-Path $RepoRoot "src\UNotes.Core\obj\project.assets.json")) -and
+                     (Test-Path (Join-Path $RepoRoot "tests\UNotes.Core.Tests\obj\project.assets.json"))
+        $testArgs = @("test", $testProj, "-c", $Configuration, "--nologo", "--verbosity", "normal")
+        if ($NoBuild) {
+            $testArgs += "--no-build"
+        } else {
+            if ($Serial) { $testArgs += "-m:1" } else { $testArgs += "-m" }
+            if ($hasAssets) { $testArgs += "--no-restore" }
+        }
+        $output = & $Dotnet @testArgs 2>&1 | Out-String
         $code = $LASTEXITCODE
         $sw.Stop()
 
         Write-JsonResult ([ordered]@{
             command       = "test-core"
             configuration = $Configuration
+            noBuild       = [bool]$NoBuild
             ok            = ($code -eq 0)
             exitCode      = $code
             elapsedMs     = [math]::Round($sw.Elapsed.TotalMilliseconds, 1)
