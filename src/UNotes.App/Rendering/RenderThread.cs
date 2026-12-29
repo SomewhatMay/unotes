@@ -291,7 +291,12 @@ public sealed class RenderThread : IDisposable
         _renderer = new TiledInkRenderer(
             attachMainSwapChain,
             attachZoomSwapChain,
-            onDeviceRecreated: () => _requestedPdfPages.Clear());
+            onDeviceRecreated: () => _requestedPdfPages.Clear(),
+            onAsyncAssetReady: () =>
+            {
+                if (_disposed) return;
+                try { _wakeEvent.Set(); } catch { }
+            });
         _zoomCamera.SetZoomDirect(2.5);
         _zoomCamera.WorldX = 60;
         _zoomCamera.WorldY = 60;
@@ -408,6 +413,12 @@ public sealed class RenderThread : IDisposable
                 Interlocked.Increment(ref _loopIterations);
                 long iterWorkStart = Stopwatch.GetTimestamp();
                 bool processedAny = false;
+
+                if (_renderer.DrainCompletedImageLoads())
+                {
+                    processedAny = true;
+                    dirty = true;
+                }
 
                 while (_cmdChannel.Reader.TryRead(out var cmd))
                 {

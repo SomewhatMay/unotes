@@ -211,11 +211,16 @@ public sealed class TiledInkRenderer : IDisposable
     private readonly LinkedList<int> _pdfLru = new();
     private long _pdfCacheBytes;
 
-    // Byte-bounded LRU cache for image bitmaps keyed by AssetPath
+    // Byte-bounded LRU cache for image bitmaps keyed by AssetPath (decoded asynchronously off RenderThread)
     private readonly Dictionary<string, ImageCacheEntry> _imageCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly LinkedList<string> _imageLru = new();
+    private readonly HashSet<string> _pendingImageLoads = new(StringComparer.OrdinalIgnoreCase);
+    private readonly System.Collections.Concurrent.ConcurrentQueue<(string AssetPath, CanvasBitmap Bitmap, int DeviceGen, RectD Bounds)> _completedImageLoads = new();
+    private readonly System.Collections.Concurrent.ConcurrentQueue<string> _failedImageLoads = new();
     private long _imageCacheBytes;
+    private int _deviceGeneration;
     private readonly Action? _onDeviceRecreated;
+    private readonly Action? _onAsyncAssetReady;
 
     private readonly LruTileCache<TileLayers> _tileCache;
     private readonly List<RTreeIndex.IndexedStroke> _queryBuffer = new(256);
@@ -316,11 +321,13 @@ public sealed class TiledInkRenderer : IDisposable
         Action<CanvasSwapChain?> attachMainSwapChain,
         Action<CanvasSwapChain?> attachZoomSwapChain,
         long vramBudgetBytes = 192L * 1024 * 1024,
-        Action? onDeviceRecreated = null)
+        Action? onDeviceRecreated = null,
+        Action? onAsyncAssetReady = null)
     {
         _attachMainSwapChain = attachMainSwapChain;
         _attachZoomSwapChain = attachZoomSwapChain;
         _onDeviceRecreated = onDeviceRecreated;
+        _onAsyncAssetReady = onAsyncAssetReady;
         _tileCache = new LruTileCache<TileLayers>(vramBudgetBytes, RecycleTileLayers);
     }
 
@@ -542,28 +549,41 @@ public sealed class TiledInkRenderer : IDisposable
         }
         _imageCache.Clear();
         _imageLru.Clear();
+        _pendingImageLoads.Clear();
         _imageCacheBytes = 0;
+        while (_completedImageLoads.TryDequeue(out var completed))
+        {
+            try { completed.Bitmap.Dispose(); } catch { }
+        }
+        while (_failedImageLoads.TryDequeue(out _)) { }
     }
 
-    private CanvasBitmap? TryGetOrLoadImageBitmap(string? assetPath)
+    public bool DrainCompletedImageLoads()
     {
-        if (_device == null || string.IsNullOrWhiteSpace(assetPath) || !File.Exists(assetPath))
-            return null;
-
-        if (_imageCache.TryGetValue(assetPath, out var cached))
+        while (_failedImageLoads.TryDequeue(out var failedPath))
         {
-            if (_imageLru.First != cached.LruNode)
-            {
-                _imageLru.Remove(cached.LruNode);
-                _imageLru.AddFirst(cached.LruNode);
-            }
-            return cached.Bitmap;
+            _pendingImageLoads.Remove(failedPath);
         }
 
-        try
+        bool anyLoaded = false;
+        while (_completedImageLoads.TryDequeue(out var item))
         {
-            var bmp = CanvasBitmap.LoadAsync(_device, assetPath).AsTask().GetAwaiter().GetResult();
-            long bytes = Math.Max(4096L, (long)bmp.SizeInPixels.Width * bmp.SizeInPixels.Height * 4L);
+            _pendingImageLoads.Remove(item.AssetPath);
+            if (_device == null || item.DeviceGen != _deviceGeneration)
+            {
+                try { item.Bitmap.Dispose(); } catch { }
+                continue;
+            }
+
+            if (_imageCache.TryGetValue(item.AssetPath, out var existing))
+            {
+                _imageLru.Remove(existing.LruNode);
+                _imageCacheBytes -= existing.ByteSize;
+                existing.Dispose();
+                _imageCache.Remove(item.AssetPath);
+            }
+
+            long bytes = Math.Max(4096L, (long)item.Bitmap.SizeInPixels.Width * item.Bitmap.SizeInPixels.Height * 4L);
             while (_imageCacheBytes + bytes > MaxImageCacheBytes && _imageLru.Last != null)
             {
                 string victim = _imageLru.Last.Value;
@@ -576,20 +596,69 @@ public sealed class TiledInkRenderer : IDisposable
                 }
             }
 
-            var node = _imageLru.AddFirst(assetPath);
-            _imageCache[assetPath] = new ImageCacheEntry
+            var node = _imageLru.AddFirst(item.AssetPath);
+            _imageCache[item.AssetPath] = new ImageCacheEntry
             {
-                Bitmap = bmp,
+                Bitmap = item.Bitmap,
                 ByteSize = bytes,
                 LruNode = node
             };
             _imageCacheBytes += bytes;
-            return bmp;
+
+            if (!item.Bounds.IsEmpty)
+            {
+                InvalidateWorldRect(0, item.Bounds);
+            }
+            else
+            {
+                _tileCache.Clear();
+            }
+            anyLoaded = true;
         }
-        catch
-        {
+        return anyLoaded;
+    }
+
+    private CanvasBitmap? TryGetOrLoadImageBitmap(string? assetPath, RectD worldBounds)
+    {
+        if (_device == null || string.IsNullOrWhiteSpace(assetPath))
             return null;
+
+        if (_imageCache.TryGetValue(assetPath, out var cached))
+        {
+            if (_imageLru.First != cached.LruNode)
+            {
+                _imageLru.Remove(cached.LruNode);
+                _imageLru.AddFirst(cached.LruNode);
+            }
+            return cached.Bitmap;
         }
+
+        if (_pendingImageLoads.Add(assetPath))
+        {
+            var device = _device;
+            int gen = _deviceGeneration;
+            string path = assetPath;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    if (!File.Exists(path))
+                    {
+                        _failedImageLoads.Enqueue(path);
+                        return;
+                    }
+                    var bmp = await CanvasBitmap.LoadAsync(device, path).AsTask().ConfigureAwait(false);
+                    _completedImageLoads.Enqueue((path, bmp, gen, worldBounds));
+                    _onAsyncAssetReady?.Invoke();
+                }
+                catch
+                {
+                    _failedImageLoads.Enqueue(path);
+                }
+            });
+        }
+
+        return null;
     }
 
     public void InvalidateAllTiles() => _tileCache.Clear();
@@ -1091,6 +1160,7 @@ public sealed class TiledInkRenderer : IDisposable
 
     private void RecreateDeviceAndSwapChains()
     {
+        _deviceGeneration++;
         ClearWetFrozenChunks();
         ClearHotRing();
         _bypassTilePool = true;
@@ -2410,7 +2480,7 @@ public sealed class TiledInkRenderer : IDisposable
 
     private void DrawImageObject(CanvasDrawingSession ds, CanvasObject obj, Rect destRect)
     {
-        var bmp = TryGetOrLoadImageBitmap(obj.AssetPath);
+        var bmp = TryGetOrLoadImageBitmap(obj.AssetPath, obj.GetBounds());
         if (bmp != null)
         {
             var sz = bmp.SizeInPixels;
@@ -2906,6 +2976,7 @@ public sealed class TiledInkRenderer : IDisposable
 
     public void Dispose()
     {
+        _deviceGeneration++;
         ClearWetFrozenChunks();
         ClearHotRing();
         ClearPdfPages();
