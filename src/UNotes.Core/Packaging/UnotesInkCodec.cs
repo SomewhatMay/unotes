@@ -151,6 +151,13 @@ public static class UnotesInkCodec
             return new DecodedPageInk(Array.Empty<StrokePoint[]?>(), warnings);
         }
 
+        int maxPossibleStrokes = (data.Length - 10) / 9;
+        if (strokeCount > (uint)maxPossibleStrokes)
+        {
+            warnings.Add($"UINK stroke count {strokeCount} exceeds maximum possible strokes ({maxPossibleStrokes}) for stream length {data.Length}.");
+            return new DecodedPageInk(Array.Empty<StrokePoint[]?>(), warnings);
+        }
+
         var result = new StrokePoint[]?[strokeCount];
         int offset = 10;
 
@@ -205,6 +212,16 @@ public static class UnotesInkCodec
 
     private static StrokePoint[] DecodeSingleStroke(ReadOnlySpan<byte> payload, ChannelMask mask, int n)
     {
+        int activeChannels =
+            ((mask & ChannelMask.X) != 0 ? 1 : 0) +
+            ((mask & ChannelMask.Y) != 0 ? 1 : 0) +
+            ((mask & ChannelMask.Pressure) != 0 ? 1 : 0) +
+            ((mask & ChannelMask.TiltXY) != 0 ? 2 : 0) +
+            ((mask & ChannelMask.TimestampUs) != 0 ? 1 : 0);
+
+        if (activeChannels == 0 || (long)n * activeChannels > payload.Length)
+            throw new InvalidDataException($"UINK stroke payload ({payload.Length} bytes) is too small for {n} points across {activeChannels} channel(s).");
+
         int pos = 0;
         double spatialScale = (mask & ChannelMask.HighPrecisionSpatial) != 0
             ? HighPrecisionSpatialScale

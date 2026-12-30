@@ -655,6 +655,44 @@ public sealed class UnotesPackageTests : IDisposable
         Assert.Throws<UnotesPackageException>(() => UnotesPackageService.ImportNotebook(store, pkgPath, options: strictOpts));
     }
 
+    [Fact]
+    public void CraftedUink_InflatedStrokeCountAndPointCount_RejectedWithoutLargeAllocations()
+    {
+        // 1) Tiny 10-byte UINK header claiming 500,000 strokes (no stroke headers follow)
+        byte[] inflatedStrokeCountBlob = new byte[10];
+        "UINK"u8.CopyTo(inflatedStrokeCountBlob.AsSpan(0, 4));
+        inflatedStrokeCountBlob[4] = UnotesInkCodec.CurrentVersion;
+        inflatedStrokeCountBlob[5] = 0;
+        BinaryPrimitives.WriteUInt32LittleEndian(inflatedStrokeCountBlob.AsSpan(6, 4), 500_000u);
+
+        long allocBefore1 = GC.GetAllocatedBytesForCurrentThread();
+        var decoded1 = UnotesInkCodec.DecodePageStrokes(inflatedStrokeCountBlob);
+        long allocDelta1 = GC.GetAllocatedBytesForCurrentThread() - allocBefore1;
+
+        Assert.Empty(decoded1.Strokes);
+        Assert.Single(decoded1.Warnings);
+        Assert.True(allocDelta1 < 64 * 1024, $"Expected < 64 KB allocation for inflated strokeCount, got {allocDelta1} bytes.");
+
+        // 2) Tiny 19-byte UINK blob: 1 stroke claiming pointCount = 1,000,000 with byteLength = 0
+        byte[] inflatedPointCountBlob = new byte[19];
+        "UINK"u8.CopyTo(inflatedPointCountBlob.AsSpan(0, 4));
+        inflatedPointCountBlob[4] = UnotesInkCodec.CurrentVersion;
+        inflatedPointCountBlob[5] = 0;
+        BinaryPrimitives.WriteUInt32LittleEndian(inflatedPointCountBlob.AsSpan(6, 4), 1u);
+        inflatedPointCountBlob[10] = (byte)(UnotesInkCodec.ChannelMask.X | UnotesInkCodec.ChannelMask.Y | UnotesInkCodec.ChannelMask.Pressure);
+        BinaryPrimitives.WriteUInt32LittleEndian(inflatedPointCountBlob.AsSpan(11, 4), 0u);          // byteLength = 0
+        BinaryPrimitives.WriteUInt32LittleEndian(inflatedPointCountBlob.AsSpan(15, 4), 1_000_000u);  // pointCount = 1_000_000
+
+        long allocBefore2 = GC.GetAllocatedBytesForCurrentThread();
+        var decoded2 = UnotesInkCodec.DecodePageStrokes(inflatedPointCountBlob);
+        long allocDelta2 = GC.GetAllocatedBytesForCurrentThread() - allocBefore2;
+
+        Assert.Single(decoded2.Strokes);
+        Assert.Null(decoded2.Strokes[0]);
+        Assert.Single(decoded2.Warnings);
+        Assert.True(allocDelta2 < 64 * 1024, $"Expected < 64 KB allocation for inflated pointCount, got {allocDelta2} bytes.");
+    }
+
     // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------

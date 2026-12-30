@@ -3879,6 +3879,21 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             double kb = result.FileSizeBytes / 1024.0;
             string sizeLabel = kb >= 1024.0 ? $"{kb / 1024.0:F2} MB" : $"{kb:F1} KB";
             TelemetryText.Text = $"Exported .unotes ({result.PageCount}p, {sizeLabel}): {result.OutputPath}";
+            if (XamlRoot != null)
+            {
+                var dlg = new ContentDialog
+                {
+                    Title = "Export Complete",
+                    Content = new TextBlock
+                    {
+                        Text = $"Exported \"{_document.Title}\" ({result.PageCount} page{(result.PageCount == 1 ? "" : "s")}, {sizeLabel}) to:\n{result.OutputPath}",
+                        TextWrapping = TextWrapping.Wrap
+                    },
+                    CloseButtonText = "OK"
+                };
+                ThemeHelper.StyleDialog(dlg, this);
+                await dlg.ShowAsync();
+            }
         }
         catch (Exception ex)
         {

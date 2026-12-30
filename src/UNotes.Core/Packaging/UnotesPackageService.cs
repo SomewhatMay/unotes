@@ -94,13 +94,11 @@ public static class UnotesPackageService
             layout.UpdateLayout(pages, doc.ScrollDirection);
         }
 
-        var pageByIndex = new Dictionary<int, PageModel>(pages.Count);
         var strokesByPage = new Dictionary<int, List<Stroke>>(pages.Count);
         var objectsByPage = new Dictionary<int, List<CanvasObject>>(pages.Count);
         for (int i = 0; i < pages.Count; i++)
         {
             int idx = pages[i].PageIndex;
-            pageByIndex[idx] = pages[i];
             strokesByPage[idx] = new List<Stroke>();
             objectsByPage[idx] = new List<CanvasObject>();
         }
