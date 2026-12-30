@@ -99,9 +99,9 @@ public sealed class Stroke
         return (OriginX + p.X, OriginY + p.Y);
     }
 
-    public Stroke Clone(bool? isDeleted = null, uint? colorArgb = null, uint? fillColorArgb = null, bool? isGeometricShape = null) => new(
+    public Stroke Clone(bool? isDeleted = null, uint? colorArgb = null, uint? fillColorArgb = null, bool? isGeometricShape = null, int? pageIndex = null) => new(
         Id,
-        PageIndex,
+        pageIndex ?? PageIndex,
         Tool,
         colorArgb ?? ColorArgb,
         BaseWidth,
