@@ -78,6 +78,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private bool _isSplitViewActive;
     private bool _initialContentReady;
     private int _activePageIndex;
+    private int _initialPageIndex;
     private SidebarTab _sidebarTab = SidebarTab.Pages;
     private List<SidebarPageItem> _sidebarPageItems = new();
     private readonly Dictionary<int, SidebarPageItem> _sidebarItemsByPageIndex = new();
@@ -678,10 +679,12 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         }, ct);
     }
 
-    public WorkspaceView(SqliteStore store, DocumentModel document, bool showHudByDefault = false, AppSettings? settings = null)
+    public WorkspaceView(SqliteStore store, DocumentModel document, bool showHudByDefault = false, AppSettings? settings = null, int initialPageIndex = 0)
     {
         _store = store;
         _document = document;
+        _initialPageIndex = Math.Clamp(initialPageIndex, 0, Math.Max(0, _document.Pages.Count - 1));
+        _activePageIndex = _initialPageIndex;
         _settings = settings ?? new AppSettings();
         _settings.NormalizeFavoritePenSlots();
         _handwritingOcr = new HandwritingOcrService(_store);
@@ -712,10 +715,12 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
         TxtDocTitle.Text = _document.Title;
         var allTemplates = Enum.GetValues<PaperTemplate>();
+        var allPaperColors = Enum.GetValues<PaperColor>();
         _suppressTemplateEvent = true;
         CmbPageTemplate.ItemsSource = allTemplates.Select(t => t.GetDisplayName()).ToArray();
-        CmbPageTemplate.SelectedIndex = Math.Max(0, Array.IndexOf(allTemplates, _document.PaperTemplate));
+        CmbPaperColor.ItemsSource = allPaperColors.Select(c => c.ToString()).ToArray();
         _suppressTemplateEvent = false;
+        SyncActivePagePaperControls(_activePageIndex);
 
         _renderThread = new RenderThread(
             attachMainSwapChain: sc => AttachSwapChainToPanel(MainCanvasPanel, sc),
@@ -738,6 +743,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _renderThread.OnReadOnlyTextDrag = HandleReadOnlyTextDrag;
         _renderThread.OnBinderTabAction = HandleBinderTabAction;
         _renderThread.OnBinderTabHoverChanged = HandleBinderTabHoverChanged;
+        _renderThread.OnPageCameraChanged = HandlePageCameraChanged;
 
         MainCanvasPanel.Loaded += OnMainCanvasLoaded;
         MainCanvasPanel.Unloaded += OnMainCanvasUnloaded;
@@ -793,6 +799,10 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     {
         if (_disposed) return;
         if (_isTabActive == isActive) return;
+        if (!isActive)
+        {
+            PersistCurrentInfiniteCamera(synchronous: false);
+        }
         _isTabActive = isActive;
         _renderThread.SetSuspended(!isActive);
         SyncHudTimerState();
@@ -806,6 +816,21 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             _inactiveTrimTimer.Stop();
             _inactiveTrimTimer.Start();
         }
+    }
+
+    public void NavigateToPage(int pageIndex)
+    {
+        if (_disposed) return;
+        int clamped = Math.Clamp(pageIndex, 0, Math.Max(0, _document.Pages.Count - 1));
+        _activePageIndex = clamped;
+        _initialPageIndex = clamped;
+        if (_started)
+        {
+            _renderThread.Commands.TryWrite(new NavigateToPageCmd(clamped));
+        }
+        UpdateSidebarSelectionHighlight(clamped);
+        SyncActivePagePaperControls(clamped);
+        UpdateHeaderAndFooterIndicators();
     }
 
     private void SyncHudTimerState()
@@ -1053,10 +1078,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _renderThread.Commands.TryWrite(new SetCanvasModeCmd(_document.CanvasMode));
         _renderThread.Commands.TryWrite(new SetPaperStyleCmd(_document.PaperTemplate, _document.PaperColor));
         _renderThread.Commands.TryWrite(new SetPagesCmd(_document.Pages.ToList(), _document.ScrollDirection));
-        if (_document.CanvasMode == CanvasMode.FixedPages)
-        {
-            _renderThread.Commands.TryWrite(new NavigateToPageCmd(0));
-        }
+        _renderThread.Commands.TryWrite(new NavigateToPageCmd(_initialPageIndex));
         PushActivePenStyle();
 
         int totalStrokes = 0;
@@ -1718,9 +1740,12 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         BtnRedo.IsEnabled = !readOnly && _undoRedo.CanRedo;
     }
 
-    private void ReloadPagesFromStore()
+    private void ReloadPagesFromStore(bool preserveActivePageById = true)
     {
         FlushPersistence();
+        Guid? prevActivePageId = preserveActivePageById
+            ? _document.Pages.ElementAtOrDefault(_activePageIndex)?.PageId
+            : null;
         var freshPages = _store.LoadPages(_document.Id, includeDeleted: false);
         _document.Pages.Clear();
         _document.Pages.AddRange(freshPages);
@@ -1731,23 +1756,36 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         }
         var freshStrokes = _store.LoadStrokes(_document.Id, includeDeleted: false);
         var freshObjects = _store.LoadCanvasObjects(_document.Id, includeDeleted: false);
-        _activePageIndex = Math.Clamp(_activePageIndex, 0, _document.Pages.Count - 1);
+        if (prevActivePageId.HasValue)
+        {
+            int trackedIdx = _document.Pages.FindIndex(p => p.PageId == prevActivePageId.Value);
+            _activePageIndex = trackedIdx >= 0
+                ? trackedIdx
+                : Math.Clamp(_activePageIndex, 0, _document.Pages.Count - 1);
+        }
+        else
+        {
+            _activePageIndex = Math.Clamp(_activePageIndex, 0, _document.Pages.Count - 1);
+        }
 
         var latestTemplate = _store.GetNotebookPaperTemplate(_document.Id);
         if (latestTemplate.HasValue)
         {
             _document.PaperTemplate = latestTemplate.Value;
-            var allTemplates = Enum.GetValues<PaperTemplate>();
-            _suppressTemplateEvent = true;
-            CmbPageTemplate.SelectedIndex = Math.Max(0, Array.IndexOf(allTemplates, _document.PaperTemplate));
-            _suppressTemplateEvent = false;
         }
+        var latestColor = _store.GetNotebookPaperColor(_document.Id);
+        if (latestColor.HasValue)
+        {
+            _document.PaperColor = latestColor.Value;
+        }
+        SyncActivePagePaperControls(_activePageIndex);
 
         _renderThread.Commands.TryWrite(new SetPagesCmd(_document.Pages.Select(p => p.CloneMetadata(p.PageIndex, p.PageId)).ToList(), _document.ScrollDirection));
         _renderThread.Commands.TryWrite(new LoadStrokesCmd(freshStrokes, ReplaceExisting: true, TakeOwnership: true));
         _renderThread.Commands.TryWrite(new LoadCanvasObjectsCmd(freshObjects, ReplaceExisting: true));
         _thumbnailRenderer.InvalidateAll();
         RebuildSidebar();
+        UpdateHeaderAndFooterIndicators();
     }
 
     // -------------------------------------------------------------------------
@@ -2314,9 +2352,10 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _lastDisplayedCanvasMode = _document.CanvasMode;
         _activePageIndex = currentPage;
         UpdateSidebarSelectionHighlight(currentPage);
+        SyncActivePagePaperControls(currentPage);
 
         TxtPageIndicator.Text = _document.CanvasMode == CanvasMode.InfiniteCanvas
-            ? "Infinite"
+            ? $"Infinite · {currentPage + 1} / {totalPages}"
             : $"{currentPage + 1} / {totalPages}";
         TxtZoomPercent.Text = $"{zoomPct}%";
     }
@@ -2637,6 +2676,103 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         UpdateUndoRedoButtons();
     }
 
+    private void ApplySinglePagePaperColor(int pageIndex, PaperColor newColor)
+    {
+        if (TglReadOnly.IsChecked == true || pageIndex < 0 || pageIndex >= _document.Pages.Count) return;
+        var page = _document.Pages[pageIndex];
+        if (page.PaperColor == newColor) return;
+
+        FlushPersistence();
+        var op = ChangePagePaperColorsOperation.ForSinglePage(page.PageId, page.PaperColor, newColor);
+        op.Apply(_store, _document.Id);
+        _undoRedo.Record(op);
+        ReloadPagesFromStore();
+        UpdateUndoRedoButtons();
+    }
+
+    private void ApplyPaperColorToAllPages(PaperColor newColor)
+    {
+        if (TglReadOnly.IsChecked == true) return;
+        FlushPersistence();
+
+        var beforeMap = new Dictionary<Guid, PaperColor>(_document.Pages.Count);
+        bool anyChange = _document.PaperColor != newColor;
+        foreach (var p in _document.Pages)
+        {
+            beforeMap[p.PageId] = p.PaperColor;
+            if (p.PaperColor != newColor) anyChange = true;
+        }
+        if (!anyChange) return;
+
+        var op = ChangePagePaperColorsOperation.ForAllPages(beforeMap, _document.PaperColor, newColor);
+        op.Apply(_store, _document.Id);
+        _undoRedo.Record(op);
+        ReloadPagesFromStore();
+        UpdateUndoRedoButtons();
+    }
+
+    private void SyncActivePagePaperControls(int pageIndex)
+    {
+        if (CmbPageTemplate == null || CmbPaperColor == null) return;
+        var allTemplates = Enum.GetValues<PaperTemplate>();
+        var allColors = Enum.GetValues<PaperColor>();
+
+        PaperTemplate targetTemplate = _document.PaperTemplate;
+        PaperColor targetColor = _document.PaperColor;
+        if (_document.CanvasMode == CanvasMode.InfiniteCanvas &&
+            pageIndex >= 0 && pageIndex < _document.Pages.Count)
+        {
+            targetTemplate = _document.Pages[pageIndex].Template;
+            targetColor = _document.Pages[pageIndex].PaperColor;
+        }
+
+        int tplIdx = Math.Max(0, Array.IndexOf(allTemplates, targetTemplate));
+        int colIdx = Math.Max(0, Array.IndexOf(allColors, targetColor));
+
+        _suppressTemplateEvent = true;
+        if (CmbPageTemplate.SelectedIndex != tplIdx)
+            CmbPageTemplate.SelectedIndex = tplIdx;
+        if (CmbPaperColor.SelectedIndex != colIdx)
+            CmbPaperColor.SelectedIndex = colIdx;
+        _suppressTemplateEvent = false;
+    }
+
+    private void HandlePageCameraChanged(Guid pageId, double worldX, double worldY, float zoom)
+    {
+        if (_disposed) return;
+        var page = _document.Pages.FirstOrDefault(p => p.PageId == pageId);
+        if (page != null)
+        {
+            page.CameraWorldX = worldX;
+            page.CameraWorldY = worldY;
+            page.CameraZoom = zoom;
+        }
+        EnqueuePersist(() => _store.SavePageCamera(pageId, worldX, worldY, zoom));
+    }
+
+    private void PersistCurrentInfiniteCamera(bool synchronous)
+    {
+        if (!_started || _document.CanvasMode != CanvasMode.InfiniteCanvas || _document.Pages.Count == 0)
+            return;
+        var vp = _renderThread.LatestViewport;
+        if (vp.CanvasMode != CanvasMode.InfiniteCanvas || vp.Zoom <= 0.01)
+            return;
+        int idx = Math.Clamp(vp.ActivePageIndex, 0, _document.Pages.Count - 1);
+        var page = _document.Pages[idx];
+        page.CameraWorldX = vp.WorldX;
+        page.CameraWorldY = vp.WorldY;
+        page.CameraZoom = (float)vp.Zoom;
+
+        if (synchronous)
+        {
+            try { _store.SavePageCamera(page.PageId, vp.WorldX, vp.WorldY, (float)vp.Zoom); } catch { }
+        }
+        else
+        {
+            EnqueuePersist(() => _store.SavePageCamera(page.PageId, vp.WorldX, vp.WorldY, (float)vp.Zoom));
+        }
+    }
+
     private void ApplyTemplateToAllPages(PaperTemplate newTemplate)
     {
         if (TglReadOnly.IsChecked == true) return;
@@ -2665,7 +2801,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         var target = _document.Pages[pageIndex];
         var dup = _store.DuplicatePage(_document.Id, target.PageId);
         _activePageIndex = dup.PageIndex;
-        ReloadPagesFromStore();
+        ReloadPagesFromStore(preserveActivePageById: false);
         _renderThread.Commands.TryWrite(new NavigateToPageCmd(_activePageIndex));
         UpdateHeaderAndFooterIndicators();
     }
@@ -3570,7 +3706,30 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         if (_suppressTemplateEvent || CmbPageTemplate.SelectedIndex < 0) return;
         var allTemplates = Enum.GetValues<PaperTemplate>();
         var newTemplate = allTemplates[Math.Clamp(CmbPageTemplate.SelectedIndex, 0, allTemplates.Length - 1)];
-        ApplyTemplateToAllPages(newTemplate);
+        if (_document.CanvasMode == CanvasMode.InfiniteCanvas)
+        {
+            ApplySinglePageTemplate(_activePageIndex, newTemplate);
+        }
+        else
+        {
+            ApplyTemplateToAllPages(newTemplate);
+        }
+    }
+
+    private void OnPaperColorSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (TglReadOnly.IsChecked == true) return;
+        if (_suppressTemplateEvent || CmbPaperColor.SelectedIndex < 0) return;
+        var allColors = Enum.GetValues<PaperColor>();
+        var newColor = allColors[Math.Clamp(CmbPaperColor.SelectedIndex, 0, allColors.Length - 1)];
+        if (_document.CanvasMode == CanvasMode.InfiniteCanvas)
+        {
+            ApplySinglePagePaperColor(_activePageIndex, newColor);
+        }
+        else
+        {
+            ApplyPaperColorToAllPages(newColor);
+        }
     }
 
     private void OnLassoFlyoutOpening(object sender, object e)
@@ -3668,14 +3827,26 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         bool samePage = s_clipboardSourceDocumentId == _document.Id && s_clipboardSourcePageIndex == _activePageIndex;
         if (!samePage && !tempSel.Bounds.IsEmpty && _document.Pages.Count > 0)
         {
-            var layout = new PageLayoutEngine();
-            layout.UpdateLayout(_document.Pages, _document.ScrollDirection);
-            int targetIdx = Math.Clamp(_activePageIndex, 0, Math.Max(0, layout.Layouts.Count - 1));
-            var targetRect = layout.GetPageRect(targetIdx);
             double srcCenterX = (tempSel.Bounds.MinX + tempSel.Bounds.MaxX) * 0.5;
             double srcCenterY = (tempSel.Bounds.MinY + tempSel.Bounds.MaxY) * 0.5;
-            double dstCenterX = (targetRect.MinX + targetRect.MaxX) * 0.5;
-            double dstCenterY = (targetRect.MinY + targetRect.MaxY) * 0.5;
+            double dstCenterX;
+            double dstCenterY;
+            if (_document.CanvasMode == CanvasMode.InfiniteCanvas)
+            {
+                var vp = _renderThread.LatestViewport;
+                double zoom = Math.Max(0.1, vp.Zoom);
+                dstCenterX = vp.WorldX + (vp.ViewportWidthDip * 0.5) / zoom;
+                dstCenterY = vp.WorldY + (vp.ViewportHeightDip * 0.5) / zoom;
+            }
+            else
+            {
+                var layout = new PageLayoutEngine();
+                layout.UpdateLayout(_document.Pages, _document.ScrollDirection);
+                int targetIdx = Math.Clamp(_activePageIndex, 0, Math.Max(0, layout.Layouts.Count - 1));
+                var targetRect = layout.GetPageRect(targetIdx);
+                dstCenterX = (targetRect.MinX + targetRect.MaxX) * 0.5;
+                dstCenterY = (targetRect.MinY + targetRect.MaxY) * 0.5;
+            }
             offsetX = dstCenterX - srcCenterX;
             offsetY = dstCenterY - srcCenterY;
         }
@@ -3911,8 +4082,9 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         UpdateSidebarSelectionHighlight(currentPage);
 
         TxtPageIndicator.Text = _document.CanvasMode == CanvasMode.InfiniteCanvas
-            ? "Infinite"
+            ? $"Infinite · {currentPage + 1} / {totalPages}"
             : $"{currentPage + 1} / {totalPages}";
+        SyncActivePagePaperControls(currentPage);
 
         int zoomPct = (int)Math.Round(Math.Clamp(t.Zoom, 0.25, 8.0) * 100.0);
         TxtZoomPercent.Text = $"{zoomPct}%";
@@ -3958,8 +4130,15 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void OnToggleCanvasModeClick(object sender, RoutedEventArgs e)
     {
         var mode = TglCanvasMode.IsChecked == true ? CanvasMode.InfiniteCanvas : CanvasMode.FixedPages;
+        if (_document.CanvasMode == mode) return;
+        FlushPersistence();
         _document.CanvasMode = mode;
+        _store.UpdateNotebookCanvasMode(_document.Id, mode);
         _renderThread.Commands.TryWrite(new SetCanvasModeCmd(mode));
+        _thumbnailRenderer.InvalidateAll();
+        RebuildSidebar();
+        SyncActivePagePaperControls(_activePageIndex);
+        UpdateHeaderAndFooterIndicators();
     }
 
     private void OnMoreReadOnlyClick(object sender, RoutedEventArgs e)
@@ -3984,6 +4163,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         BtnElements.IsEnabled = editable;
         BtnPinFavoritePen.IsEnabled = editable && _settings.FavoritePenSlots.Count < AppSettings.MaxFavoritePenSlots;
         CmbPageTemplate.IsEnabled = editable;
+        CmbPaperColor.IsEnabled = editable;
         BtnMoreClearPage.IsEnabled = editable;
         CtxPaste.IsEnabled = editable;
         CtxInsertImage.IsEnabled = editable;
@@ -4195,7 +4375,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         op.Apply(_store, _document.Id);
         _undoRedo.Record(op);
         _activePageIndex = index;
-        ReloadPagesFromStore();
+        ReloadPagesFromStore(preserveActivePageById: false);
         _renderThread.Commands.TryWrite(new NavigateToPageCmd(_activePageIndex));
         UpdateUndoRedoButtons();
     }
@@ -4211,7 +4391,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         if (cur == null) return;
         var dup = _store.DuplicatePage(_document.Id, cur.PageId);
         _activePageIndex = dup.PageIndex;
-        ReloadPagesFromStore();
+        ReloadPagesFromStore(preserveActivePageById: false);
         _renderThread.Commands.TryWrite(new NavigateToPageCmd(_activePageIndex));
     }
 
@@ -4377,6 +4557,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         var ct = _thumbnailCts?.Token ?? CancellationToken.None;
         var docId = _document.Id;
 
+        var canvasMode = _document.CanvasMode;
         _ = Task.Run(async () =>
         {
             var rendered = await _thumbnailRenderer.RenderBgraAsync(
@@ -4385,7 +4566,8 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                 docId,
                 pageSnapshot,
                 pageRect,
-                ct).ConfigureAwait(false);
+                ct,
+                canvasMode).ConfigureAwait(false);
 
             if (rendered == null || ct.IsCancellationRequested || _disposed) return;
 
@@ -4477,6 +4659,8 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _activePageIndex = clamped;
         _renderThread.Commands.TryWrite(new NavigateToPageCmd(clamped));
         UpdateSidebarSelectionHighlight(clamped);
+        SyncActivePagePaperControls(clamped);
+        UpdateHeaderAndFooterIndicators();
     }
 
     private void OnSidebarBookmarkPageClick(object sender, RoutedEventArgs e)
@@ -4582,6 +4766,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     public void Dispose()
     {
         if (_disposed) return;
+        PersistCurrentInfiniteCamera(synchronous: true);
         _disposed = true;
         _hudTimer.Stop();
         _inactiveTrimTimer.Stop();

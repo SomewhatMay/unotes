@@ -830,4 +830,110 @@ public sealed class UnotesPackageTests : IDisposable
             s.Write(data, 0, data.Length);
         }
     }
+
+    [Fact]
+    public void MultiPageInfiniteCanvas_RoundTrip_PreservesPerPageTemplatesColorsWorldCoordsAndIsolation()
+    {
+        using var srcStore = CreateStore("src-multi-inf");
+        using var dstStore = CreateStore("dst-multi-inf");
+
+        var nb = new NotebookModel
+        {
+            Id = Guid.NewGuid(),
+            Title = "Multi-Canvas Infinite",
+            CanvasMode = CanvasMode.InfiniteCanvas,
+            PaperTemplate = PaperTemplate.Grid,
+            PaperColor = PaperColor.White
+        };
+        var doc = DocumentModel.FromNotebookModel(nb);
+
+        var p0 = new PageModel
+        {
+            PageId = Guid.NewGuid(),
+            NotebookId = doc.Id,
+            PageIndex = 0,
+            Template = PaperTemplate.Grid,
+            PaperColor = PaperColor.White
+        };
+        var p1 = new PageModel
+        {
+            PageId = Guid.NewGuid(),
+            NotebookId = doc.Id,
+            PageIndex = 1,
+            Template = PaperTemplate.Dotted,
+            PaperColor = PaperColor.Cream
+        };
+        var p2 = new PageModel
+        {
+            PageId = Guid.NewGuid(),
+            NotebookId = doc.Id,
+            PageIndex = 2,
+            Template = PaperTemplate.IsometricGrid,
+            PaperColor = PaperColor.Dark
+        };
+        doc.Pages.AddRange([p0, p1, p2]);
+        srcStore.UpsertDocument(doc);
+
+        var s0 = Stroke.CreateFromWorldPoints(0, StrokeTool.FountainPen, 0xFF111827, 2.5f, 0.55f,
+            [(-4200.25, -1850.5, 0.6f, 0f, 0f, 1000), (-4100.75, -1790.25, 0.8f, 0f, 0f, 9000)], zOrder: 1);
+        var s1 = Stroke.CreateFromWorldPoints(1, StrokeTool.BallPen, 0xFF2563EB, 3.0f, 0.5f,
+            [(12500.5, -900.25, 0.7f, 0f, 0f, 1000), (12620.0, -820.75, 0.7f, 0f, 0f, 9000)], zOrder: 2);
+        var s2 = Stroke.CreateFromWorldPoints(2, StrokeTool.Highlighter, 0x66FFE600, 16.0f, 0.5f,
+            [(-80.0, 6400.75, 0.5f, 0f, 0f, 1000), (120.0, 6400.75, 0.5f, 0f, 0f, 9000)], zOrder: 3);
+
+        srcStore.UpsertStroke(doc.Id, s0, p0.PageId);
+        srcStore.UpsertStroke(doc.Id, s1, p1.PageId);
+        srcStore.UpsertStroke(doc.Id, s2, p2.PageId);
+
+        var obj0 = CanvasObject.CreateTextBox(0, p0.PageId, new RectD(-4300.0, -1900.0, 220.0, 60.0), "Negative Quadrant", zOrder: 4);
+        var obj2 = CanvasObject.CreateTape(2, p2.PageId, new RectD(-90.0, 6380.0, 240.0, 32.0), 0xFF2563EB, zOrder: 5);
+        srcStore.UpsertCanvasObject(doc.Id, obj0);
+        srcStore.UpsertCanvasObject(doc.Id, obj2);
+
+        string pkgPath = Path.Combine(_tempDir, "multi-infinite.unotes");
+        var exp = UnotesPackageService.ExportNotebook(srcStore, doc.Id, pkgPath);
+        Assert.Equal(3, exp.PageCount);
+        Assert.Equal(3, exp.StrokeCount);
+        Assert.Equal(2, exp.ObjectCount);
+        Assert.Empty(exp.Warnings);
+
+        var imp = UnotesPackageService.ImportNotebook(dstStore, pkgPath);
+        Assert.Empty(imp.Warnings);
+        Assert.Equal(CanvasMode.InfiniteCanvas, imp.Notebook.CanvasMode);
+
+        var importedDoc = dstStore.LoadDocument(imp.Notebook.Id);
+        Assert.NotNull(importedDoc);
+        Assert.Equal(3, importedDoc!.Pages.Count);
+
+        Assert.Equal(PaperTemplate.Grid, importedDoc.Pages[0].Template);
+        Assert.Equal(PaperColor.White, importedDoc.Pages[0].PaperColor);
+        Assert.Equal(PaperTemplate.Dotted, importedDoc.Pages[1].Template);
+        Assert.Equal(PaperColor.Cream, importedDoc.Pages[1].PaperColor);
+        Assert.Equal(PaperTemplate.IsometricGrid, importedDoc.Pages[2].Template);
+        Assert.Equal(PaperColor.Dark, importedDoc.Pages[2].PaperColor);
+
+        // Strict per-page stroke isolation and exact world coordinates
+        Assert.Single(importedDoc.Pages[0].Strokes);
+        Assert.Single(importedDoc.Pages[1].Strokes);
+        Assert.Single(importedDoc.Pages[2].Strokes);
+        Assert.Equal(-4200.25, importedDoc.Pages[0].Strokes[0].OriginX, precision: 2);
+        Assert.Equal(-1850.5, importedDoc.Pages[0].Strokes[0].OriginY, precision: 2);
+        Assert.Equal(12500.5, importedDoc.Pages[1].Strokes[0].OriginX, precision: 2);
+        Assert.Equal(-900.25, importedDoc.Pages[1].Strokes[0].OriginY, precision: 2);
+        Assert.Equal(-80.0, importedDoc.Pages[2].Strokes[0].OriginX, precision: 2);
+        Assert.Equal(6400.75, importedDoc.Pages[2].Strokes[0].OriginY, precision: 2);
+
+        // Strict per-page object isolation and exact world coordinates
+        var impObj0 = dstStore.LoadCanvasObjects(imp.Notebook.Id, pageIndex: 0);
+        var impObj1 = dstStore.LoadCanvasObjects(imp.Notebook.Id, pageIndex: 1);
+        var impObj2 = dstStore.LoadCanvasObjects(imp.Notebook.Id, pageIndex: 2);
+        Assert.Single(impObj0);
+        Assert.Empty(impObj1);
+        Assert.Single(impObj2);
+        Assert.Equal(-4300.0, impObj0[0].WorldRect.MinX, precision: 4);
+        Assert.Equal(-1900.0, impObj0[0].WorldRect.MinY, precision: 4);
+        Assert.Equal("Negative Quadrant", impObj0[0].Text);
+        Assert.Equal(-90.0, impObj2[0].WorldRect.MinX, precision: 4);
+        Assert.Equal(6380.0, impObj2[0].WorldRect.MinY, precision: 4);
+    }
 }

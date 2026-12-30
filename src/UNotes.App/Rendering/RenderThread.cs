@@ -97,7 +97,10 @@ public sealed class RenderThread : IDisposable
     private readonly Dictionary<Guid, Stroke> _strokesById = new();
     private readonly List<CanvasObject> _canvasObjects = new();
     private readonly Dictionary<Guid, CanvasObject> _canvasObjectsById = new();
+    private readonly List<CanvasObject> _activeInfiniteObjectsScratch = new();
     private List<PageModel> _pages = new();
+    private int _activeInfinitePageIndex;
+    private readonly Dictionary<Guid, (double WorldX, double WorldY, float Zoom)> _infinitePageCameras = new();
 
     private readonly ViewportCamera _mainCamera = new();
     private readonly ViewportCamera _zoomCamera = new() { ViewportWidthDip = 420, ViewportHeightDip = 200 };
@@ -281,6 +284,7 @@ public sealed class RenderThread : IDisposable
     public Action<double, double, double, double, int, RectD, bool>? OnReadOnlyTextDrag { get; set; }
     public Action<int, BinderTabButton, double, double>? OnBinderTabAction { get; set; }
     public Action<int, BinderTabButton, double, double>? OnBinderTabHoverChanged { get; set; }
+    public Action<Guid, double, double, float>? OnPageCameraChanged { get; set; }
 
     public RenderThread(
         Action<CanvasSwapChain?> attachMainSwapChain,
@@ -425,6 +429,7 @@ public sealed class RenderThread : IDisposable
                     processedAny = true;
                     if (cmd is ShutdownCmd)
                     {
+                        SaveCurrentInfinitePageCamera(notifyPersist: true);
                         _running = false;
                         break;
                     }
@@ -462,7 +467,7 @@ public sealed class RenderThread : IDisposable
                         {
                             var loop = new List<(double X, double Y)>(_wetPoints.Count);
                             for (int i = 0; i < _wetPoints.Count; i++) loop.Add((_wetPoints[i].X, _wetPoints[i].Y));
-                            var sel = LassoEngine.Select(CollectionsMarshal.AsSpan(loop), _strokes, _canvasObjects, _lassoFilter);
+                            var sel = SelectLassoInCurrentMode(CollectionsMarshal.AsSpan(loop));
                             if (!sel.IsEmpty)
                             {
                                 _wetPoints.Clear();
@@ -522,36 +527,28 @@ public sealed class RenderThread : IDisposable
 
                     var lassoOverlay = BuildLassoOverlayState();
                     var laserOverlay = BuildLaserOverlayState(nowMs);
-                    IReadOnlyList<CanvasObject> renderObjects;
-                    if (_tapePreview != null)
-                    {
-                        _renderObjectsWithTape.Clear();
-                        _renderObjectsWithTape.AddRange(_canvasObjects);
-                        _renderObjectsWithTape.Add(_tapePreview);
-                        renderObjects = _renderObjectsWithTape;
-                    }
-                    else
-                    {
-                        renderObjects = _canvasObjects;
-                    }
+                    var renderObjects = BuildRenderObjectsForCurrentMode(includeTapePreview: true);
 
                     var binderTabOverlay = (!_arbiter.IsReadOnly && _mainCamera.Mode == CanvasMode.FixedPages && _pageLayout.Layouts.Count > 0)
                         ? new BinderTabOverlayState(_hoveredBinderTabPageIndex, _hoveredBinderTabButton, _pages.Count)
                         : null;
 
+                    int activeInfIdx = GetActiveInfinitePageIndexClamped();
                     var wetPreview = _wetStrokeBuffer.Count > 0 ? _wetStrokeBuffer : null;
                     _renderer.RenderMainFrame(
                         _mainCamera, _spatialIndex, wetPreview, _paperTemplate, zoomBox,
                         _paperColor, _pageLayout.Layouts, _pages, renderObjects,
                         lassoOverlay, _pdfTextSelectionRects, laserOverlay,
                         _ruler.IsVisible ? _ruler : null,
-                        binderTabOverlay);
+                        binderTabOverlay,
+                        activeInfIdx);
 
                     if (_zoomWindowEnabled)
                     {
                         _renderer.RenderZoomFrame(
                             _zoomCamera, _spatialIndex, wetPreview, _paperTemplate,
-                            _paperColor, _pageLayout.Layouts, _pages, _zoomAutoAdvance, renderObjects);
+                            _paperColor, _pageLayout.Layouts, _pages, _zoomAutoAdvance, renderObjects,
+                            activeInfIdx);
                     }
                     long f1 = Stopwatch.GetTimestamp();
 
@@ -607,7 +604,21 @@ public sealed class RenderThread : IDisposable
     private void RequestMissingVisiblePdfPages()
     {
         if (!_hasPdfDocument || _pdfPageCount <= 0 || OnPdfPagesNeeded == null) return;
-        if (_mainCamera.Mode != CanvasMode.FixedPages || _pageLayout.Layouts.Count == 0) return;
+
+        if (_mainCamera.Mode == CanvasMode.InfiniteCanvas)
+        {
+            int activeIdx = GetActiveInfinitePageIndexClamped();
+            if (activeIdx >= 0 && activeIdx < _pages.Count && _pages[activeIdx].PdfPageIndex is int pdfIdx)
+            {
+                if (pdfIdx >= 0 && pdfIdx < _pdfPageCount && !_renderer.HasPdfPageTile(pdfIdx) && _requestedPdfPages.Add(pdfIdx))
+                {
+                    OnPdfPagesNeeded.Invoke([pdfIdx]);
+                }
+            }
+            return;
+        }
+
+        if (_pageLayout.Layouts.Count == 0) return;
 
         var visible = _mainCamera.GetVisibleWorldRect();
         List<int>? needed = null;
@@ -771,23 +782,63 @@ public sealed class RenderThread : IDisposable
             case SetPaperStyleCmd paper:
                 _paperTemplate = paper.Template;
                 _paperColor = paper.PaperColor;
-                foreach (var p in _pages)
-                {
-                    p.Template = paper.Template;
-                    p.PaperColor = paper.PaperColor;
-                }
                 _renderer.InvalidateAllTiles();
                 break;
 
             case SetPagesCmd pagesCmd:
+            {
+                Guid? prevActivePageId = _mainCamera.Mode == CanvasMode.InfiniteCanvas ? GetActiveInfinitePageId() : null;
+                if (_mainCamera.Mode == CanvasMode.InfiniteCanvas && prevActivePageId.HasValue)
+                {
+                    SaveCurrentInfinitePageCamera(notifyPersist: false);
+                }
+
                 _pages = pagesCmd.Pages.ToList();
+                for (int i = 0; i < _pages.Count; i++)
+                {
+                    var p = _pages[i];
+                    if (p.HasSavedCamera && !_infinitePageCameras.ContainsKey(p.PageId))
+                    {
+                        _infinitePageCameras[p.PageId] = (p.CameraWorldX!.Value, p.CameraWorldY!.Value, p.CameraZoom!.Value);
+                    }
+                }
+
                 _pageLayout.UpdateLayout(_pages, pagesCmd.ScrollDirection);
-                ClampMainCameraIfFixedPages();
-                _renderer.InvalidateAllTiles();
+
+                if (_mainCamera.Mode == CanvasMode.InfiniteCanvas)
+                {
+                    int newIdx = -1;
+                    if (prevActivePageId.HasValue)
+                    {
+                        newIdx = _pages.FindIndex(p => p.PageId == prevActivePageId.Value);
+                    }
+                    if (newIdx >= 0)
+                    {
+                        _activeInfinitePageIndex = newIdx;
+                    }
+                    else
+                    {
+                        _activeInfinitePageIndex = Math.Clamp(_activeInfinitePageIndex, 0, Math.Max(0, _pages.Count - 1));
+                        RestoreInfinitePageCamera(_activeInfinitePageIndex);
+                    }
+                    RebuildSpatialIndexForCurrentMode();
+                    _renderer.ClearHotRing();
+                    _renderer.InvalidateAllTiles();
+                }
+                else
+                {
+                    ClampMainCameraIfFixedPages();
+                    _renderer.InvalidateAllTiles();
+                }
                 break;
+            }
 
             case NavigateToPageCmd nav:
-                if (_mainCamera.Mode == CanvasMode.FixedPages && _pageLayout.Layouts.Count > 0)
+                if (_mainCamera.Mode == CanvasMode.InfiniteCanvas)
+                {
+                    SwitchActiveInfinitePage(nav.PageIndex, saveOutgoingCamera: true);
+                }
+                else if (_mainCamera.Mode == CanvasMode.FixedPages && _pageLayout.Layouts.Count > 0)
                 {
                     var rect = _pageLayout.GetPageRect(nav.PageIndex);
                     double viewportWorldWidth = _mainCamera.ViewportWidthDip / _mainCamera.Zoom;
@@ -828,22 +879,78 @@ public sealed class RenderThread : IDisposable
                 break;
 
             case SetCanvasModeCmd cm:
-                _mainCamera.Mode = cm.Mode;
-                _zoomCamera.Mode = cm.Mode;
-                if (cm.Mode == CanvasMode.InfiniteCanvas)
+            {
+                var prevMode = _mainCamera.Mode;
+                if (prevMode == cm.Mode)
                 {
+                    _renderer.InvalidateAllTiles();
+                    break;
+                }
+
+                if (prevMode == CanvasMode.FixedPages && cm.Mode == CanvasMode.InfiniteCanvas)
+                {
+                    int currentFixedPage = 0;
+                    if (_pageLayout.Layouts.Count > 0)
+                    {
+                        double cx = _mainCamera.WorldX + (_mainCamera.ViewportWidthDip * 0.5) / _mainCamera.Zoom;
+                        double cy = _mainCamera.WorldY + (_mainCamera.ViewportHeightDip * 0.5) / _mainCamera.Zoom;
+                        currentFixedPage = _pageLayout.WorldToPage(cx, cy);
+                    }
+                    _mainCamera.Mode = CanvasMode.InfiniteCanvas;
+                    _zoomCamera.Mode = CanvasMode.InfiniteCanvas;
                     _hoveredBinderTabPageIndex = -1;
                     _hoveredBinderTabButton = BinderTabButton.None;
                     _activeBinderTabPointerId = null;
-                    if (_paperTemplate == PaperTemplate.Ruled)
+                    ClearLassoSelectionInternal();
+
+                    _activeInfinitePageIndex = Math.Clamp(currentFixedPage, 0, Math.Max(0, _pages.Count - 1));
+                    var activePage = _pages.Count > 0 ? _pages[_activeInfinitePageIndex] : null;
+                    if (activePage != null && (_infinitePageCameras.ContainsKey(activePage.PageId) || activePage.HasSavedCamera))
                     {
-                        _paperTemplate = PaperTemplate.Grid;
+                        RestoreInfinitePageCamera(_activeInfinitePageIndex);
                     }
+                    else if (_pageLayout.Layouts.Count > 0 && HasContentOnPage(_activeInfinitePageIndex))
+                    {
+                        var rect = _pageLayout.GetPageRect(_activeInfinitePageIndex);
+                        _mainCamera.WorldX = rect.MinX;
+                        _mainCamera.WorldY = rect.MinY;
+                        _mainCamera.SetZoomDirect(1.0);
+                    }
+                    else
+                    {
+                        _mainCamera.WorldX = 0.0;
+                        _mainCamera.WorldY = 0.0;
+                        _mainCamera.SetZoomDirect(1.0);
+                    }
+
+                    RebuildSpatialIndexForCurrentMode();
+                    _renderer.ClearHotRing();
+                    _renderer.InvalidateAllTiles();
                 }
-                ClampMainCameraIfFixedPages();
-                _renderer.ClearHotRing();
-                _renderer.InvalidateAllTiles();
+                else if (prevMode == CanvasMode.InfiniteCanvas && cm.Mode == CanvasMode.FixedPages)
+                {
+                    SaveCurrentInfinitePageCamera(notifyPersist: true);
+                    _mainCamera.Mode = CanvasMode.FixedPages;
+                    _zoomCamera.Mode = CanvasMode.FixedPages;
+                    ClearLassoSelectionInternal();
+                    RebuildSpatialIndexForCurrentMode();
+
+                    if (_pageLayout.Layouts.Count > 0)
+                    {
+                        int targetIdx = Math.Clamp(_activeInfinitePageIndex, 0, _pageLayout.Layouts.Count - 1);
+                        var rect = _pageLayout.GetPageRect(targetIdx);
+                        double viewportWorldWidth = _mainCamera.ViewportWidthDip / _mainCamera.Zoom;
+                        _mainCamera.WorldX = viewportWorldWidth >= rect.Width
+                            ? rect.MinX + (rect.Width - viewportWorldWidth) * 0.5
+                            : rect.MinX - (16.0 / _mainCamera.Zoom);
+                        _mainCamera.WorldY = rect.MinY - (64.0 / _mainCamera.Zoom);
+                    }
+                    ClampMainCameraIfFixedPages();
+                    _renderer.ClearHotRing();
+                    _renderer.InvalidateAllTiles();
+                }
                 break;
+            }
 
             case LoadStrokesCmd load:
                 if (load.ReplaceExisting)
@@ -865,12 +972,15 @@ public sealed class RenderThread : IDisposable
                     _strokesById[s.Id] = s;
                     if (s.ZOrder >= _nextZOrder) _nextZOrder = s.ZOrder + 1;
                 }
-                _spatialIndex.BulkLoad(_strokes.Where(s => !s.IsDeleted));
+                RebuildSpatialIndexForCurrentMode();
                 _renderer.ClearHotRing();
                 _renderer.InvalidateAllTiles();
                 break;
 
             case ApplyStrokeMutationCmd mut:
+            {
+                bool isInfinite = _mainCamera.Mode == CanvasMode.InfiniteCanvas;
+                int activeInf = GetActiveInfinitePageIndexClamped();
                 if (mut.DeletedIds != null)
                 {
                     foreach (var id in mut.DeletedIds)
@@ -878,10 +988,13 @@ public sealed class RenderThread : IDisposable
                         if (_strokesById.TryGetValue(id, out var existing))
                         {
                             existing.IsDeleted = true;
-                            _spatialIndex.Remove(id);
-                            if (!_renderer.RemoveFromHotRing(id))
+                            if (!isInfinite || existing.PageIndex == activeInf)
                             {
-                                _renderer.InvalidateWorldRect(0, existing.Bounds);
+                                _spatialIndex.Remove(id);
+                                if (!_renderer.RemoveFromHotRing(id))
+                                {
+                                    _renderer.InvalidateWorldRect(0, existing.Bounds);
+                                }
                             }
                         }
                     }
@@ -893,10 +1006,13 @@ public sealed class RenderThread : IDisposable
                         var owned = incoming.Clone(isDeleted: false);
                         if (_strokesById.TryGetValue(owned.Id, out var existing))
                         {
-                            _spatialIndex.Remove(existing.Id);
-                            if (!_renderer.RemoveFromHotRing(existing.Id))
+                            if (!isInfinite || existing.PageIndex == activeInf)
                             {
-                                _renderer.InvalidateWorldRect(0, existing.Bounds);
+                                _spatialIndex.Remove(existing.Id);
+                                if (!_renderer.RemoveFromHotRing(existing.Id))
+                                {
+                                    _renderer.InvalidateWorldRect(0, existing.Bounds);
+                                }
                             }
                             int idx = _strokes.IndexOf(existing);
                             if (idx >= 0) _strokes[idx] = owned;
@@ -908,18 +1024,22 @@ public sealed class RenderThread : IDisposable
                             _strokes.Add(owned);
                             _strokesById[owned.Id] = owned;
                         }
-                        _spatialIndex.Insert(owned);
-                        if (owned.Tool != StrokeTool.Highlighter)
+                        if (!isInfinite || owned.PageIndex == activeInf)
                         {
-                            _renderer.PromoteToHotRing(owned);
-                        }
-                        else
-                        {
-                            _renderer.InvalidateWorldRect(0, owned.Bounds);
+                            _spatialIndex.Insert(owned);
+                            if (owned.Tool != StrokeTool.Highlighter)
+                            {
+                                _renderer.PromoteToHotRing(owned);
+                            }
+                            else
+                            {
+                                _renderer.InvalidateWorldRect(0, owned.Bounds);
+                            }
                         }
                     }
                 }
                 break;
+            }
 
             case LoadCanvasObjectsCmd loadObj:
                 if (loadObj.ReplaceExisting)
@@ -939,12 +1059,18 @@ public sealed class RenderThread : IDisposable
                 break;
 
             case UpsertCanvasObjectsCmd upObj:
+            {
+                bool isInfinite = _mainCamera.Mode == CanvasMode.InfiniteCanvas;
+                int activeInf = GetActiveInfinitePageIndexClamped();
                 foreach (var incoming in upObj.Objects)
                 {
                     var owned = incoming.Clone(isDeleted: false);
                     if (_canvasObjectsById.TryGetValue(owned.Id, out var existing))
                     {
-                        _renderer.InvalidateWorldRect(0, existing.GetBounds());
+                        if (!isInfinite || existing.PageIndex == activeInf)
+                        {
+                            _renderer.InvalidateWorldRect(0, existing.GetBounds());
+                        }
                         int idx = _canvasObjects.IndexOf(existing);
                         if (idx >= 0) _canvasObjects[idx] = owned;
                         else _canvasObjects.Add(owned);
@@ -955,22 +1081,33 @@ public sealed class RenderThread : IDisposable
                         _canvasObjects.Add(owned);
                         _canvasObjectsById[owned.Id] = owned;
                     }
-                    _renderer.InvalidateWorldRect(0, owned.GetBounds());
+                    if (!isInfinite || owned.PageIndex == activeInf)
+                    {
+                        _renderer.InvalidateWorldRect(0, owned.GetBounds());
+                    }
                 }
                 break;
+            }
 
             case DeleteCanvasObjectsCmd delObj:
+            {
+                bool isInfinite = _mainCamera.Mode == CanvasMode.InfiniteCanvas;
+                int activeInf = GetActiveInfinitePageIndexClamped();
                 foreach (var id in delObj.Ids)
                 {
                     if (_canvasObjectsById.TryGetValue(id, out var existing))
                     {
                         existing.IsDeleted = true;
-                        _renderer.InvalidateWorldRect(0, existing.GetBounds());
+                        if (!isInfinite || existing.PageIndex == activeInf)
+                        {
+                            _renderer.InvalidateWorldRect(0, existing.GetBounds());
+                        }
                         _canvasObjects.Remove(existing);
                         _canvasObjectsById.Remove(id);
                     }
                 }
                 break;
+            }
 
             case ClearPageCmd clear:
                 if (clear.PageIndex.HasValue)
@@ -1085,24 +1222,32 @@ public sealed class RenderThread : IDisposable
 
             case LassoPasteCmd paste:
             {
+                bool isInfinite = _mainCamera.Mode == CanvasMode.InfiniteCanvas;
+                int activeInf = GetActiveInfinitePageIndexClamped();
                 var pastedSel = new LassoSelection();
                 foreach (var s in paste.Strokes)
                 {
                     var owned = s.Clone(isDeleted: false);
                     _strokes.Add(owned);
                     _strokesById[owned.Id] = owned;
-                    _spatialIndex.Insert(owned);
-                    if (owned.Tool != StrokeTool.Highlighter) _renderer.PromoteToHotRing(owned);
-                    else _renderer.InvalidateWorldRect(0, owned.Bounds);
-                    pastedSel.Strokes.Add(owned);
+                    if (!isInfinite || owned.PageIndex == activeInf)
+                    {
+                        _spatialIndex.Insert(owned);
+                        if (owned.Tool != StrokeTool.Highlighter) _renderer.PromoteToHotRing(owned);
+                        else _renderer.InvalidateWorldRect(0, owned.Bounds);
+                        pastedSel.Strokes.Add(owned);
+                    }
                 }
                 foreach (var o in paste.Objects)
                 {
                     var owned = o.Clone(isDeleted: false);
                     _canvasObjects.Add(owned);
                     _canvasObjectsById[owned.Id] = owned;
-                    _renderer.InvalidateWorldRect(0, owned.GetBounds());
-                    pastedSel.Objects.Add(owned);
+                    if (!isInfinite || owned.PageIndex == activeInf)
+                    {
+                        _renderer.InvalidateWorldRect(0, owned.GetBounds());
+                        pastedSel.Objects.Add(owned);
+                    }
                 }
                 pastedSel.RecomputeBounds();
                 _lassoSelection = pastedSel.IsEmpty ? null : pastedSel;
@@ -1118,7 +1263,7 @@ public sealed class RenderThread : IDisposable
             {
                 double cx = _mainCamera.WorldX + (_mainCamera.ViewportWidthDip * 0.5) / _mainCamera.Zoom;
                 double cy = _mainCamera.WorldY + (_mainCamera.ViewportHeightDip * 0.5) / _mainCamera.Zoom;
-                int pIdx = _pageLayout.Layouts.Count > 0 ? _pageLayout.WorldToPage(cx, cy) : 0;
+                int pIdx = GetCurrentActivePageIndex(cx, cy);
                 var pRect = _pageLayout.Layouts.Count > 0 ? _pageLayout.GetPageRect(pIdx) : new RectD(0, 0, 794, 1123);
                 q.Completion.TrySetResult(new CameraStateSnapshot(
                     _mainCamera.WorldX, _mainCamera.WorldY, _mainCamera.Zoom,
@@ -1246,9 +1391,11 @@ public sealed class RenderThread : IDisposable
                 bool ok = _renderer.RecoverFromDeviceLost();
                 if (ok)
                 {
+                    var simObjects = BuildRenderObjectsForCurrentMode(includeTapePreview: false);
                     _renderer.RenderMainFrame(
                         _mainCamera, _spatialIndex, _wetStrokeBuffer.Count > 0 ? _wetStrokeBuffer : null, _paperTemplate,
-                        null, _paperColor, _pageLayout.Layouts, _pages, _canvasObjects);
+                        null, _paperColor, _pageLayout.Layouts, _pages, simObjects,
+                        activeInfinitePageIndex: GetActiveInfinitePageIndexClamped());
                 }
                 sw.Stop();
                 _deviceLostRecovered = ok;
@@ -1459,7 +1606,7 @@ public sealed class RenderThread : IDisposable
                 var (wx, wy) = _mainCamera.ScreenToWorld(s.ScreenX, s.ScreenY);
                 _readOnlyStartWorldX = wx;
                 _readOnlyStartWorldY = wy;
-                _readOnlyStartPageIndex = _pageLayout.Layouts.Count > 0 ? _pageLayout.WorldToPage(wx, wy) : 0;
+                _readOnlyStartPageIndex = GetCurrentActivePageIndex(wx, wy);
                 _readOnlyDraggingText = _hasPdfDocument;
                 if (!_hasPdfDocument)
                 {
@@ -1493,7 +1640,7 @@ public sealed class RenderThread : IDisposable
 
                 if (dx * dx + dy * dy < 36f)
                 {
-                    int tapPageIdx = _pageLayout.Layouts.Count > 0 ? _pageLayout.WorldToPage(wx, wy) : 0;
+                    int tapPageIdx = GetCurrentActivePageIndex(wx, wy);
                     var tapPageRect = _pageLayout.Layouts.Count > 0 ? _pageLayout.GetPageRect(tapPageIdx) : new RectD(0, 0, 794, 1123);
                     _pdfTextSelectionRects = null;
                     if (!TryToggleTapeAt(wx, wy))
@@ -2053,7 +2200,7 @@ public sealed class RenderThread : IDisposable
                 if (_lassoDragMode == LassoDragMode.DrawingLoop)
                 {
                     _lassoLoop.Add((wx, wy));
-                    var sel = LassoEngine.Select(CollectionsMarshal.AsSpan(_lassoLoop), _strokes, _canvasObjects, _lassoFilter);
+                    var sel = SelectLassoInCurrentMode(CollectionsMarshal.AsSpan(_lassoLoop));
                     _lassoLoop.Clear();
                     _lassoSelection = sel.IsEmpty ? null : sel;
                     NotifyLassoSelectionChanged();
@@ -2218,7 +2365,7 @@ public sealed class RenderThread : IDisposable
     {
         if (action.Kind != ArbiterActionKind.DrawEnd) return;
         var (wx, wy) = _mainCamera.ScreenToWorld(action.ScreenX, action.ScreenY);
-        int pageIdx = _pageLayout.Layouts.Count > 0 ? _pageLayout.WorldToPage(wx, wy) : 0;
+        int pageIdx = GetCurrentActivePageIndex(wx, wy);
 
         CanvasObject? hit = FindTopObjectAt(wx, wy, CanvasObjectKind.TextBox);
         if (hit != null)
@@ -2350,7 +2497,7 @@ public sealed class RenderThread : IDisposable
             minY = midY - 13.0;
             maxY = midY + 13.0;
         }
-        int pageIdx = _pageLayout.Layouts.Count > 0 ? _pageLayout.WorldToPage(minX, minY) : 0;
+        int pageIdx = GetCurrentActivePageIndex(minX, minY);
         Guid? pageId = _pages.FirstOrDefault(p => p.PageIndex == pageIdx)?.PageId;
         return CanvasObject.CreateTape(pageIdx, pageId, RectD.FromMinMax(minX, minY, maxX, maxY), _penColorArgb, _nextZOrder++);
     }
@@ -2498,10 +2645,15 @@ public sealed class RenderThread : IDisposable
 
     private CanvasObject? FindAnyTopObjectAt(double wx, double wy)
     {
+        bool isInfinite = _mainCamera.Mode == CanvasMode.InfiniteCanvas;
+        int activeInf = GetActiveInfinitePageIndexClamped();
         for (int i = _canvasObjects.Count - 1; i >= 0; i--)
         {
             var o = _canvasObjects[i];
-            if (!o.IsDeleted && o.Kind != CanvasObjectKind.PdfHighlight && o.GetBounds().Contains(wx, wy))
+            if (!o.IsDeleted &&
+                (!isInfinite || o.PageIndex == activeInf) &&
+                o.Kind != CanvasObjectKind.PdfHighlight &&
+                o.GetBounds().Contains(wx, wy))
                 return o;
         }
         return null;
@@ -2513,6 +2665,8 @@ public sealed class RenderThread : IDisposable
         var candidates = new List<RTreeIndex.IndexedStroke>(32);
         _spatialIndex.Query(in queryRect, candidates);
 
+        bool isInfinite = _mainCamera.Mode == CanvasMode.InfiniteCanvas;
+        int activeInf = GetActiveInfinitePageIndexClamped();
         Stroke? best = null;
         long bestZ = long.MinValue;
         double r2 = hitRadius * hitRadius;
@@ -2521,6 +2675,7 @@ public sealed class RenderThread : IDisposable
         {
             var s = candidates[i].Stroke;
             if (s.IsDeleted || s.ZOrder < bestZ) continue;
+            if (isInfinite && s.PageIndex != activeInf) continue;
             double rad = Math.Max(hitRadius, s.BaseWidth * 0.6);
             double tol2 = rad * rad;
             var pts = s.Points;
@@ -2578,10 +2733,15 @@ public sealed class RenderThread : IDisposable
 
     private CanvasObject? FindTopObjectAt(double wx, double wy, CanvasObjectKind kind)
     {
+        bool isInfinite = _mainCamera.Mode == CanvasMode.InfiniteCanvas;
+        int activeInf = GetActiveInfinitePageIndexClamped();
         for (int i = _canvasObjects.Count - 1; i >= 0; i--)
         {
             var o = _canvasObjects[i];
-            if (!o.IsDeleted && o.Kind == kind && o.GetBounds().Contains(wx, wy))
+            if (!o.IsDeleted &&
+                (!isInfinite || o.PageIndex == activeInf) &&
+                o.Kind == kind &&
+                o.GetBounds().Contains(wx, wy))
                 return o;
         }
         return null;
@@ -2591,11 +2751,7 @@ public sealed class RenderThread : IDisposable
     {
         double radius = 12.0 / Math.Max(0.5, _mainCamera.Zoom);
         int lod = _mainCamera.GetDiscreteLodBucket();
-        int targetPageIndex = 0;
-        if (_mainCamera.Mode == CanvasMode.FixedPages && _pageLayout.Layouts.Count > 0)
-        {
-            targetPageIndex = _pageLayout.WorldToPage(bx, by);
-        }
+        int targetPageIndex = GetCurrentActivePageIndex(bx, by);
         long t0 = Stopwatch.GetTimestamp();
         _eraseEngine.EraseSegment(
             _spatialIndex,
@@ -2648,6 +2804,7 @@ public sealed class RenderThread : IDisposable
             _lastDirtyTiles = _reusableEraseResult.DirtyTiles.Count;
             if (_eraseBakedDirtyRects.Count > 0)
             {
+                var eraseRenderObjects = BuildRenderObjectsForCurrentMode(includeTapePreview: false);
                 _renderer.RepaintOrInvalidateErasedRects(
                     lod,
                     _eraseBakedDirtyRects,
@@ -2657,7 +2814,8 @@ public sealed class RenderThread : IDisposable
                     _mainCamera.Mode,
                     _pageLayout.Layouts,
                     _pages,
-                    _canvasObjects);
+                    eraseRenderObjects,
+                    GetActiveInfinitePageIndexClamped());
             }
         }
     }
@@ -2727,11 +2885,7 @@ public sealed class RenderThread : IDisposable
             span = CollectionsMarshal.AsSpan(_wetPoints);
         }
 
-        int pageIndex = 0;
-        if (_mainCamera.Mode == CanvasMode.FixedPages && span.Length > 0 && _pageLayout.Layouts.Count > 0)
-        {
-            pageIndex = _pageLayout.WorldToPage(span[0].X, span[0].Y);
-        }
+        int pageIndex = span.Length > 0 ? GetCurrentActivePageIndex(span[0].X, span[0].Y) : GetActiveInfinitePageIndexClamped();
 
         _wetStrokeBuffer.Begin(
             _activeWetStrokeId,
@@ -2786,11 +2940,7 @@ public sealed class RenderThread : IDisposable
             span = CollectionsMarshal.AsSpan(_wetPoints);
         }
 
-        int pageIndex = 0;
-        if (_mainCamera.Mode == CanvasMode.FixedPages && span.Length > 0 && _pageLayout.Layouts.Count > 0)
-        {
-            pageIndex = _pageLayout.WorldToPage(span[0].X, span[0].Y);
-        }
+        int pageIndex = span.Length > 0 ? GetCurrentActivePageIndex(span[0].X, span[0].Y) : GetActiveInfinitePageIndexClamped();
 
         return Stroke.CreateFromWorldPoints(pageIndex, tool, color, width, sharp, span, _nextZOrder++, fillColorArgb: fillColor, isGeometricShape: _wetSnapped);
     }
@@ -2814,7 +2964,9 @@ public sealed class RenderThread : IDisposable
                 _ => _activeTool.ToString()
             };
 
-        int activePage = 0;
+        int activePage = _mainCamera.Mode == CanvasMode.InfiniteCanvas
+            ? GetActiveInfinitePageIndexClamped()
+            : 0;
         if (_mainCamera.Mode == CanvasMode.FixedPages && _pageLayout.Layouts.Count > 0)
         {
             double cx = _mainCamera.WorldX + (_mainCamera.ViewportWidthDip * 0.5) / _mainCamera.Zoom;
@@ -2855,6 +3007,184 @@ public sealed class RenderThread : IDisposable
             activePage,
             _mainCamera.Mode,
             _lastCameraPosGen);
+    }
+
+    private int GetActiveInfinitePageIndexClamped() =>
+        _pages.Count > 0 ? Math.Clamp(_activeInfinitePageIndex, 0, _pages.Count - 1) : 0;
+
+    private int GetCurrentActivePageIndex(double worldX, double worldY)
+    {
+        if (_mainCamera.Mode == CanvasMode.InfiniteCanvas)
+        {
+            return GetActiveInfinitePageIndexClamped();
+        }
+        return _pageLayout.Layouts.Count > 0 ? _pageLayout.WorldToPage(worldX, worldY) : 0;
+    }
+
+    private Guid? GetActiveInfinitePageId()
+    {
+        if (_pages.Count == 0) return null;
+        int idx = Math.Clamp(_activeInfinitePageIndex, 0, _pages.Count - 1);
+        return _pages[idx].PageId;
+    }
+
+    private bool HasContentOnPage(int pageIndex)
+    {
+        for (int i = 0; i < _strokes.Count; i++)
+        {
+            if (!_strokes[i].IsDeleted && _strokes[i].PageIndex == pageIndex) return true;
+        }
+        for (int i = 0; i < _canvasObjects.Count; i++)
+        {
+            if (!_canvasObjects[i].IsDeleted && _canvasObjects[i].PageIndex == pageIndex) return true;
+        }
+        return false;
+    }
+
+    private void SaveCurrentInfinitePageCamera(bool notifyPersist)
+    {
+        if (_mainCamera.Mode != CanvasMode.InfiniteCanvas || _pages.Count == 0) return;
+        int idx = GetActiveInfinitePageIndexClamped();
+        var page = _pages[idx];
+        double wx = _mainCamera.WorldX;
+        double wy = _mainCamera.WorldY;
+        float zoom = (float)_mainCamera.Zoom;
+        if (!double.IsFinite(wx) || !double.IsFinite(wy) || !float.IsFinite(zoom) || zoom <= 0f) return;
+
+        _infinitePageCameras[page.PageId] = (wx, wy, zoom);
+        page.CameraWorldX = wx;
+        page.CameraWorldY = wy;
+        page.CameraZoom = zoom;
+        if (notifyPersist)
+        {
+            OnPageCameraChanged?.Invoke(page.PageId, wx, wy, zoom);
+        }
+    }
+
+    private void RestoreInfinitePageCamera(int pageIndex)
+    {
+        if (_pages.Count == 0)
+        {
+            _mainCamera.WorldX = 0.0;
+            _mainCamera.WorldY = 0.0;
+            _mainCamera.SetZoomDirect(1.0);
+            return;
+        }
+
+        int idx = Math.Clamp(pageIndex, 0, _pages.Count - 1);
+        var page = _pages[idx];
+        if (_infinitePageCameras.TryGetValue(page.PageId, out var cam))
+        {
+            _mainCamera.WorldX = cam.WorldX;
+            _mainCamera.WorldY = cam.WorldY;
+            _mainCamera.SetZoomDirect(cam.Zoom);
+        }
+        else if (page.HasSavedCamera)
+        {
+            double wx = page.CameraWorldX!.Value;
+            double wy = page.CameraWorldY!.Value;
+            float zoom = page.CameraZoom!.Value;
+            _infinitePageCameras[page.PageId] = (wx, wy, zoom);
+            _mainCamera.WorldX = wx;
+            _mainCamera.WorldY = wy;
+            _mainCamera.SetZoomDirect(zoom);
+        }
+        else
+        {
+            _mainCamera.WorldX = 0.0;
+            _mainCamera.WorldY = 0.0;
+            _mainCamera.SetZoomDirect(1.0);
+        }
+    }
+
+    private void RebuildSpatialIndexForCurrentMode()
+    {
+        _spatialIndex.Clear();
+        if (_mainCamera.Mode == CanvasMode.InfiniteCanvas)
+        {
+            int activeInf = GetActiveInfinitePageIndexClamped();
+            _spatialIndex.BulkLoad(_strokes.Where(s => !s.IsDeleted && s.PageIndex == activeInf));
+        }
+        else
+        {
+            _spatialIndex.BulkLoad(_strokes.Where(s => !s.IsDeleted));
+        }
+    }
+
+    private void SwitchActiveInfinitePage(int targetPageIndex, bool saveOutgoingCamera)
+    {
+        int clamped = _pages.Count > 0 ? Math.Clamp(targetPageIndex, 0, _pages.Count - 1) : 0;
+        if (saveOutgoingCamera && clamped != _activeInfinitePageIndex)
+        {
+            SaveCurrentInfinitePageCamera(notifyPersist: true);
+        }
+
+        _wetPoints.Clear();
+        _wetStrokeBuffer.Clear();
+        _activeWetStrokeId = Guid.Empty;
+        _wetPreviewDirty = false;
+        _wetSnapped = false;
+        _wetSnappedIsClosed = false;
+        _holdStartTicks = 0;
+        _hasRulerAnchor = false;
+        _activeDrawPageBounds = null;
+        _isErasing = false;
+        _isDrawingTape = false;
+        _tapePreview = null;
+        _laserDotActive = false;
+        _laserTrailState.Clear();
+        ClearLassoSelectionInternal();
+
+        _activeInfinitePageIndex = clamped;
+        RestoreInfinitePageCamera(clamped);
+        RebuildSpatialIndexForCurrentMode();
+        _renderer.ClearHotRing();
+        _renderer.InvalidateAllTiles();
+    }
+
+    private IReadOnlyList<CanvasObject> BuildRenderObjectsForCurrentMode(bool includeTapePreview)
+    {
+        if (_mainCamera.Mode == CanvasMode.InfiniteCanvas)
+        {
+            int activeInf = GetActiveInfinitePageIndexClamped();
+            _activeInfiniteObjectsScratch.Clear();
+            for (int i = 0; i < _canvasObjects.Count; i++)
+            {
+                var o = _canvasObjects[i];
+                if (!o.IsDeleted && o.PageIndex == activeInf)
+                {
+                    _activeInfiniteObjectsScratch.Add(o);
+                }
+            }
+            if (includeTapePreview && _tapePreview != null)
+            {
+                _activeInfiniteObjectsScratch.Add(_tapePreview);
+            }
+            return _activeInfiniteObjectsScratch;
+        }
+
+        if (includeTapePreview && _tapePreview != null)
+        {
+            _renderObjectsWithTape.Clear();
+            _renderObjectsWithTape.AddRange(_canvasObjects);
+            _renderObjectsWithTape.Add(_tapePreview);
+            return _renderObjectsWithTape;
+        }
+        return _canvasObjects;
+    }
+
+    private LassoSelection SelectLassoInCurrentMode(ReadOnlySpan<(double X, double Y)> loop)
+    {
+        if (_mainCamera.Mode == CanvasMode.InfiniteCanvas)
+        {
+            int activeInf = GetActiveInfinitePageIndexClamped();
+            return LassoEngine.Select(
+                loop,
+                _strokes.Where(s => !s.IsDeleted && s.PageIndex == activeInf),
+                _canvasObjects.Where(o => !o.IsDeleted && o.PageIndex == activeInf),
+                _lassoFilter);
+        }
+        return LassoEngine.Select(loop, _strokes, _canvasObjects, _lassoFilter);
     }
 
     private void ClampMainCameraIfFixedPages()

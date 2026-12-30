@@ -298,6 +298,90 @@ public sealed class ChangePageTemplatesOperation : IUndoableOperation
     }
 }
 
+public sealed class ChangePagePaperColorsOperation : IUndoableOperation
+{
+    public IReadOnlyDictionary<Guid, PaperColor> BeforeColors { get; }
+    public IReadOnlyDictionary<Guid, PaperColor> AfterColors { get; }
+    public PaperColor? BeforeNotebookColor { get; }
+    public PaperColor? AfterNotebookColor { get; }
+    private readonly Action? _onPagesChanged;
+
+    public ChangePagePaperColorsOperation(
+        IReadOnlyDictionary<Guid, PaperColor> beforeColors,
+        IReadOnlyDictionary<Guid, PaperColor> afterColors,
+        PaperColor? beforeNotebookColor = null,
+        PaperColor? afterNotebookColor = null,
+        Action? onPagesChanged = null)
+    {
+        BeforeColors = new Dictionary<Guid, PaperColor>(beforeColors);
+        AfterColors = new Dictionary<Guid, PaperColor>(afterColors);
+        BeforeNotebookColor = beforeNotebookColor;
+        AfterNotebookColor = afterNotebookColor;
+        _onPagesChanged = onPagesChanged;
+    }
+
+    public static ChangePagePaperColorsOperation ForSinglePage(
+        Guid pageId,
+        PaperColor beforeColor,
+        PaperColor afterColor,
+        Action? onPagesChanged = null) =>
+        new(
+            new Dictionary<Guid, PaperColor> { [pageId] = beforeColor },
+            new Dictionary<Guid, PaperColor> { [pageId] = afterColor },
+            onPagesChanged: onPagesChanged);
+
+    public static ChangePagePaperColorsOperation ForAllPages(
+        IReadOnlyDictionary<Guid, PaperColor> beforePageColors,
+        PaperColor beforeNotebookColor,
+        PaperColor afterColor,
+        Action? onPagesChanged = null)
+    {
+        var afterMap = new Dictionary<Guid, PaperColor>(beforePageColors.Count);
+        foreach (var pageId in beforePageColors.Keys)
+        {
+            afterMap[pageId] = afterColor;
+        }
+        return new ChangePagePaperColorsOperation(
+            beforePageColors,
+            afterMap,
+            beforeNotebookColor,
+            afterColor,
+            onPagesChanged);
+    }
+
+    public void Apply(SqliteStore store, Guid documentId, Action<Stroke>? onStrokeAdded = null, Action<Guid>? onStrokeDeleted = null)
+    {
+        store.ExecuteInTransaction(() =>
+        {
+            foreach (var (pageId, col) in AfterColors)
+            {
+                store.SetSinglePagePaperColor(pageId, col);
+            }
+            if (AfterNotebookColor.HasValue)
+            {
+                store.SetNotebookDefaultPaperColor(documentId, AfterNotebookColor.Value);
+            }
+        });
+        _onPagesChanged?.Invoke();
+    }
+
+    public void Revert(SqliteStore store, Guid documentId, Action<Stroke>? onStrokeAdded = null, Action<Guid>? onStrokeDeleted = null)
+    {
+        store.ExecuteInTransaction(() =>
+        {
+            foreach (var (pageId, col) in BeforeColors)
+            {
+                store.SetSinglePagePaperColor(pageId, col);
+            }
+            if (BeforeNotebookColor.HasValue)
+            {
+                store.SetNotebookDefaultPaperColor(documentId, BeforeNotebookColor.Value);
+            }
+        });
+        _onPagesChanged?.Invoke();
+    }
+}
+
 public sealed class AddCanvasObjectOperation : IUndoableOperation
 {
     public CanvasObject CanvasObject { get; }
@@ -579,7 +663,7 @@ public sealed class UndoRedoManager
 /// </summary>
 public sealed class SqliteStore : IDisposable
 {
-    private const int CurrentSchemaVersion = 1;
+    private const int CurrentSchemaVersion = 2;
 
     private readonly SqliteConnection _conn;
     private readonly object _sync = new();
@@ -638,12 +722,15 @@ public sealed class SqliteStore : IDisposable
 
     private void EnsureSchema()
     {
-        if (GetUserVersion() >= CurrentSchemaVersion)
+        int userVersion = GetUserVersion();
+        if (userVersion >= CurrentSchemaVersion)
         {
             return;
         }
 
-        ExecuteNonQuery("""
+        if (userVersion < 1)
+        {
+            ExecuteNonQuery("""
             CREATE TABLE IF NOT EXISTS folders (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -686,6 +773,9 @@ public sealed class SqliteStore : IDisposable
                 is_bookmarked INTEGER NOT NULL DEFAULT 0,
                 pdf_source_path TEXT NULL,
                 pdf_page_index INTEGER NULL,
+                camera_x REAL NULL,
+                camera_y REAL NULL,
+                camera_zoom REAL NULL,
                 deleted_at_ms INTEGER NULL,
                 FOREIGN KEY (notebook_id) REFERENCES notebooks(id) ON DELETE CASCADE
             );
@@ -762,46 +852,64 @@ public sealed class SqliteStore : IDisposable
             );
             """);
 
-        // Automatic migration from Phase 1 / 2A schema if strokes lacks page_id or fill_color_argb
-        if (!ColumnExists("strokes", "page_id"))
-        {
-            ExecuteNonQuery("ALTER TABLE strokes ADD COLUMN page_id TEXT NULL;");
-        }
-        if (!ColumnExists("strokes", "fill_color_argb"))
-        {
-            ExecuteNonQuery("ALTER TABLE strokes ADD COLUMN fill_color_argb INTEGER NOT NULL DEFAULT 0;");
-        }
-        if (!ColumnExists("strokes", "is_geometric_shape"))
-        {
-            ExecuteNonQuery("ALTER TABLE strokes ADD COLUMN is_geometric_shape INTEGER NOT NULL DEFAULT 0;");
-        }
+            // Automatic migration from Phase 1 / 2A schema if strokes lacks page_id or fill_color_argb
+            if (!ColumnExists("strokes", "page_id"))
+            {
+                ExecuteNonQuery("ALTER TABLE strokes ADD COLUMN page_id TEXT NULL;");
+            }
+            if (!ColumnExists("strokes", "fill_color_argb"))
+            {
+                ExecuteNonQuery("ALTER TABLE strokes ADD COLUMN fill_color_argb INTEGER NOT NULL DEFAULT 0;");
+            }
+            if (!ColumnExists("strokes", "is_geometric_shape"))
+            {
+                ExecuteNonQuery("ALTER TABLE strokes ADD COLUMN is_geometric_shape INTEGER NOT NULL DEFAULT 0;");
+            }
 
-        ExecuteNonQuery("""
-            CREATE INDEX IF NOT EXISTS idx_strokes_doc_page
-                ON strokes(document_id, page_index, is_deleted);
-            CREATE INDEX IF NOT EXISTS idx_strokes_page_id
-                ON strokes(page_id, is_deleted);
-            """);
-
-        if (TableExists("documents"))
-        {
             ExecuteNonQuery("""
-                INSERT OR IGNORE INTO notebooks (id, title, canvas_mode, pdf_path, created_at_ms, updated_at_ms)
-                SELECT id, title, canvas_mode, pdf_path, updated_at_ms, updated_at_ms FROM documents;
+                CREATE INDEX IF NOT EXISTS idx_strokes_doc_page
+                    ON strokes(document_id, page_index, is_deleted);
+                CREATE INDEX IF NOT EXISTS idx_strokes_page_id
+                    ON strokes(page_id, is_deleted);
                 """);
+
+            if (TableExists("documents"))
+            {
+                ExecuteNonQuery("""
+                    INSERT OR IGNORE INTO notebooks (id, title, canvas_mode, pdf_path, created_at_ms, updated_at_ms)
+                    SELECT id, title, canvas_mode, pdf_path, updated_at_ms, updated_at_ms FROM documents;
+                    """);
+            }
+
+            if (TableExists("search_fts"))
+            {
+                ExecuteNonQuery("""
+                    INSERT INTO fts_documents (document_id, page_index, title, body)
+                    SELECT document_id, page_index, title, body FROM search_fts
+                    WHERE document_id NOT IN (SELECT DISTINCT document_id FROM fts_documents);
+                    """);
+            }
+
+            // Materialize real pages rows for any migrated notebooks lacking pages, and backfill strokes.page_id
+            MigrateMissingPagesAndBackfillStrokePageIds();
         }
 
-        if (TableExists("search_fts"))
+        // Schema v2: per-page infinite canvas camera columns (nullable, backwards-compatible)
+        if (userVersion < 2)
         {
-            ExecuteNonQuery("""
-                INSERT INTO fts_documents (document_id, page_index, title, body)
-                SELECT document_id, page_index, title, body FROM search_fts
-                WHERE document_id NOT IN (SELECT DISTINCT document_id FROM fts_documents);
-                """);
+            if (!ColumnExists("pages", "camera_x"))
+            {
+                ExecuteNonQuery("ALTER TABLE pages ADD COLUMN camera_x REAL NULL;");
+            }
+            if (!ColumnExists("pages", "camera_y"))
+            {
+                ExecuteNonQuery("ALTER TABLE pages ADD COLUMN camera_y REAL NULL;");
+            }
+            if (!ColumnExists("pages", "camera_zoom"))
+            {
+                ExecuteNonQuery("ALTER TABLE pages ADD COLUMN camera_zoom REAL NULL;");
+            }
         }
-
-        // Materialize real pages rows for any migrated notebooks lacking pages, and backfill strokes.page_id
-        MigrateMissingPagesAndBackfillStrokePageIds();
 
         ExecuteNonQuery($"PRAGMA user_version = {CurrentSchemaVersion};");
     }
@@ -1363,6 +1471,113 @@ public sealed class SqliteStore : IDisposable
         return previous;
     }
 
+    public void SetNotebookDefaultPaperColor(Guid notebookId, PaperColor color)
+    {
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        lock (_sync)
+        {
+            using var nbCmd = CreateCommand("UPDATE notebooks SET paper_color = $pc, updated_at_ms = $ts WHERE id = $id;");
+            nbCmd.Parameters.AddWithValue("$pc", (int)color);
+            nbCmd.Parameters.AddWithValue("$ts", now);
+            nbCmd.Parameters.AddWithValue("$id", notebookId.ToString("D"));
+            nbCmd.ExecuteNonQuery();
+        }
+        BumpLibraryVersion();
+    }
+
+    public void SetSinglePagePaperColor(Guid pageId, PaperColor color)
+    {
+        ExecuteInTransaction(() =>
+        {
+            Guid? notebookId = null;
+            using (var findCmd = CreateCommand("SELECT notebook_id FROM pages WHERE id = $id LIMIT 1;"))
+            {
+                findCmd.Parameters.AddWithValue("$id", pageId.ToString("D"));
+                var raw = findCmd.ExecuteScalar();
+                if (raw != null && raw != DBNull.Value)
+                {
+                    notebookId = Guid.Parse(Convert.ToString(raw)!);
+                }
+            }
+
+            using (var pgCmd = CreateCommand("UPDATE pages SET paper_color = $pc WHERE id = $id;"))
+            {
+                pgCmd.Parameters.AddWithValue("$pc", (int)color);
+                pgCmd.Parameters.AddWithValue("$id", pageId.ToString("D"));
+                pgCmd.ExecuteNonQuery();
+            }
+
+            if (notebookId.HasValue)
+            {
+                TouchNotebookInternal(notebookId.Value);
+            }
+        });
+    }
+
+    public IReadOnlyDictionary<Guid, PaperColor> SetAllPagesPaperColor(Guid notebookId, PaperColor color)
+    {
+        var previous = new Dictionary<Guid, PaperColor>();
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        ExecuteInTransaction(() =>
+        {
+            var pages = LoadPages(notebookId, includeDeleted: false);
+            foreach (var p in pages)
+            {
+                previous[p.PageId] = p.PaperColor;
+            }
+
+            using (var nbCmd = CreateCommand("UPDATE notebooks SET paper_color = $pc, updated_at_ms = $ts WHERE id = $id;"))
+            {
+                nbCmd.Parameters.AddWithValue("$pc", (int)color);
+                nbCmd.Parameters.AddWithValue("$ts", now);
+                nbCmd.Parameters.AddWithValue("$id", notebookId.ToString("D"));
+                nbCmd.ExecuteNonQuery();
+            }
+
+            using (var pgCmd = CreateCommand("UPDATE pages SET paper_color = $pc WHERE notebook_id = $id AND deleted_at_ms IS NULL;"))
+            {
+                pgCmd.Parameters.AddWithValue("$pc", (int)color);
+                pgCmd.Parameters.AddWithValue("$id", notebookId.ToString("D"));
+                pgCmd.ExecuteNonQuery();
+            }
+        });
+        BumpLibraryVersion();
+        return previous;
+    }
+
+    public void UpdateNotebookCanvasMode(Guid notebookId, CanvasMode mode)
+    {
+        lock (_sync)
+        {
+            using var cmd = CreateCommand("UPDATE notebooks SET canvas_mode = $mode, updated_at_ms = $ts WHERE id = $id;");
+            cmd.Parameters.AddWithValue("$mode", (int)mode);
+            cmd.Parameters.AddWithValue("$ts", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            cmd.Parameters.AddWithValue("$id", notebookId.ToString("D"));
+            cmd.ExecuteNonQuery();
+        }
+        BumpLibraryVersion();
+    }
+
+    public void SavePageCamera(Guid pageId, double worldX, double worldY, float zoom)
+    {
+        if (!double.IsFinite(worldX) || !double.IsFinite(worldY) || !float.IsFinite(zoom) || zoom <= 0f)
+            return;
+
+        lock (_sync)
+        {
+            using var cmd = CreateCommand("""
+                UPDATE pages
+                SET camera_x = $cx, camera_y = $cy, camera_zoom = $cz
+                WHERE id = $id;
+                """);
+            cmd.Parameters.AddWithValue("$cx", worldX);
+            cmd.Parameters.AddWithValue("$cy", worldY);
+            cmd.Parameters.AddWithValue("$cz", (double)zoom);
+            cmd.Parameters.AddWithValue("$id", pageId.ToString("D"));
+            cmd.ExecuteNonQuery();
+        }
+    }
+
     public void SetNotebookScrollDirection(Guid notebookId, ScrollDirection scrollDirection)
     {
         ExecuteInTransaction(() =>
@@ -1630,7 +1845,8 @@ public sealed class SqliteStore : IDisposable
         {
             string sql = """
                 SELECT id, notebook_id, page_index, width, height, paper_template, paper_color,
-                       rotation_degrees, is_bookmarked, pdf_source_path, pdf_page_index, deleted_at_ms
+                       rotation_degrees, is_bookmarked, pdf_source_path, pdf_page_index, deleted_at_ms,
+                       camera_x, camera_y, camera_zoom
                 FROM pages
                 WHERE notebook_id = $nb
                 """ + (includeDeleted ? "" : " AND deleted_at_ms IS NULL") + " ORDER BY page_index ASC;";
@@ -1654,7 +1870,10 @@ public sealed class SqliteStore : IDisposable
                     IsBookmarked = r.GetInt32(8) != 0,
                     PdfSourcePath = r.IsDBNull(9) ? null : r.GetString(9),
                     PdfPageIndex = r.IsDBNull(10) ? null : r.GetInt32(10),
-                    DeletedAtUtcMs = r.IsDBNull(11) ? null : r.GetInt64(11)
+                    DeletedAtUtcMs = r.IsDBNull(11) ? null : r.GetInt64(11),
+                    CameraWorldX = r.IsDBNull(12) ? null : r.GetDouble(12),
+                    CameraWorldY = r.IsDBNull(13) ? null : r.GetDouble(13),
+                    CameraZoom = r.IsDBNull(14) ? null : (float)r.GetDouble(14)
                 });
             }
             return list;
@@ -1742,7 +1961,7 @@ public sealed class SqliteStore : IDisposable
             if (srcIdx < 0) throw new InvalidOperationException($"Page {sourcePageId} not found.");
 
             var src = pages[srcIdx];
-            copy = src.CloneMetadata(srcIdx + 1);
+            copy = src.CloneMetadata(srcIdx + 1, preserveCamera: canvasMode == CanvasMode.InfiniteCanvas);
             pages.Insert(srcIdx + 1, copy);
             UpsertPageInternal(copy);
             ReindexPagesInternal(notebookId, pages);
@@ -2069,9 +2288,11 @@ public sealed class SqliteStore : IDisposable
         using var cmd = CreateCommand("""
             INSERT INTO pages (
                 id, notebook_id, page_index, width, height, paper_template, paper_color,
-                rotation_degrees, is_bookmarked, pdf_source_path, pdf_page_index, deleted_at_ms
+                rotation_degrees, is_bookmarked, pdf_source_path, pdf_page_index,
+                camera_x, camera_y, camera_zoom, deleted_at_ms
             ) VALUES (
-                $id, $nb, $idx, $w, $h, $tpl, $pc, $rot, $bm, $pdfPath, $pdfIdx, $del
+                $id, $nb, $idx, $w, $h, $tpl, $pc, $rot, $bm, $pdfPath, $pdfIdx,
+                $cx, $cy, $cz, $del
             )
             ON CONFLICT(id) DO UPDATE SET
                 page_index = excluded.page_index,
@@ -2083,6 +2304,9 @@ public sealed class SqliteStore : IDisposable
                 is_bookmarked = excluded.is_bookmarked,
                 pdf_source_path = excluded.pdf_source_path,
                 pdf_page_index = excluded.pdf_page_index,
+                camera_x = COALESCE(excluded.camera_x, pages.camera_x),
+                camera_y = COALESCE(excluded.camera_y, pages.camera_y),
+                camera_zoom = COALESCE(excluded.camera_zoom, pages.camera_zoom),
                 deleted_at_ms = excluded.deleted_at_ms;
             """);
         cmd.Parameters.AddWithValue("$id", page.PageId.ToString("D"));
@@ -2096,6 +2320,9 @@ public sealed class SqliteStore : IDisposable
         cmd.Parameters.AddWithValue("$bm", page.IsBookmarked ? 1 : 0);
         cmd.Parameters.AddWithValue("$pdfPath", (object?)page.PdfSourcePath ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$pdfIdx", (object?)page.PdfPageIndex ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$cx", (object?)page.CameraWorldX ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$cy", (object?)page.CameraWorldY ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$cz", page.CameraZoom.HasValue ? (double)page.CameraZoom.Value : DBNull.Value);
         cmd.Parameters.AddWithValue("$del", (object?)page.DeletedAtUtcMs ?? DBNull.Value);
         cmd.ExecuteNonQuery();
     }
@@ -2782,6 +3009,18 @@ public sealed class SqliteStore : IDisposable
             var result = cmd.ExecuteScalar();
             if (result == null || result == DBNull.Value) return null;
             return (PaperTemplate)Convert.ToInt32(result);
+        }
+    }
+
+    public PaperColor? GetNotebookPaperColor(Guid documentId)
+    {
+        lock (_sync)
+        {
+            using var cmd = CreateCommand("SELECT paper_color FROM notebooks WHERE id = $id LIMIT 1;");
+            cmd.Parameters.AddWithValue("$id", documentId.ToString("D"));
+            var result = cmd.ExecuteScalar();
+            if (result == null || result == DBNull.Value) return null;
+            return (PaperColor)Convert.ToInt32(result);
         }
     }
 
