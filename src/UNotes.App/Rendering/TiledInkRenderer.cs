@@ -676,7 +676,8 @@ public sealed class TiledInkRenderer : IDisposable
         CanvasMode mode,
         IReadOnlyList<PageLayoutRect>? pageLayouts,
         IReadOnlyList<PageModel>? pages,
-        IReadOnlyList<CanvasObject>? canvasObjects)
+        IReadOnlyList<CanvasObject>? canvasObjects,
+        int activeInfinitePageIndex = 0)
     {
         if (erasedWorldRects.Count == 0) return;
 
@@ -799,7 +800,8 @@ public sealed class TiledInkRenderer : IDisposable
                     mode,
                     pageLayouts,
                     pages,
-                    canvasObjects);
+                    canvasObjects,
+                    activeInfinitePageIndex);
             }
         }
         catch (Exception ex) when (_device != null && _device.IsDeviceLost(ex.HResult))
@@ -820,7 +822,8 @@ public sealed class TiledInkRenderer : IDisposable
         CanvasMode mode,
         IReadOnlyList<PageLayoutRect>? pageLayouts,
         IReadOnlyList<PageModel>? pages,
-        IReadOnlyList<CanvasObject>? canvasObjects)
+        IReadOnlyList<CanvasObject>? canvasObjects,
+        int activeInfinitePageIndex = 0)
     {
         _queryBuffer.Clear();
         spatialIndex.Query(in clipWorld, _queryBuffer);
@@ -829,7 +832,9 @@ public sealed class TiledInkRenderer : IDisposable
         for (int i = 0; i < _queryBuffer.Count; i++)
         {
             var s = _queryBuffer[i].Stroke;
-            if (!s.IsDeleted && s.Tool == StrokeTool.Highlighter)
+            if (!s.IsDeleted &&
+                (mode != CanvasMode.InfiniteCanvas || s.PageIndex == activeInfinitePageIndex) &&
+                s.Tool == StrokeTool.Highlighter)
             {
                 hasHighlighter = true;
                 break;
@@ -842,7 +847,10 @@ public sealed class TiledInkRenderer : IDisposable
             for (int i = 0; i < canvasObjects.Count; i++)
             {
                 var o = canvasObjects[i];
-                if (!o.IsDeleted && o.Kind == CanvasObjectKind.PdfHighlight && o.GetBounds().Intersects(clipWorld))
+                if (!o.IsDeleted &&
+                    (mode != CanvasMode.InfiniteCanvas || o.PageIndex == activeInfinitePageIndex) &&
+                    o.Kind == CanvasObjectKind.PdfHighlight &&
+                    o.GetBounds().Intersects(clipWorld))
                 {
                     hasPdfHighlights = true;
                     break;
@@ -855,7 +863,7 @@ public sealed class TiledInkRenderer : IDisposable
             using (var pds = _scratchPaper.CreateDrawingSession())
             using (pds.CreateLayer(1.0f, clipTileRect))
             {
-                DrawTileBackground(pds, tileWorld, scale, template, paperColor, mode, pageLayouts, pages, clipTileRect);
+                DrawTileBackground(pds, tileWorld, scale, template, paperColor, mode, pageLayouts, pages, clipTileRect, activeInfinitePageIndex);
             }
 
             using (var hds = _scratchHighlighter.CreateDrawingSession())
@@ -868,6 +876,7 @@ public sealed class TiledInkRenderer : IDisposable
                     {
                         var o = canvasObjects[i];
                         if (o.IsDeleted || o.Kind != CanvasObjectKind.PdfHighlight) continue;
+                        if (mode == CanvasMode.InfiniteCanvas && o.PageIndex != activeInfinitePageIndex) continue;
                         if (!o.GetBounds().Intersects(clipWorld)) continue;
                         DrawPdfHighlightObject(hds, o, tileWorld.MinX, tileWorld.MinY, scale);
                     }
@@ -876,6 +885,7 @@ public sealed class TiledInkRenderer : IDisposable
                 {
                     var s = _queryBuffer[i].Stroke;
                     if (s.IsDeleted || s.Tool != StrokeTool.Highlighter) continue;
+                    if (mode == CanvasMode.InfiniteCanvas && s.PageIndex != activeInfinitePageIndex) continue;
                     DrawStroke(hds, s, tileWorld.MinX, tileWorld.MinY, scale);
                 }
             }
@@ -893,14 +903,15 @@ public sealed class TiledInkRenderer : IDisposable
                 cds.DrawImage(blend, clipTileRect, clipTileRect, 1.0f, CanvasImageInterpolation.NearestNeighbor);
                 cds.Antialiasing = CanvasAntialiasing.Antialiased;
 
-                DrawTileCanvasObjects(cds, canvasObjects, tileWorld, scale, aboveInk: false);
+                DrawTileCanvasObjects(cds, canvasObjects, tileWorld, scale, aboveInk: false, mode, activeInfinitePageIndex);
                 for (int i = 0; i < _queryBuffer.Count; i++)
                 {
                     var s = _queryBuffer[i].Stroke;
                     if (s.IsDeleted || s.Tool == StrokeTool.Highlighter || _hotStrokeIds.Contains(s.Id)) continue;
+                    if (mode == CanvasMode.InfiniteCanvas && s.PageIndex != activeInfinitePageIndex) continue;
                     DrawStroke(cds, s, tileWorld.MinX, tileWorld.MinY, scale);
                 }
-                DrawTileCanvasObjects(cds, canvasObjects, tileWorld, scale, aboveInk: true);
+                DrawTileCanvasObjects(cds, canvasObjects, tileWorld, scale, aboveInk: true, mode, activeInfinitePageIndex);
             }
         }
         else
@@ -908,15 +919,16 @@ public sealed class TiledInkRenderer : IDisposable
             using var cds = layers.CompositeLayer.CreateDrawingSession();
             using (cds.CreateLayer(1.0f, clipTileRect))
             {
-                DrawTileBackground(cds, tileWorld, scale, template, paperColor, mode, pageLayouts, pages, clipTileRect);
-                DrawTileCanvasObjects(cds, canvasObjects, tileWorld, scale, aboveInk: false);
+                DrawTileBackground(cds, tileWorld, scale, template, paperColor, mode, pageLayouts, pages, clipTileRect, activeInfinitePageIndex);
+                DrawTileCanvasObjects(cds, canvasObjects, tileWorld, scale, aboveInk: false, mode, activeInfinitePageIndex);
                 for (int i = 0; i < _queryBuffer.Count; i++)
                 {
                     var s = _queryBuffer[i].Stroke;
                     if (s.IsDeleted || s.Tool == StrokeTool.Highlighter || _hotStrokeIds.Contains(s.Id)) continue;
+                    if (mode == CanvasMode.InfiniteCanvas && s.PageIndex != activeInfinitePageIndex) continue;
                     DrawStroke(cds, s, tileWorld.MinX, tileWorld.MinY, scale);
                 }
-                DrawTileCanvasObjects(cds, canvasObjects, tileWorld, scale, aboveInk: true);
+                DrawTileCanvasObjects(cds, canvasObjects, tileWorld, scale, aboveInk: true, mode, activeInfinitePageIndex);
             }
         }
     }
@@ -1221,14 +1233,16 @@ public sealed class TiledInkRenderer : IDisposable
         IReadOnlyList<RectD>? pdfTextSelectionRects = null,
         LaserOverlayState? laserOverlay = null,
         RulerState? rulerOverlay = null,
-        BinderTabOverlayState? binderTabOverlay = null)
+        BinderTabOverlayState? binderTabOverlay = null,
+        int activeInfinitePageIndex = 0)
     {
         HasPendingTileWork = false;
         if (_device == null || _mainSwapChain == null) return;
         RenderToSwapChain(
             _mainSwapChain, camera, spatialIndex, wetStroke, paperTemplate, paperColor,
             pageLayouts, pages, canvasObjects, zoomWindowWorldRect, showAutoAdvanceZone: false,
-            lassoOverlay, pdfTextSelectionRects, laserOverlay, rulerOverlay, binderTabOverlay);
+            lassoOverlay, pdfTextSelectionRects, laserOverlay, rulerOverlay, binderTabOverlay,
+            activeInfinitePageIndex);
     }
 
     public void RenderZoomFrame(
@@ -1240,14 +1254,15 @@ public sealed class TiledInkRenderer : IDisposable
         IReadOnlyList<PageLayoutRect>? pageLayouts = null,
         IReadOnlyList<PageModel>? pages = null,
         bool showAutoAdvanceZone = true,
-        IReadOnlyList<CanvasObject>? canvasObjects = null)
+        IReadOnlyList<CanvasObject>? canvasObjects = null,
+        int activeInfinitePageIndex = 0)
     {
         if (_device == null || _zoomSwapChain == null) return;
         RenderToSwapChain(
             _zoomSwapChain, zoomCamera, spatialIndex, wetStroke, paperTemplate, paperColor,
             pageLayouts, pages, canvasObjects, zoomBoxOverlay: null, showAutoAdvanceZone,
             lassoOverlay: null, pdfTextSelectionRects: null, laserOverlay: null, rulerOverlay: null,
-            binderTabOverlay: null);
+            binderTabOverlay: null, activeInfinitePageIndex);
     }
 
     private void RenderToSwapChain(
@@ -1266,7 +1281,8 @@ public sealed class TiledInkRenderer : IDisposable
         IReadOnlyList<RectD>? pdfTextSelectionRects,
         LaserOverlayState? laserOverlay,
         RulerState? rulerOverlay,
-        BinderTabOverlayState? binderTabOverlay)
+        BinderTabOverlayState? binderTabOverlay,
+        int activeInfinitePageIndex = 0)
     {
         var deskClear = _backdropColor;
 
@@ -1308,7 +1324,7 @@ public sealed class TiledInkRenderer : IDisposable
                             bool withinBudget = (Stopwatch.GetTimestamp() - tileBudgetStart) < TileBudgetTicks;
                             if (withinBudget || tilesBuiltThisFrame == 0)
                             {
-                                layers = BuildTile(tileKey, spatialIndex, paperTemplate, paperColor, camera.Mode, pageLayouts, pages, canvasObjects);
+                                layers = BuildTile(tileKey, spatialIndex, paperTemplate, paperColor, camera.Mode, pageLayouts, pages, canvasObjects, activeInfinitePageIndex);
                                 _tileCache.Put(tileKey, layers, BytesPerCompositeTile);
                                 tilesBuiltThisFrame++;
                             }
@@ -1527,7 +1543,8 @@ public sealed class TiledInkRenderer : IDisposable
         CanvasMode mode,
         IReadOnlyList<PageLayoutRect>? pageLayouts,
         IReadOnlyList<PageModel>? pages,
-        IReadOnlyList<CanvasObject>? canvasObjects)
+        IReadOnlyList<CanvasObject>? canvasObjects,
+        int activeInfinitePageIndex = 0)
     {
         var composite = _tileTargetPool.Count > 0
             ? _tileTargetPool.Pop()
@@ -1542,7 +1559,9 @@ public sealed class TiledInkRenderer : IDisposable
         for (int i = 0; i < _queryBuffer.Count; i++)
         {
             var s = _queryBuffer[i].Stroke;
-            if (!s.IsDeleted && s.Tool == StrokeTool.Highlighter)
+            if (!s.IsDeleted &&
+                (mode != CanvasMode.InfiniteCanvas || s.PageIndex == activeInfinitePageIndex) &&
+                s.Tool == StrokeTool.Highlighter)
             {
                 hasHighlighter = true;
                 break;
@@ -1557,6 +1576,7 @@ public sealed class TiledInkRenderer : IDisposable
             {
                 var o = canvasObjects[i];
                 if (o.IsDeleted) continue;
+                if (mode == CanvasMode.InfiniteCanvas && o.PageIndex != activeInfinitePageIndex) continue;
                 if (o.Kind == CanvasObjectKind.Tape && o.GetBounds().Intersects(worldRect))
                 {
                     hasAboveInkObjects = true;
@@ -1572,7 +1592,7 @@ public sealed class TiledInkRenderer : IDisposable
         {
             using (var pds = _scratchPaper.CreateDrawingSession())
             {
-                DrawTileBackground(pds, worldRect, scale, template, paperColor, mode, pageLayouts, pages);
+                DrawTileBackground(pds, worldRect, scale, template, paperColor, mode, pageLayouts, pages, clipTileRect: null, activeInfinitePageIndex);
             }
 
             using (var hds = _scratchHighlighter.CreateDrawingSession())
@@ -1584,6 +1604,7 @@ public sealed class TiledInkRenderer : IDisposable
                     {
                         var o = canvasObjects[i];
                         if (o.IsDeleted || o.Kind != CanvasObjectKind.PdfHighlight) continue;
+                        if (mode == CanvasMode.InfiniteCanvas && o.PageIndex != activeInfinitePageIndex) continue;
                         if (!o.GetBounds().Intersects(worldRect)) continue;
                         DrawPdfHighlightObject(hds, o, worldRect.MinX, worldRect.MinY, scale);
                     }
@@ -1592,6 +1613,7 @@ public sealed class TiledInkRenderer : IDisposable
                 {
                     var s = _queryBuffer[i].Stroke;
                     if (s.IsDeleted || s.Tool != StrokeTool.Highlighter) continue;
+                    if (mode == CanvasMode.InfiniteCanvas && s.PageIndex != activeInfinitePageIndex) continue;
                     DrawStroke(hds, s, worldRect.MinX, worldRect.MinY, scale);
                 }
             }
@@ -1605,27 +1627,29 @@ public sealed class TiledInkRenderer : IDisposable
             };
             cds.DrawImage(blend);
 
-            DrawTileCanvasObjects(cds, canvasObjects, worldRect, scale, aboveInk: false);
+            DrawTileCanvasObjects(cds, canvasObjects, worldRect, scale, aboveInk: false, mode, activeInfinitePageIndex);
             for (int i = 0; i < _queryBuffer.Count; i++)
             {
                 var s = _queryBuffer[i].Stroke;
                 if (s.IsDeleted || s.Tool == StrokeTool.Highlighter || _hotStrokeIds.Contains(s.Id)) continue;
+                if (mode == CanvasMode.InfiniteCanvas && s.PageIndex != activeInfinitePageIndex) continue;
                 DrawStroke(cds, s, worldRect.MinX, worldRect.MinY, scale);
             }
-            DrawTileCanvasObjects(cds, canvasObjects, worldRect, scale, aboveInk: true);
+            DrawTileCanvasObjects(cds, canvasObjects, worldRect, scale, aboveInk: true, mode, activeInfinitePageIndex);
         }
         else
         {
             using var cds = composite.CreateDrawingSession();
-            DrawTileBackground(cds, worldRect, scale, template, paperColor, mode, pageLayouts, pages);
-            DrawTileCanvasObjects(cds, canvasObjects, worldRect, scale, aboveInk: false);
+            DrawTileBackground(cds, worldRect, scale, template, paperColor, mode, pageLayouts, pages, clipTileRect: null, activeInfinitePageIndex);
+            DrawTileCanvasObjects(cds, canvasObjects, worldRect, scale, aboveInk: false, mode, activeInfinitePageIndex);
             for (int i = 0; i < _queryBuffer.Count; i++)
             {
                 var s = _queryBuffer[i].Stroke;
                 if (s.IsDeleted || s.Tool == StrokeTool.Highlighter || _hotStrokeIds.Contains(s.Id)) continue;
+                if (mode == CanvasMode.InfiniteCanvas && s.PageIndex != activeInfinitePageIndex) continue;
                 DrawStroke(cds, s, worldRect.MinX, worldRect.MinY, scale);
             }
-            DrawTileCanvasObjects(cds, canvasObjects, worldRect, scale, aboveInk: true);
+            DrawTileCanvasObjects(cds, canvasObjects, worldRect, scale, aboveInk: true, mode, activeInfinitePageIndex);
         }
 
         return new TileLayers
@@ -1644,7 +1668,8 @@ public sealed class TiledInkRenderer : IDisposable
         CanvasMode mode,
         IReadOnlyList<PageLayoutRect>? pageLayouts,
         IReadOnlyList<PageModel>? pages,
-        Rect? clipTileRect = null)
+        Rect? clipTileRect = null,
+        int activeInfinitePageIndex = 0)
     {
         if (mode == CanvasMode.FixedPages && pageLayouts != null && pageLayouts.Count > 0)
         {
@@ -1700,26 +1725,37 @@ public sealed class TiledInkRenderer : IDisposable
         }
 
         // InfiniteCanvas or fallback single-surface mode
-        var paperFill = GetPaperFillColor(defaultPaperColor);
+        PageModel? activePage = (pages != null && activeInfinitePageIndex >= 0 && activeInfinitePageIndex < pages.Count)
+            ? pages[activeInfinitePageIndex]
+            : (pages != null && pages.Count > 0 ? pages[0] : null);
+        var activePaperColor = activePage?.PaperColor ?? defaultPaperColor;
+        var activeTemplate = activePage?.Template ?? defaultTemplate;
+
+        var paperFill = GetPaperFillColor(activePaperColor);
         if (clipTileRect.HasValue)
             ds.FillRectangle(clipTileRect.Value, paperFill);
         else
             ds.Clear(paperFill);
-        var fallbackPdf = TryGetPdfBitmap(0);
-        if (fallbackPdf != null)
+
+        CanvasBitmap? activePdf = activePage?.PdfPageIndex is int pdfIdx
+            ? TryGetPdfBitmap(pdfIdx)
+            : null;
+        if (activePdf != null)
         {
-            var pdfWorld = new RectD(0, 0, 794.0, 1123.0);
+            double pdfW = activePage!.EffectiveWidth;
+            double pdfH = activePage.EffectiveHeight;
+            var pdfWorld = new RectD(0, 0, pdfW, pdfH);
             if (worldRect.Intersects(pdfWorld))
             {
                 float dx = (float)((0.0 - worldRect.MinX) * scale);
                 float dy = (float)((0.0 - worldRect.MinY) * scale);
-                var dest = new Rect(dx, dy, 794.0 * scale, 1123.0 * scale);
-                ds.DrawImage(fallbackPdf, dest);
+                var dest = new Rect(dx, dy, pdfW * scale, pdfH * scale);
+                ds.DrawImage(activePdf, dest);
             }
         }
         else
         {
-            DrawPaperTemplate(ds, worldRect, worldRect, scale, defaultTemplate, defaultPaperColor, mode);
+            DrawPaperTemplate(ds, worldRect, worldRect, scale, activeTemplate, activePaperColor, mode);
         }
     }
 
@@ -2435,7 +2471,9 @@ public sealed class TiledInkRenderer : IDisposable
         IReadOnlyList<CanvasObject>? objects,
         RectD worldRect,
         float scale,
-        bool aboveInk)
+        bool aboveInk,
+        CanvasMode mode = CanvasMode.FixedPages,
+        int activeInfinitePageIndex = 0)
     {
         if (objects == null || objects.Count == 0) return;
 
@@ -2443,6 +2481,7 @@ public sealed class TiledInkRenderer : IDisposable
         {
             var obj = objects[i];
             if (obj.IsDeleted || obj.Kind == CanvasObjectKind.PdfHighlight) continue;
+            if (mode == CanvasMode.InfiniteCanvas && obj.PageIndex != activeInfinitePageIndex) continue;
             bool isTape = obj.Kind == CanvasObjectKind.Tape;
             if (aboveInk != isTape) continue;
             if (!obj.GetBounds().Intersects(worldRect)) continue;

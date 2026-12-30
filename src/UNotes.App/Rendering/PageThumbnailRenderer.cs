@@ -109,6 +109,32 @@ public sealed class PageThumbnailRenderer : IDisposable
         return (pw, ph);
     }
 
+    public static RectD ComputeInfiniteThumbnailWorldRect(RectD contentBounds, int thumbWidthPx, int thumbHeightPx)
+    {
+        double w = Math.Max(1.0, contentBounds.Width);
+        double h = Math.Max(1.0, contentBounds.Height);
+        double pad = Math.Max(24.0, Math.Max(w, h) * 0.12);
+        var padded = contentBounds.Inflate(pad);
+
+        double targetW = Math.Max(200.0, padded.Width);
+        double targetH = Math.Max(200.0, padded.Height);
+        double thumbAspect = Math.Max(1.0, thumbWidthPx) / Math.Max(1.0, thumbHeightPx);
+        double boxAspect = targetW / targetH;
+
+        if (boxAspect < thumbAspect)
+        {
+            targetW = targetH * thumbAspect;
+        }
+        else if (boxAspect > thumbAspect)
+        {
+            targetH = targetW / thumbAspect;
+        }
+
+        double cx = (padded.MinX + padded.MaxX) * 0.5;
+        double cy = (padded.MinY + padded.MaxY) * 0.5;
+        return new RectD(cx - targetW * 0.5, cy - targetH * 0.5, targetW, targetH);
+    }
+
     /// <summary>
     /// Renders the page thumbnail into a BGRA pixel array off the UI thread.
     /// Returns null if canceled or disposed.
@@ -119,7 +145,8 @@ public sealed class PageThumbnailRenderer : IDisposable
         Guid documentId,
         PageModel page,
         RectD pageWorldRect,
-        CancellationToken ct)
+        CancellationToken ct,
+        CanvasMode canvasMode = CanvasMode.FixedPages)
     {
         if (_disposed || ct.IsCancellationRequested) return null;
 
@@ -173,10 +200,36 @@ public sealed class PageThumbnailRenderer : IDisposable
 
             if (objects.Count > 0 || strokes.Count > 0)
             {
-                double sx = w / Math.Max(1.0, pageWorldRect.Width);
-                double sy = h / Math.Max(1.0, pageWorldRect.Height);
-                DrawCanvasObjects(bgra, w, h, objects, pageWorldRect, sx, sy);
-                DrawStrokes(bgra, w, h, strokes, pageWorldRect, sx, sy);
+                RectD projectionRect = pageWorldRect;
+                if (canvasMode == CanvasMode.InfiniteCanvas)
+                {
+                    var contentBounds = RectD.Empty;
+                    for (int i = 0; i < strokes.Count; i++)
+                    {
+                        if (!strokes[i].IsDeleted && strokes[i].Points.Length > 0)
+                        {
+                            contentBounds = contentBounds.Union(strokes[i].Bounds);
+                        }
+                    }
+                    for (int i = 0; i < objects.Count; i++)
+                    {
+                        if (!objects[i].IsDeleted)
+                        {
+                            var ob = objects[i].GetBounds();
+                            if (!ob.IsEmpty) contentBounds = contentBounds.Union(ob);
+                        }
+                    }
+
+                    if (!contentBounds.IsEmpty)
+                    {
+                        projectionRect = ComputeInfiniteThumbnailWorldRect(contentBounds, w, h);
+                    }
+                }
+
+                double sx = w / Math.Max(1.0, projectionRect.Width);
+                double sy = h / Math.Max(1.0, projectionRect.Height);
+                DrawCanvasObjects(bgra, w, h, objects, projectionRect, sx, sy);
+                DrawStrokes(bgra, w, h, strokes, projectionRect, sx, sy);
             }
 
             return (w, h, bgra);
