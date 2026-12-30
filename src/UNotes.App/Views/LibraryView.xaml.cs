@@ -48,6 +48,7 @@ public sealed partial class LibraryView : UserControl
     ];
 
     public event Action<Guid>? OpenNotebookRequested;
+    public event Action<Guid, int>? OpenNotebookAtPageRequested;
     public event Action<Guid>? NotebookTrashed;
     public event Action? SettingsRequested;
 
@@ -132,7 +133,7 @@ public sealed partial class LibraryView : UserControl
                 if (allActive.TryGetValue(hit.DocumentId, out var nb))
                 {
                     int pageCount = string.IsNullOrWhiteSpace(hit.Snippet) ? GetCachedPageCount(nb.Id) : 0;
-                    LibraryGrid.Items.Add(BuildNotebookCard(nb, hit.Snippet, pageCount));
+                    LibraryGrid.Items.Add(BuildNotebookCard(nb, hit.Snippet, pageCount, hit.PageIndex));
                     count++;
                 }
             }
@@ -382,7 +383,7 @@ public sealed partial class LibraryView : UserControl
         return card;
     }
 
-    private Border BuildNotebookCard(NotebookModel nb, string? snippet, int pageCount)
+    private Border BuildNotebookCard(NotebookModel nb, string? snippet, int pageCount, int? targetPageIndex = null)
     {
         var coverColor = ArgbToColor(nb.CoverColorArgb);
         var whiteColor = Colors.White;
@@ -554,10 +555,17 @@ public sealed partial class LibraryView : UserControl
         if (!nb.IsDeleted)
         {
             var id = nb.Id;
+            var hitPage = targetPageIndex;
             card.Tapped += (_, e) =>
             {
                 e.Handled = true;
-                DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => OpenNotebookRequested?.Invoke(id));
+                DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+                {
+                    if (hitPage.HasValue && OpenNotebookAtPageRequested != null)
+                        OpenNotebookAtPageRequested.Invoke(id, hitPage.Value);
+                    else
+                        OpenNotebookRequested?.Invoke(id);
+                });
             };
         }
 

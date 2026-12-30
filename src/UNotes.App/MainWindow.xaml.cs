@@ -108,6 +108,7 @@ public sealed partial class MainWindow : Window
         LibraryViewControl.Initialize(_store, this, _settings);
         LibraryViewControl.Loaded += OnLibraryViewFirstLoaded;
         LibraryViewControl.OpenNotebookRequested += OpenNotebookInTab;
+        LibraryViewControl.OpenNotebookAtPageRequested += OpenNotebookInTabAtPage;
         LibraryViewControl.NotebookTrashed += CloseTabIfOpen;
         LibraryViewControl.SettingsRequested += OpenSettingsDialogAsync;
 
@@ -286,7 +287,13 @@ public sealed partial class MainWindow : Window
         _ = OpenNotebookInTabAndReturn(documentId, showHudByDefault: _settings.ShowTelemetryHudByDefault);
     }
 
-    private WorkspaceView OpenNotebookInTabAndReturn(Guid documentId, bool showHudByDefault)
+    private void OpenNotebookInTabAtPage(Guid documentId, int pageIndex)
+    {
+        var ws = OpenNotebookInTabAndReturn(documentId, showHudByDefault: _settings.ShowTelemetryHudByDefault, initialPageIndex: pageIndex);
+        ws.NavigateToPage(pageIndex);
+    }
+
+    private WorkspaceView OpenNotebookInTabAndReturn(Guid documentId, bool showHudByDefault, int initialPageIndex = 0)
     {
         if (_openTabs.TryGetValue(documentId, out var existingTab))
         {
@@ -295,7 +302,7 @@ public sealed partial class MainWindow : Window
         }
 
         var doc = _store.LoadDocument(documentId) ?? DocumentModel.CreateDefault();
-        var workspace = new WorkspaceView(_store, doc, showHudByDefault, _settings);
+        var workspace = new WorkspaceView(_store, doc, showHudByDefault, _settings, initialPageIndex);
         workspace.SettingsRequested += OpenSettingsDialogAsync;
         workspace.SplitViewRequested += ToggleSplitView;
         workspace.FullScreenRequested += ToggleFullScreen;

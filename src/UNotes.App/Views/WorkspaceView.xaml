@@ -903,6 +903,12 @@
                                                 HorizontalAlignment="Stretch"
                                                 Margin="0,0,0,2"
                                                 SelectionChanged="OnPageTemplateSelectionChanged" />
+                                            <ComboBox
+                                                x:Name="CmbPaperColor"
+                                                Header="Paper Color"
+                                                HorizontalAlignment="Stretch"
+                                                Margin="0,0,0,2"
+                                                SelectionChanged="OnPaperColorSelectionChanged" />
                                             <ToggleButton
                                                 x:Name="TglCanvasMode"
                                                 AutomationProperties.AutomationId="ToggleCanvasMode"

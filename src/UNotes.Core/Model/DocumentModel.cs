@@ -13,16 +13,21 @@ public sealed class PageModel
     public bool IsBookmarked { get; set; }
     public string? PdfSourcePath { get; set; }
     public int? PdfPageIndex { get; set; }
+    public double? CameraWorldX { get; set; }
+    public double? CameraWorldY { get; set; }
+    public float? CameraZoom { get; set; }
     public long? DeletedAtUtcMs { get; set; }
     public List<Stroke> Strokes { get; } = new();
 
     public bool IsDeleted => DeletedAtUtcMs.HasValue;
+    public bool HasSavedCamera => CameraWorldX.HasValue && CameraWorldY.HasValue && CameraZoom.HasValue;
 
     public double EffectiveWidth => (RotationDegrees % 180 == 0) ? Width : Height;
     public double EffectiveHeight => (RotationDegrees % 180 == 0) ? Height : Width;
 
-    public PageModel CloneMetadata(int newPageIndex, Guid? newPageId = null)
+    public PageModel CloneMetadata(int newPageIndex, Guid? newPageId = null, bool preserveCamera = false)
     {
+        bool keepCam = preserveCamera || newPageId.HasValue;
         return new PageModel
         {
             PageId = newPageId ?? Guid.NewGuid(),
@@ -35,7 +40,10 @@ public sealed class PageModel
             RotationDegrees = RotationDegrees,
             IsBookmarked = false,
             PdfSourcePath = PdfSourcePath,
-            PdfPageIndex = PdfPageIndex
+            PdfPageIndex = PdfPageIndex,
+            CameraWorldX = keepCam ? CameraWorldX : null,
+            CameraWorldY = keepCam ? CameraWorldY : null,
+            CameraZoom = keepCam ? CameraZoom : null
         };
     }
 }
