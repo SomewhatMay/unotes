@@ -49,6 +49,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private readonly RenderThread _renderThread;
     private readonly PdfService _pdfService = new();
     private readonly UndoRedoManager _undoRedo = new();
+    private readonly Dictionary<Guid, UndoRedoManager> _infinitePageUndoRedo = new();
     private readonly HandwritingOcrService _handwritingOcr;
     private readonly Channel<PersistItem> _persistChannel = Channel.CreateUnbounded<PersistItem>(
         new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
@@ -757,7 +758,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _hudTimer.Tick += (_, _) =>
         {
             UpdateHudText();
-            UpdateHeaderAndFooterIndicators();
+            UpdateHeaderAndFooterIndicators(syncFromTelemetry: true);
         };
 
         _inactiveTrimTimer = DispatcherQueue.CreateTimer();
@@ -828,9 +829,8 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         {
             _renderThread.Commands.TryWrite(new NavigateToPageCmd(clamped));
         }
-        UpdateSidebarSelectionHighlight(clamped);
-        SyncActivePagePaperControls(clamped);
         UpdateHeaderAndFooterIndicators();
+        UpdateUndoRedoButtons();
     }
 
     private void SyncHudTimerState()
@@ -1458,7 +1458,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             if (_disposed) return;
             Guid? resolvedPageId = pageId ?? _document.Pages.FirstOrDefault(p => p.PageIndex == stroke.PageIndex)?.PageId;
             var op = new AddStrokeOperation(stroke, resolvedPageId);
-            _undoRedo.Record(op);
+            RecordPageUndoOperation(op, resolvedPageId);
             UpdateUndoRedoButtons();
             EnqueuePersist(() =>
             {
@@ -1490,7 +1490,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             else if (removed.Count > 0 && pageIdsByIndex.TryGetValue(removed[0].PageIndex, out var rpId)) primaryPageId = rpId;
 
             var op = new EraseBatchOperation(removed, addedFragments, primaryPageId, pageIdsByIndex);
-            _undoRedo.Record(op);
+            RecordPageUndoOperation(op, primaryPageId);
             UpdateUndoRedoButtons();
             EnqueuePersist(() =>
             {
@@ -1531,9 +1531,9 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             if (_disposed) return;
             var op = new AddCanvasObjectOperation(
                 obj,
-                onAdded: o => _renderThread.Commands.TryWrite(new UpsertCanvasObjectsCmd([o])),
+                onAdded: o => UpsertCanvasObjectsForUndoRedo([o]),
                 onDeleted: id => _renderThread.Commands.TryWrite(new DeleteCanvasObjectsCmd([id])));
-            _undoRedo.Record(op);
+            RecordPageUndoOperation(op, ResolvePageId(obj.PageId, obj.PageIndex));
             UpdateUndoRedoButtons();
             EnqueuePersist(() =>
             {
@@ -1556,8 +1556,8 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             var op = new UpdateCanvasObjectOperation(
                 before,
                 after,
-                onUpdated: o => _renderThread.Commands.TryWrite(new UpsertCanvasObjectsCmd([o])));
-            _undoRedo.Record(op);
+                onUpdated: o => UpsertCanvasObjectsForUndoRedo([o]));
+            RecordPageUndoOperation(op, ResolvePageId(after.PageId, after.PageIndex));
             UpdateUndoRedoButtons();
             EnqueuePersist(() =>
             {
@@ -1586,8 +1586,8 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                 afterStrokes,
                 beforeObjects,
                 afterObjects,
-                onObjectsUpdated: objs => _renderThread.Commands.TryWrite(new UpsertCanvasObjectsCmd(objs)));
-            _undoRedo.Record(op);
+                onObjectsUpdated: UpsertCanvasObjectsForUndoRedo);
+            RecordPageUndoOperation(op, ResolveSelectionPageId(afterStrokes, afterObjects));
             UpdateUndoRedoButtons();
             EnqueuePersist(() =>
             {
@@ -1612,10 +1612,10 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                 isDelete: true,
                 onObjectsMutated: (added, deleted) =>
                 {
-                    if (added.Count > 0) _renderThread.Commands.TryWrite(new UpsertCanvasObjectsCmd(added));
+                    if (added.Count > 0) UpsertCanvasObjectsForUndoRedo(added);
                     if (deleted.Count > 0) _renderThread.Commands.TryWrite(new DeleteCanvasObjectsCmd(deleted));
                 });
-            _undoRedo.Record(op);
+            RecordPageUndoOperation(op, ResolveSelectionPageId(strokes, objects));
             UpdateUndoRedoButtons();
             EnqueuePersist(() =>
             {
@@ -1667,13 +1667,90 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         UpdateActiveToolHighlight();
     });
 
+    private Guid? GetActivePageId()
+        => _document.Pages.ElementAtOrDefault(_activePageIndex)?.PageId;
+
+    private Guid? ResolvePageId(Guid? explicitPageId, int pageIndex)
+        => explicitPageId ?? _document.Pages.FirstOrDefault(p => p.PageIndex == pageIndex)?.PageId ?? GetActivePageId();
+
+    private Guid? ResolveSelectionPageId(IReadOnlyList<Stroke> strokes, IReadOnlyList<CanvasObject> objects)
+    {
+        if (objects.Count > 0) return ResolvePageId(objects[0].PageId, objects[0].PageIndex);
+        if (strokes.Count > 0) return ResolvePageId(null, strokes[0].PageIndex);
+        return GetActivePageId();
+    }
+
+    private UndoRedoManager? TryGetActiveUndoRedoManager()
+    {
+        if (_document.CanvasMode != CanvasMode.InfiniteCanvas)
+            return _undoRedo;
+
+        Guid? pageId = GetActivePageId();
+        return pageId.HasValue && _infinitePageUndoRedo.TryGetValue(pageId.Value, out var mgr)
+            ? mgr
+            : null;
+    }
+
+    private void RecordPageUndoOperation(IUndoableOperation op, Guid? targetPageId = null)
+    {
+        if (_document.CanvasMode != CanvasMode.InfiniteCanvas)
+        {
+            _undoRedo.Record(op);
+            return;
+        }
+
+        Guid? pageId = targetPageId ?? GetActivePageId();
+        if (!pageId.HasValue) return;
+
+        if (!_infinitePageUndoRedo.TryGetValue(pageId.Value, out var mgr))
+        {
+            mgr = new UndoRedoManager();
+            _infinitePageUndoRedo[pageId.Value] = mgr;
+        }
+        mgr.Record(op);
+    }
+
+    private void UpsertCanvasObjectsForUndoRedo(IReadOnlyList<CanvasObject> objects)
+    {
+        if (objects.Count == 0) return;
+        if (_document.CanvasMode == CanvasMode.InfiniteCanvas)
+        {
+            var normalized = new List<CanvasObject>(objects.Count);
+            foreach (var obj in objects)
+            {
+                var copy = obj.Clone(isDeleted: false);
+                if (copy.PageId.HasValue)
+                {
+                    int idx = _document.Pages.FindIndex(p => p.PageId == copy.PageId.Value);
+                    if (idx >= 0) copy.PageIndex = idx;
+                }
+                else
+                {
+                    copy.PageIndex = _activePageIndex;
+                }
+                normalized.Add(copy);
+            }
+            _renderThread.Commands.TryWrite(new UpsertCanvasObjectsCmd(normalized));
+        }
+        else
+        {
+            _renderThread.Commands.TryWrite(new UpsertCanvasObjectsCmd(objects));
+        }
+    }
+
     private void PerformUndo()
     {
-        if (TglReadOnly.IsChecked == true || !_undoRedo.CanUndo) return;
+        var mgr = TryGetActiveUndoRedoManager();
+        if (TglReadOnly.IsChecked == true || mgr == null || !mgr.CanUndo) return;
         FlushPersistence();
         var added = new List<Stroke>();
         var deleted = new List<Guid>();
-        bool ok = _undoRedo.Undo(_store, _document.Id, s => added.Add(s.Clone(isDeleted: false)), id => deleted.Add(id));
+        bool isInfinite = _document.CanvasMode == CanvasMode.InfiniteCanvas;
+        bool ok = mgr.Undo(
+            _store,
+            _document.Id,
+            s => added.Add(s.Clone(isDeleted: false, pageIndex: isInfinite ? _activePageIndex : null)),
+            id => deleted.Add(id));
         if (!ok) return;
 
         _renderThread.Commands.TryWrite(new ClearLassoSelectionCmd());
@@ -1685,7 +1762,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         {
             _renderThread.Commands.TryWrite(new ApplyStrokeMutationCmd(added, deleted));
         }
-        else if (_undoRedo.RedoCount > 0)
+        else if (mgr.RedoCount > 0)
         {
             // Page operations trigger reload; CanvasObject operations already dispatched via callbacks
             if (IsPageOperationReloadNeeded()) ReloadPagesFromStore();
@@ -1695,11 +1772,17 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
     private void PerformRedo()
     {
-        if (TglReadOnly.IsChecked == true || !_undoRedo.CanRedo) return;
+        var mgr = TryGetActiveUndoRedoManager();
+        if (TglReadOnly.IsChecked == true || mgr == null || !mgr.CanRedo) return;
         FlushPersistence();
         var added = new List<Stroke>();
         var deleted = new List<Guid>();
-        bool ok = _undoRedo.Redo(_store, _document.Id, s => added.Add(s.Clone(isDeleted: false)), id => deleted.Add(id));
+        bool isInfinite = _document.CanvasMode == CanvasMode.InfiniteCanvas;
+        bool ok = mgr.Redo(
+            _store,
+            _document.Id,
+            s => added.Add(s.Clone(isDeleted: false, pageIndex: isInfinite ? _activePageIndex : null)),
+            id => deleted.Add(id));
         if (!ok) return;
 
         _renderThread.Commands.TryWrite(new ClearLassoSelectionCmd());
@@ -1736,8 +1819,9 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void UpdateUndoRedoButtons()
     {
         bool readOnly = TglReadOnly.IsChecked == true;
-        BtnUndo.IsEnabled = !readOnly && _undoRedo.CanUndo;
-        BtnRedo.IsEnabled = !readOnly && _undoRedo.CanRedo;
+        var mgr = TryGetActiveUndoRedoManager();
+        BtnUndo.IsEnabled = !readOnly && mgr != null && mgr.CanUndo;
+        BtnRedo.IsEnabled = !readOnly && mgr != null && mgr.CanRedo;
     }
 
     private void ReloadPagesFromStore(bool preserveActivePageById = true)
@@ -1786,6 +1870,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _thumbnailRenderer.InvalidateAll();
         RebuildSidebar();
         UpdateHeaderAndFooterIndicators();
+        UpdateUndoRedoButtons();
     }
 
     // -------------------------------------------------------------------------
@@ -1949,8 +2034,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                         int dest = Math.Clamp(link.DestPageIndex.Value, 0, Math.Max(0, _document.Pages.Count - 1));
                         DispatcherQueue.TryEnqueue(() =>
                         {
-                            _activePageIndex = dest;
-                            _renderThread.Commands.TryWrite(new NavigateToPageCmd(dest));
+                            NavigateToPage(dest);
                             RebuildSidebar();
                         });
                     }
@@ -2174,9 +2258,9 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                     _renderThread.Commands.TryWrite(new DeleteCanvasObjectsCmd([orig.Id]));
                     var op = new DeleteCanvasObjectOperation(
                         orig,
-                        onAdded: o => _renderThread.Commands.TryWrite(new UpsertCanvasObjectsCmd([o])),
+                        onAdded: o => UpsertCanvasObjectsForUndoRedo([o]),
                         onDeleted: id => _renderThread.Commands.TryWrite(new DeleteCanvasObjectsCmd([id])));
-                    _undoRedo.Record(op);
+                    RecordPageUndoOperation(op, ResolvePageId(orig.PageId, orig.PageIndex));
                     UpdateUndoRedoButtons();
                     EnqueuePersist(() => _store.SetCanvasObjectDeleted(orig.Id, true));
                 }
@@ -2335,7 +2419,9 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void SyncHeaderIndicatorsIfChanged(CameraViewportSnapshot vp)
     {
         int totalPages = Math.Max(1, _document.Pages.Count);
-        int currentPage = Math.Clamp(vp.ActivePageIndex, 0, totalPages - 1);
+        int currentPage = _document.CanvasMode == CanvasMode.InfiniteCanvas
+            ? Math.Clamp(_activePageIndex, 0, totalPages - 1)
+            : Math.Clamp(vp.ActivePageIndex, 0, totalPages - 1);
         int zoomPct = (int)Math.Round(Math.Clamp(vp.Zoom, 0.25, 8.0) * 100.0);
 
         if (currentPage == _lastDisplayedPageIndex &&
@@ -2671,7 +2757,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         FlushPersistence();
         var op = ChangePageTemplatesOperation.ForSinglePage(page.PageId, page.Template, newTemplate);
         op.Apply(_store, _document.Id);
-        _undoRedo.Record(op);
+        RecordPageUndoOperation(op, page.PageId);
         ReloadPagesFromStore();
         UpdateUndoRedoButtons();
     }
@@ -2685,7 +2771,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         FlushPersistence();
         var op = ChangePagePaperColorsOperation.ForSinglePage(page.PageId, page.PaperColor, newColor);
         op.Apply(_store, _document.Id);
-        _undoRedo.Record(op);
+        RecordPageUndoOperation(op, page.PageId);
         ReloadPagesFromStore();
         UpdateUndoRedoButtons();
     }
@@ -2740,14 +2826,18 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void HandlePageCameraChanged(Guid pageId, double worldX, double worldY, float zoom)
     {
         if (_disposed) return;
-        var page = _document.Pages.FirstOrDefault(p => p.PageId == pageId);
-        if (page != null)
-        {
-            page.CameraWorldX = worldX;
-            page.CameraWorldY = worldY;
-            page.CameraZoom = zoom;
-        }
         EnqueuePersist(() => _store.SavePageCamera(pageId, worldX, worldY, zoom));
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_disposed) return;
+            var page = _document.Pages.FirstOrDefault(p => p.PageId == pageId);
+            if (page != null)
+            {
+                page.CameraWorldX = worldX;
+                page.CameraWorldY = worldY;
+                page.CameraZoom = zoom;
+            }
+        });
     }
 
     private void PersistCurrentInfiniteCamera(bool synchronous)
@@ -2804,6 +2894,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         ReloadPagesFromStore(preserveActivePageById: false);
         _renderThread.Commands.TryWrite(new NavigateToPageCmd(_activePageIndex));
         UpdateHeaderAndFooterIndicators();
+        UpdateUndoRedoButtons();
     }
 
     private void RotatePageAt(int pageIndex)
@@ -2813,7 +2904,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         var target = _document.Pages[pageIndex];
         var op = new RotatePageOperation(target.PageId, 90);
         op.Apply(_store, _document.Id);
-        _undoRedo.Record(op);
+        RecordPageUndoOperation(op, target.PageId);
         ReloadPagesFromStore();
         UpdateUndoRedoButtons();
     }
@@ -2835,7 +2926,10 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         var target = _document.Pages[pageIndex];
         var op = new DeletePageOperation(target.PageId, target.PageIndex);
         op.Apply(_store, _document.Id);
-        _undoRedo.Record(op);
+        if (_document.CanvasMode == CanvasMode.InfiniteCanvas)
+            _infinitePageUndoRedo.Remove(target.PageId);
+        else
+            _undoRedo.Record(op);
         ReloadPagesFromStore();
         UpdateUndoRedoButtons();
         UpdateHeaderAndFooterIndicators();
@@ -3684,10 +3778,10 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             isDelete: false,
             onObjectsMutated: (added, deleted) =>
             {
-                if (added.Count > 0) _renderThread.Commands.TryWrite(new UpsertCanvasObjectsCmd(added));
+                if (added.Count > 0) UpsertCanvasObjectsForUndoRedo(added);
                 if (deleted.Count > 0) _renderThread.Commands.TryWrite(new DeleteCanvasObjectsCmd(deleted));
             });
-        _undoRedo.Record(op);
+        RecordPageUndoOperation(op, pageId);
         UpdateUndoRedoButtons();
 
         EnqueuePersist(() =>
@@ -3860,10 +3954,10 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             isDelete: false,
             onObjectsMutated: (added, deleted) =>
             {
-                if (added.Count > 0) _renderThread.Commands.TryWrite(new UpsertCanvasObjectsCmd(added));
+                if (added.Count > 0) UpsertCanvasObjectsForUndoRedo(added);
                 if (deleted.Count > 0) _renderThread.Commands.TryWrite(new DeleteCanvasObjectsCmd(deleted));
             });
-        _undoRedo.Record(op);
+        RecordPageUndoOperation(op, pageId);
         UpdateUndoRedoButtons();
         EnqueuePersist(() =>
         {
@@ -4072,12 +4166,14 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         UpdateActiveThicknessDot();
     }
 
-    private void UpdateHeaderAndFooterIndicators()
+    private void UpdateHeaderAndFooterIndicators(bool syncFromTelemetry = false)
     {
         if (_disposed) return;
         var t = _renderThread.LatestTelemetry;
         int totalPages = Math.Max(1, _document.Pages.Count);
-        int currentPage = Math.Clamp(t.ActivePageIndex, 0, totalPages - 1);
+        int currentPage = syncFromTelemetry && _document.CanvasMode == CanvasMode.FixedPages
+            ? Math.Clamp(t.ActivePageIndex, 0, totalPages - 1)
+            : Math.Clamp(_activePageIndex, 0, totalPages - 1);
         _activePageIndex = currentPage;
         UpdateSidebarSelectionHighlight(currentPage);
 
@@ -4088,6 +4184,11 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
         int zoomPct = (int)Math.Round(Math.Clamp(t.Zoom, 0.25, 8.0) * 100.0);
         TxtZoomPercent.Text = $"{zoomPct}%";
+
+        _lastDisplayedPageIndex = currentPage;
+        _lastDisplayedPageCount = totalPages;
+        _lastDisplayedZoomPct = zoomPct;
+        _lastDisplayedCanvasMode = _document.CanvasMode;
 
         bool editable = TglReadOnly.IsChecked != true;
         CtxDeletePage.IsEnabled = editable && _document.Pages.Count > 1;
@@ -4111,7 +4212,10 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         FlushPersistence();
         var op = new DeletePageOperation(cur.PageId, cur.PageIndex);
         op.Apply(_store, _document.Id);
-        _undoRedo.Record(op);
+        if (_document.CanvasMode == CanvasMode.InfiniteCanvas)
+            _infinitePageUndoRedo.Remove(cur.PageId);
+        else
+            _undoRedo.Record(op);
         ReloadPagesFromStore();
         UpdateUndoRedoButtons();
         UpdateHeaderAndFooterIndicators();
@@ -4132,13 +4236,20 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         var mode = TglCanvasMode.IsChecked == true ? CanvasMode.InfiniteCanvas : CanvasMode.FixedPages;
         if (_document.CanvasMode == mode) return;
         FlushPersistence();
+        if (_document.CanvasMode == CanvasMode.FixedPages && _document.Pages.Count > 0)
+        {
+            _activePageIndex = Math.Clamp(_renderThread.LatestViewport.ActivePageIndex, 0, _document.Pages.Count - 1);
+        }
         _document.CanvasMode = mode;
         _store.UpdateNotebookCanvasMode(_document.Id, mode);
+        _undoRedo.Clear();
+        _infinitePageUndoRedo.Clear();
         _renderThread.Commands.TryWrite(new SetCanvasModeCmd(mode));
         _thumbnailRenderer.InvalidateAll();
         RebuildSidebar();
         SyncActivePagePaperControls(_activePageIndex);
         UpdateHeaderAndFooterIndicators();
+        UpdateUndoRedoButtons();
     }
 
     private void OnMoreReadOnlyClick(object sender, RoutedEventArgs e)
@@ -4373,7 +4484,8 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
         var op = new AddPageOperation(page);
         op.Apply(_store, _document.Id);
-        _undoRedo.Record(op);
+        if (_document.CanvasMode != CanvasMode.InfiniteCanvas)
+            _undoRedo.Record(op);
         _activePageIndex = index;
         ReloadPagesFromStore(preserveActivePageById: false);
         _renderThread.Commands.TryWrite(new NavigateToPageCmd(_activePageIndex));
@@ -4393,6 +4505,8 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _activePageIndex = dup.PageIndex;
         ReloadPagesFromStore(preserveActivePageById: false);
         _renderThread.Commands.TryWrite(new NavigateToPageCmd(_activePageIndex));
+        UpdateHeaderAndFooterIndicators();
+        UpdateUndoRedoButtons();
     }
 
     private void OnRotateCurrentPageClick(object sender, RoutedEventArgs e)
@@ -4402,7 +4516,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         if (cur == null) return;
         var op = new RotatePageOperation(cur.PageId, 90);
         op.Apply(_store, _document.Id);
-        _undoRedo.Record(op);
+        RecordPageUndoOperation(op, cur.PageId);
         ReloadPagesFromStore();
         UpdateUndoRedoButtons();
     }
@@ -4639,11 +4753,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                 FontSize = 12
             };
             int targetPage = Math.Max(0, item.PageIndex);
-            btn.Click += (_, _) =>
-            {
-                _activePageIndex = Math.Clamp(targetPage, 0, Math.Max(0, _document.Pages.Count - 1));
-                _renderThread.Commands.TryWrite(new NavigateToPageCmd(_activePageIndex));
-            };
+            btn.Click += (_, _) => NavigateToPage(targetPage);
             SidebarOutlineHost.Children.Add(btn);
             if (item.Children.Count > 0)
             {
@@ -4655,12 +4765,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private void OnSidebarPagePreviewClick(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement fe || fe.Tag is not int targetPage) return;
-        int clamped = Math.Clamp(targetPage, 0, Math.Max(0, _document.Pages.Count - 1));
-        _activePageIndex = clamped;
-        _renderThread.Commands.TryWrite(new NavigateToPageCmd(clamped));
-        UpdateSidebarSelectionHighlight(clamped);
-        SyncActivePagePaperControls(clamped);
-        UpdateHeaderAndFooterIndicators();
+        NavigateToPage(targetPage);
     }
 
     private void OnSidebarBookmarkPageClick(object sender, RoutedEventArgs e)
@@ -4693,7 +4798,8 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         FlushPersistence();
         var op = new ReorderPageOperation(page.PageId, page.PageIndex, page.PageIndex - 1);
         op.Apply(_store, _document.Id);
-        _undoRedo.Record(op);
+        if (_document.CanvasMode != CanvasMode.InfiniteCanvas)
+            _undoRedo.Record(op);
         ReloadPagesFromStore();
         UpdateUndoRedoButtons();
     }
@@ -4707,7 +4813,8 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         FlushPersistence();
         var op = new ReorderPageOperation(page.PageId, page.PageIndex, page.PageIndex + 1);
         op.Apply(_store, _document.Id);
-        _undoRedo.Record(op);
+        if (_document.CanvasMode != CanvasMode.InfiniteCanvas)
+            _undoRedo.Record(op);
         ReloadPagesFromStore();
         UpdateUndoRedoButtons();
     }
@@ -4721,7 +4828,10 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         FlushPersistence();
         var op = new DeletePageOperation(page.PageId, page.PageIndex);
         op.Apply(_store, _document.Id);
-        _undoRedo.Record(op);
+        if (_document.CanvasMode == CanvasMode.InfiniteCanvas)
+            _infinitePageUndoRedo.Remove(page.PageId);
+        else
+            _undoRedo.Record(op);
         ReloadPagesFromStore();
         UpdateUndoRedoButtons();
     }
