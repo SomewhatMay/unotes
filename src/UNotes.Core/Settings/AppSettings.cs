@@ -21,6 +21,13 @@ public enum PenButtonAction : byte
     Pan = 4
 }
 
+public enum SidebarOpenBehavior : byte
+{
+    RememberLast = 0,
+    AlwaysOpen = 1,
+    AlwaysClosed = 2
+}
+
 public sealed class FavoritePenSlot
 {
     public string Name { get; set; } = "Black Fountain 2.6";
@@ -67,6 +74,8 @@ public sealed class AppSettings
     public CanvasMode DefaultCanvasMode { get; set; } = CanvasMode.FixedPages;
     public bool DefaultZoomAutoAdvance { get; set; } = true;
     public bool ShowTelemetryHudByDefault { get; set; }
+    public SidebarOpenBehavior SidebarOpenBehavior { get; set; } = SidebarOpenBehavior.RememberLast;
+    public bool LastSidebarOpen { get; set; } = false;
 
     /// <summary>Null until chosen; the app then follows the channel its installed build came from.</summary>
     public UpdateChannel? UpdateChannel { get; set; }
@@ -231,6 +240,8 @@ public sealed class AppSettings
         DefaultCanvasMode = DefaultCanvasMode,
         DefaultZoomAutoAdvance = DefaultZoomAutoAdvance,
         ShowTelemetryHudByDefault = ShowTelemetryHudByDefault,
+        SidebarOpenBehavior = SidebarOpenBehavior,
+        LastSidebarOpen = LastSidebarOpen,
         UpdateChannel = UpdateChannel
     };
 }

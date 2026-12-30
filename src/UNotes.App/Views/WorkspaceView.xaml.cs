@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Collections.ObjectModel;
 using System.Numerics;
 using System.Text;
 using System.Text.Json;
@@ -78,7 +79,15 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private bool _initialContentReady;
     private int _activePageIndex;
     private SidebarTab _sidebarTab = SidebarTab.Pages;
-    private readonly Dictionary<int, Border> _sidebarPageCards = new();
+    private List<SidebarPageItem> _sidebarPageItems = new();
+    private readonly Dictionary<int, SidebarPageItem> _sidebarItemsByPageIndex = new();
+    private readonly PageThumbnailRenderer _thumbnailRenderer = new();
+    private readonly PageLayoutEngine _sidebarLayoutEngine = new();
+    private readonly SolidColorBrush _paperWhiteBrush = new(Colors.White);
+    private readonly SolidColorBrush _paperCreamBrush = new(Color.FromArgb(255, 253, 248, 236));
+    private readonly SolidColorBrush _paperDarkBrush = new(Color.FromArgb(255, 30, 36, 48));
+    private readonly SolidColorBrush _transparentBorderBrush = new(Colors.Transparent);
+    private CancellationTokenSource? _thumbnailCts;
     private int _highlightedSidebarPageIndex = -1;
     private IReadOnlyList<PdfOutlineItem> _pdfOutlines = Array.Empty<PdfOutlineItem>();
     private double _pdfDefaultWidthPt = 612.0;
@@ -677,8 +686,6 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _settings.NormalizeFavoritePenSlots();
         _handwritingOcr = new HandwritingOcrService(_store);
         InitializeComponent();
-        PageSidebar.Shadow = _floatingPillShadow;
-        Motion.AnimateVisibility(PageSidebar, new Vector2(-24, 0));
         Motion.AnimateVisibility(SecondaryToolShelf, new Vector2(0, -12));
         Motion.AnimateVisibility(ZoomWindowHost, new Vector2(0, 24));
         Motion.AnimateVisibility(EditingToolsPanel);
@@ -767,6 +774,19 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         UpdateShapeFlyoutHighlights();
         RebuildFavoritePenChips();
         UpdateHeaderAndFooterIndicators();
+
+        bool initialSidebarOpen = _settings.SidebarOpenBehavior switch
+        {
+            SidebarOpenBehavior.AlwaysOpen => true,
+            SidebarOpenBehavior.AlwaysClosed => false,
+            _ => _settings.LastSidebarOpen
+        };
+        TglPageSidebar.IsChecked = initialSidebarOpen;
+        PageSidebar.Visibility = initialSidebarOpen ? Visibility.Visible : Visibility.Collapsed;
+        if (initialSidebarOpen)
+        {
+            RebuildSidebar();
+        }
     }
 
     public void SetTabActive(bool isActive)
@@ -826,7 +846,6 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _renderThread.Commands.TryWrite(new SetZoomAutoAdvanceCmd(settings.DefaultZoomAutoAdvance));
         RebuildFavoritePenChips();
         SyncPresetVisuals();
-        RebuildSidebar();
     }
 
     public void ApplyCanvasBackdropColor(uint argb)
@@ -1080,9 +1099,12 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             }
         });
 
-        if (!string.IsNullOrWhiteSpace(_document.PdfPath) && File.Exists(_document.PdfPath))
+        string? pdfToLoad = !string.IsNullOrWhiteSpace(_document.PdfPath) && File.Exists(_document.PdfPath)
+            ? _document.PdfPath
+            : _document.Pages.FirstOrDefault(p => !string.IsNullOrWhiteSpace(p.PdfSourcePath) && File.Exists(p.PdfSourcePath))?.PdfSourcePath;
+        if (!string.IsNullOrWhiteSpace(pdfToLoad))
         {
-            await LoadPdfAsync(_document.PdfPath);
+            await LoadPdfAsync(pdfToLoad);
         }
 
         _initialContentReady = true;
@@ -1206,6 +1228,9 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
         var automationIds = CollectPresentAutomationIds();
 
+        // Measure real WinUI 3 sidebar open time on a 150-page notebook (virtualized ListView vs legacy StackPanel)
+        var sidebarPerf = MeasureSidebarOpen150Pages();
+
         if (_inputAdapter is IndependentInputAdapter indepAdapter && !indepAdapter.IsInitialized)
         {
             try
@@ -1240,6 +1265,11 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             deviceLostSimulated = options.SimulateDeviceLost,
             deviceLostRecoverySucceeded = deviceLostOk,
             deviceLostRecoveryMs = Math.Round(deviceLostMs, 2),
+            sidebar150PagesPopulateMs = Math.Round(sidebarPerf.PopulateMs, 2),
+            sidebar150PagesWarmOpenMs = Math.Round(sidebarPerf.WarmOpenMs, 2),
+            sidebar150PagesColdOpenMs = Math.Round(sidebarPerf.ColdOpenMs, 2),
+            sidebar150PagesRealizedContainers = sidebarPerf.RealizedContainers,
+            sidebar150PagesLegacyStackPanelMs = Math.Round(sidebarPerf.LegacyStackPanelMs, 2),
             automationIdsPresent = automationIds
         };
 
@@ -1249,6 +1279,96 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
             string json = JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true });
             await File.WriteAllTextAsync(options.DiagnosticsOutPath, json);
+        }
+    }
+
+    private (double PopulateMs, double WarmOpenMs, double ColdOpenMs, int RealizedContainers, double LegacyStackPanelMs) MeasureSidebarOpen150Pages()
+    {
+        const int pageCount = 150;
+        var originalPages = _document.Pages.ToList();
+        var originalVisibility = PageSidebar.Visibility;
+        var originalChecked = TglPageSidebar.IsChecked;
+
+        try
+        {
+            // 1. Measure legacy non-virtualized StackPanel card instantiation (150 full WinUI card trees)
+            var legacyHost = new StackPanel { Spacing = 8 };
+            var swLegacy = System.Diagnostics.Stopwatch.StartNew();
+            for (int i = 0; i < pageCount; i++)
+            {
+                var card = new Border { CornerRadius = new CornerRadius(12), Padding = new Thickness(8), BorderThickness = new Thickness(2) };
+                var stack = new StackPanel { Spacing = 8 };
+                stack.Children.Add(new Border { Height = 76, CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1), Child = new TextBlock { Text = $"Ruled · 0°", FontSize = 11 } });
+                var row = new Grid();
+                row.Children.Add(new TextBlock { Text = $"Page {i + 1}", FontSize = 12 });
+                var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 2 };
+                actions.Children.Add(new Button { Content = "☆", Width = 24, Height = 24 });
+                actions.Children.Add(new Button { Content = "↑", Width = 24, Height = 24 });
+                actions.Children.Add(new Button { Content = "↓", Width = 24, Height = 24 });
+                actions.Children.Add(new Button { Content = "✕", Width = 24, Height = 24 });
+                row.Children.Add(actions);
+                stack.Children.Add(row);
+                card.Child = stack;
+                legacyHost.Children.Add(card);
+            }
+            legacyHost.Measure(new Windows.Foundation.Size(228, double.PositiveInfinity));
+            swLegacy.Stop();
+            double legacyMs = swLegacy.Elapsed.TotalMilliseconds;
+
+            // 2. Measure new virtualized ListView sidebar open + layout on 150 pages
+            _document.Pages.Clear();
+            for (int i = 0; i < pageCount; i++)
+            {
+                _document.Pages.Add(new PageModel
+                {
+                    NotebookId = _document.Id,
+                    PageIndex = i,
+                    Template = PaperTemplate.Ruled,
+                    PaperColor = PaperColor.White
+                });
+            }
+
+            PageSidebar.Visibility = Visibility.Collapsed;
+            _sidebarPageItems = new List<SidebarPageItem>();
+            SidebarPagesList.ItemsSource = null;
+            _sidebarDirty = true;
+
+            var swCold = System.Diagnostics.Stopwatch.StartNew();
+            PageSidebar.Visibility = Visibility.Visible;
+            var swPop = System.Diagnostics.Stopwatch.StartNew();
+            RebuildSidebar();
+            swPop.Stop();
+            PageSidebar.UpdateLayout();
+            swCold.Stop();
+
+            int realized = 0;
+            for (int i = 0; i < pageCount; i++)
+            {
+                if (SidebarPagesList.ContainerFromIndex(i) != null) realized++;
+            }
+
+            // 3. Measure warm reopen (close + reopen with 150 pages)
+            PageSidebar.Visibility = Visibility.Collapsed;
+            PageSidebar.UpdateLayout();
+            _sidebarDirty = true;
+
+            var swWarm = System.Diagnostics.Stopwatch.StartNew();
+            PageSidebar.Visibility = Visibility.Visible;
+            RebuildSidebar();
+            PageSidebar.UpdateLayout();
+            swWarm.Stop();
+
+            return (swPop.Elapsed.TotalMilliseconds, swWarm.Elapsed.TotalMilliseconds, swCold.Elapsed.TotalMilliseconds, realized, legacyMs);
+        }
+        finally
+        {
+            _document.Pages.Clear();
+            _document.Pages.AddRange(originalPages);
+            PageSidebar.Visibility = originalVisibility;
+            TglPageSidebar.IsChecked = originalChecked;
+            _sidebarPageItems = new List<SidebarPageItem>();
+            SidebarPagesList.ItemsSource = null;
+            _sidebarDirty = true;
         }
     }
 
@@ -1325,6 +1445,11 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                 {
                     _handwritingOcr.SchedulePageRecognition(_document.Id, resolvedPageId.Value, stroke.PageIndex);
                 }
+                if (!_disposed)
+                {
+                    int targetPage = stroke.PageIndex;
+                    DispatcherQueue.TryEnqueue(() => InvalidatePageThumbnail(targetPage));
+                }
             });
         });
     }
@@ -1361,6 +1486,17 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                     int targetIdx = removed.Count > 0 ? removed[0].PageIndex : (addedFragments.Count > 0 ? addedFragments[0].PageIndex : _activePageIndex);
                     _handwritingOcr.SchedulePageRecognition(_document.Id, primaryPageId.Value, targetIdx);
                 }
+                if (!_disposed)
+                {
+                    var affectedPages = removed.Select(s => s.PageIndex)
+                        .Concat(addedFragments.Select(s => s.PageIndex))
+                        .Distinct()
+                        .ToArray();
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        foreach (int pi in affectedPages) InvalidatePageThumbnail(pi);
+                    });
+                }
             });
         });
     }
@@ -1377,7 +1513,15 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                 onDeleted: id => _renderThread.Commands.TryWrite(new DeleteCanvasObjectsCmd([id])));
             _undoRedo.Record(op);
             UpdateUndoRedoButtons();
-            EnqueuePersist(() => _store.UpsertCanvasObject(_document.Id, obj));
+            EnqueuePersist(() =>
+            {
+                _store.UpsertCanvasObject(_document.Id, obj);
+                if (!_disposed)
+                {
+                    int targetPage = obj.PageIndex;
+                    DispatcherQueue.TryEnqueue(() => InvalidatePageThumbnail(targetPage));
+                }
+            });
         });
     }
 
@@ -1393,7 +1537,15 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                 onUpdated: o => _renderThread.Commands.TryWrite(new UpsertCanvasObjectsCmd([o])));
             _undoRedo.Record(op);
             UpdateUndoRedoButtons();
-            EnqueuePersist(() => _store.UpsertCanvasObject(_document.Id, after));
+            EnqueuePersist(() =>
+            {
+                _store.UpsertCanvasObject(_document.Id, after);
+                if (!_disposed)
+                {
+                    int targetPage = after.PageIndex;
+                    DispatcherQueue.TryEnqueue(() => InvalidatePageThumbnail(targetPage));
+                }
+            });
         });
     }
 
@@ -1594,6 +1746,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _renderThread.Commands.TryWrite(new SetPagesCmd(_document.Pages.Select(p => p.CloneMetadata(p.PageIndex, p.PageId)).ToList(), _document.ScrollDirection));
         _renderThread.Commands.TryWrite(new LoadStrokesCmd(freshStrokes, ReplaceExisting: true, TakeOwnership: true));
         _renderThread.Commands.TryWrite(new LoadCanvasObjectsCmd(freshObjects, ReplaceExisting: true));
+        _thumbnailRenderer.InvalidateAll();
         RebuildSidebar();
     }
 
@@ -1653,6 +1806,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                     _renderThread.Commands.TryWrite(new SetPdfPageTileCmd(0, tile));
                 }
             }
+            _thumbnailRenderer.InvalidateAll();
             RebuildSidebar();
         }
         catch (Exception ex)
@@ -4003,8 +4157,16 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
     private void OnTogglePageSidebarClick(object sender, RoutedEventArgs e)
     {
-        PageSidebar.Visibility = TglPageSidebar.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        if (PageSidebar.Visibility == Visibility.Visible && (_sidebarDirty || SidebarItemsHost.Children.Count == 0))
+        bool isOpen = TglPageSidebar.IsChecked == true;
+        PageSidebar.Visibility = isOpen ? Visibility.Visible : Visibility.Collapsed;
+
+        if (_settings.LastSidebarOpen != isOpen)
+        {
+            _settings.LastSidebarOpen = isOpen;
+            SettingsChanged?.Invoke(_settings.Clone());
+        }
+
+        if (isOpen && (_sidebarDirty || (_sidebarTab != SidebarTab.Outlines && _sidebarPageItems.Count == 0 && _document.Pages.Count > 0)))
         {
             RebuildSidebar();
         }
@@ -4065,6 +4227,15 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         UpdateUndoRedoButtons();
     }
 
+    private CancellationToken ResetThumbnailBatchToken()
+    {
+        var next = new CancellationTokenSource();
+        var prev = Interlocked.Exchange(ref _thumbnailCts, next);
+        try { prev?.Cancel(); } catch { }
+        try { prev?.Dispose(); } catch { }
+        return next.Token;
+    }
+
     private void RebuildSidebar()
     {
         if (PageSidebar.Visibility != Visibility.Visible)
@@ -4074,8 +4245,9 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         }
 
         _sidebarDirty = false;
-        SidebarItemsHost.Children.Clear();
-        _sidebarPageCards.Clear();
+        ResetThumbnailBatchToken();
+        _sidebarItemsByPageIndex.Clear();
+        SidebarOutlineHost.Children.Clear();
         _highlightedSidebarPageIndex = -1;
         PageActionsBar.Visibility = _sidebarTab == SidebarTab.Pages ? Visibility.Visible : Visibility.Collapsed;
 
@@ -4090,96 +4262,185 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         BtnSidebarBookmarks.Background = _sidebarTab == SidebarTab.Bookmarks ? activeBg : normalBg;
         BtnSidebarBookmarks.Foreground = _sidebarTab == SidebarTab.Bookmarks ? activeFg : normalFg;
 
-        if (_sidebarTab == SidebarTab.Pages)
+        if (_sidebarTab == SidebarTab.Pages || _sidebarTab == SidebarTab.Bookmarks)
         {
-            int limit = Math.Min(_document.Pages.Count, 300);
-            for (int i = 0; i < limit; i++)
+            SidebarOutlineScrollViewer.Visibility = Visibility.Collapsed;
+            _sidebarLayoutEngine.UpdateLayout(_document.Pages, _document.ScrollDirection);
+
+            var cardSelectedBg = ThemeHelper.GetBrush(this, "AppAccentSoftBgBrush");
+            var cardNormalBg = ThemeHelper.GetBrush(this, "AppSurfaceElevatedBrush");
+            var borderSelected = ThemeHelper.GetBrush(this, "AppAccentBrush");
+            var starActive = ThemeHelper.GetBrush(this, "AppStarActiveBrush");
+            var starInactive = ThemeHelper.GetBrush(this, "AppTextMutedBrush");
+
+            int totalPages = _document.Pages.Count;
+            var newItems = new List<SidebarPageItem>(totalPages);
+            for (int i = 0; i < totalPages; i++)
             {
                 var p = _document.Pages[i];
-                var card = BuildPageThumbnailCard(p);
-                _sidebarPageCards[p.PageIndex] = card;
-                SidebarItemsHost.Children.Add(card);
+                if (_sidebarTab == SidebarTab.Bookmarks && !p.IsBookmarked) continue;
+
+                bool isCurrent = p.PageIndex == _activePageIndex;
+                var paperBrush = p.PaperColor switch
+                {
+                    PaperColor.Cream => _paperCreamBrush,
+                    PaperColor.Dark => _paperDarkBrush,
+                    _ => _paperWhiteBrush
+                };
+                var item = new SidebarPageItem(
+                    p,
+                    totalPages,
+                    isCurrent,
+                    paperBrush,
+                    isCurrent ? cardSelectedBg : cardNormalBg,
+                    isCurrent ? borderSelected : _transparentBorderBrush,
+                    p.IsBookmarked ? starActive : starInactive);
+
+                int ver = _thumbnailRenderer.GetPageVersion(p.PageId);
+                if (_thumbnailRenderer.TryGetCached(p.PageId, ver, out var cached) && cached != null)
+                {
+                    item.Thumbnail = cached;
+                    item.RenderedThumbnailVersion = ver;
+                }
+
+                _sidebarItemsByPageIndex[p.PageIndex] = item;
+                newItems.Add(item);
             }
+
+            _sidebarPageItems = newItems;
+            SidebarPagesList.ItemsSource = newItems;
             _highlightedSidebarPageIndex = _activePageIndex;
-            if (_document.Pages.Count > limit)
+
+            if (newItems.Count == 0 && _sidebarTab == SidebarTab.Bookmarks)
             {
-                SidebarItemsHost.Children.Add(new TextBlock
-                {
-                    Text = $"Showing first {limit} of {_document.Pages.Count} pages. Use Outline tab to jump further.",
-                    TextWrapping = TextWrapping.Wrap,
-                    FontSize = 12,
-                    Foreground = ThemeHelper.GetBrush(this, "AppTextMutedBrush"),
-                    Margin = new Thickness(4, 8, 4, 0)
-                });
-            }
-        }
-        else if (_sidebarTab == SidebarTab.Bookmarks)
-        {
-            var bookmarked = _document.Pages.Where(p => p.IsBookmarked).ToList();
-            if (bookmarked.Count == 0)
-            {
-                SidebarItemsHost.Children.Add(new TextBlock
-                {
-                    Text = "No bookmarked pages yet. Click the ★ on any page thumbnail to save it here.",
-                    TextWrapping = TextWrapping.Wrap,
-                    FontSize = 12,
-                    Foreground = ThemeHelper.GetBrush(this, "AppTextMutedBrush"),
-                    Margin = new Thickness(4, 12, 4, 0)
-                });
+                SidebarPagesList.Visibility = Visibility.Collapsed;
+                SidebarEmptyText.Text = "No bookmarked pages yet. Click the ★ on any page thumbnail to save it here.";
+                SidebarEmptyText.Visibility = Visibility.Visible;
             }
             else
             {
-                foreach (var p in bookmarked)
-                {
-                    var card = BuildPageThumbnailCard(p);
-                    _sidebarPageCards[p.PageIndex] = card;
-                    SidebarItemsHost.Children.Add(card);
-                }
-                _highlightedSidebarPageIndex = _activePageIndex;
+                SidebarEmptyText.Visibility = Visibility.Collapsed;
+                SidebarPagesList.Visibility = Visibility.Visible;
             }
         }
         else
         {
+            _sidebarPageItems = new List<SidebarPageItem>();
+            SidebarPagesList.ItemsSource = null;
+            SidebarPagesList.Visibility = Visibility.Collapsed;
             if (_pdfOutlines.Count == 0)
             {
-                SidebarItemsHost.Children.Add(new TextBlock
-                {
-                    Text = "No PDF outline available for this document.",
-                    TextWrapping = TextWrapping.Wrap,
-                    FontSize = 12,
-                    Foreground = ThemeHelper.GetBrush(this, "AppTextMutedBrush"),
-                    Margin = new Thickness(4, 12, 4, 0)
-                });
+                SidebarOutlineScrollViewer.Visibility = Visibility.Collapsed;
+                SidebarEmptyText.Text = "No PDF table of contents in this document.";
+                SidebarEmptyText.Visibility = Visibility.Visible;
             }
             else
             {
+                SidebarEmptyText.Visibility = Visibility.Collapsed;
+                SidebarOutlineScrollViewer.Visibility = Visibility.Visible;
                 AppendOutlineItems(_pdfOutlines, depth: 0);
             }
         }
     }
 
-    private void UpdateSidebarSelectionHighlight(int newPageIndex)
+    private void OnSidebarListContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
     {
-        if (PageSidebar.Visibility != Visibility.Visible || _sidebarPageCards.Count == 0) return;
-        if (_highlightedSidebarPageIndex == newPageIndex) return;
-
-        if (_sidebarPageCards.TryGetValue(_highlightedSidebarPageIndex, out var prevCard))
+        if (args.InRecycleQueue || _disposed || PageSidebar.Visibility != Visibility.Visible) return;
+        if (args.Item is SidebarPageItem item)
         {
-            ApplySidebarCardSelectionVisual(prevCard, isCurrent: false);
+            RequestPageThumbnail(item);
         }
-        if (_sidebarPageCards.TryGetValue(newPageIndex, out var nextCard))
-        {
-            ApplySidebarCardSelectionVisual(nextCard, isCurrent: true);
-        }
-        _highlightedSidebarPageIndex = newPageIndex;
     }
 
-    private void ApplySidebarCardSelectionVisual(Border card, bool isCurrent)
+    private void RequestPageThumbnail(SidebarPageItem item)
     {
-        card.Background = ThemeHelper.GetBrush(this, isCurrent ? "AppAccentSoftBgBrush" : "AppSurfaceElevatedBrush");
-        card.BorderBrush = isCurrent
-            ? ThemeHelper.GetBrush(this, "AppAccentBrush")
-            : new SolidColorBrush(Colors.Transparent);
+        if (_disposed || PageSidebar.Visibility != Visibility.Visible) return;
+
+        int expectedVersion = _thumbnailRenderer.GetPageVersion(item.PageId);
+        if (item.Thumbnail != null && item.RenderedThumbnailVersion == expectedVersion)
+        {
+            return;
+        }
+
+        if (_thumbnailRenderer.TryGetCached(item.PageId, expectedVersion, out var cached) && cached != null)
+        {
+            item.Thumbnail = cached;
+            item.RenderedThumbnailVersion = expectedVersion;
+            return;
+        }
+
+        var page = _document.Pages.ElementAtOrDefault(item.PageIndex);
+        if (page == null || page.PageId != item.PageId) return;
+
+        var pageSnapshot = page.CloneMetadata(page.PageIndex, page.PageId);
+        var pageRect = _sidebarLayoutEngine.GetPageRect(pageSnapshot.PageIndex);
+        var ct = _thumbnailCts?.Token ?? CancellationToken.None;
+        var docId = _document.Id;
+
+        _ = Task.Run(async () =>
+        {
+            var rendered = await _thumbnailRenderer.RenderBgraAsync(
+                _store,
+                _pdfService,
+                docId,
+                pageSnapshot,
+                pageRect,
+                ct).ConfigureAwait(false);
+
+            if (rendered == null || ct.IsCancellationRequested || _disposed) return;
+
+            var (w, h, bgra) = rendered.Value;
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_disposed || ct.IsCancellationRequested) return;
+                if (_thumbnailRenderer.GetPageVersion(item.PageId) != expectedVersion) return;
+
+                var bmp = PageThumbnailRenderer.CreateBitmapFromBgra(w, h, bgra);
+                _thumbnailRenderer.PutCache(item.PageId, expectedVersion, bmp);
+                item.Thumbnail = bmp;
+                item.RenderedThumbnailVersion = expectedVersion;
+            });
+        }, ct);
+    }
+
+    private void InvalidatePageThumbnail(int pageIndex)
+    {
+        if (_disposed) return;
+        var page = _document.Pages.ElementAtOrDefault(pageIndex);
+        if (page == null) return;
+
+        _thumbnailRenderer.InvalidatePage(page.PageId);
+        if (PageSidebar.Visibility == Visibility.Visible &&
+            _sidebarItemsByPageIndex.TryGetValue(pageIndex, out var item) &&
+            item.PageId == page.PageId)
+        {
+            item.RenderedThumbnailVersion = -1;
+            RequestPageThumbnail(item);
+        }
+    }
+
+    private void UpdateSidebarSelectionHighlight(int newPageIndex)
+    {
+        if (PageSidebar.Visibility != Visibility.Visible || _sidebarItemsByPageIndex.Count == 0) return;
+        if (_highlightedSidebarPageIndex == newPageIndex) return;
+
+        var selectedBg = ThemeHelper.GetBrush(this, "AppAccentSoftBgBrush");
+        var normalBg = ThemeHelper.GetBrush(this, "AppSurfaceElevatedBrush");
+        var selectedBorder = ThemeHelper.GetBrush(this, "AppAccentBrush");
+
+        if (_sidebarItemsByPageIndex.TryGetValue(_highlightedSidebarPageIndex, out var prevItem))
+        {
+            prevItem.IsCurrent = false;
+            prevItem.CardBackground = normalBg;
+            prevItem.CardBorderBrush = _transparentBorderBrush;
+        }
+        if (_sidebarItemsByPageIndex.TryGetValue(newPageIndex, out var nextItem))
+        {
+            nextItem.IsCurrent = true;
+            nextItem.CardBackground = selectedBg;
+            nextItem.CardBorderBrush = selectedBorder;
+        }
+        _highlightedSidebarPageIndex = newPageIndex;
     }
 
     private void AppendOutlineItems(IReadOnlyList<PdfOutlineItem> items, int depth)
@@ -4201,7 +4462,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                 _activePageIndex = Math.Clamp(targetPage, 0, Math.Max(0, _document.Pages.Count - 1));
                 _renderThread.Commands.TryWrite(new NavigateToPageCmd(_activePageIndex));
             };
-            SidebarItemsHost.Children.Add(btn);
+            SidebarOutlineHost.Children.Add(btn);
             if (item.Children.Count > 0)
             {
                 AppendOutlineItems(item.Children, depth + 1);
@@ -4209,131 +4470,76 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         }
     }
 
-    private Border BuildPageThumbnailCard(PageModel page)
+    private void OnSidebarPagePreviewClick(object sender, RoutedEventArgs e)
     {
-        bool isCurrent = page.PageIndex == _activePageIndex;
-        var paperBg = page.PaperColor switch
-        {
-            PaperColor.Cream => Color.FromArgb(255, 253, 248, 236),
-            PaperColor.Dark => Color.FromArgb(255, 30, 36, 48),
-            _ => Colors.White
-        };
+        if (sender is not FrameworkElement fe || fe.Tag is not int targetPage) return;
+        int clamped = Math.Clamp(targetPage, 0, Math.Max(0, _document.Pages.Count - 1));
+        _activePageIndex = clamped;
+        _renderThread.Commands.TryWrite(new NavigateToPageCmd(clamped));
+        UpdateSidebarSelectionHighlight(clamped);
+    }
 
-        var card = new Border
-        {
-            CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(8),
-            Background = ThemeHelper.GetBrush(this, isCurrent ? "AppAccentSoftBgBrush" : "AppSurfaceElevatedBrush"),
-            BorderBrush = isCurrent
-                ? ThemeHelper.GetBrush(this, "AppAccentBrush")
-                : new SolidColorBrush(Colors.Transparent),
-            BorderThickness = new Thickness(2)
-        };
+    private void OnSidebarBookmarkPageClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement fe || fe.Tag is not Guid pageId) return;
+        var page = _document.Pages.FirstOrDefault(p => p.PageId == pageId);
+        if (page == null) return;
 
-        var stack = new StackPanel { Spacing = 8 };
+        page.IsBookmarked = !page.IsBookmarked;
+        _store.SetPageBookmarked(page.PageId, page.IsBookmarked);
+        UpdateHeaderAndFooterIndicators();
 
-        var thumb = new Border
+        if (_sidebarTab == SidebarTab.Bookmarks)
         {
-            Height = 76,
-            CornerRadius = new CornerRadius(8),
-            Background = new SolidColorBrush(paperBg),
-            BorderBrush = ThemeHelper.GetBrush(this, "AppBorderStrongBrush"),
-            BorderThickness = new Thickness(1),
-            Child = new TextBlock
-            {
-                Text = $"{page.Template} · {page.RotationDegrees}°",
-                FontSize = 11,
-                Foreground = new SolidColorBrush(page.PaperColor == PaperColor.Dark ? Color.FromArgb(255, 148, 163, 184) : Color.FromArgb(255, 100, 116, 139)),
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center
-            }
-        };
-        thumb.Tapped += (_, _) =>
-        {
-            int targetPage = page.PageIndex;
-            _activePageIndex = targetPage;
-            _renderThread.Commands.TryWrite(new NavigateToPageCmd(targetPage));
-            UpdateSidebarSelectionHighlight(targetPage);
-        };
-        stack.Children.Add(thumb);
-
-        var row = new Grid();
-        row.Children.Add(new TextBlock
-        {
-            Text = $"Page {page.PageIndex + 1}",
-            FontSize = 12,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = ThemeHelper.GetBrush(this, "AppTextPrimaryBrush"),
-            VerticalAlignment = VerticalAlignment.Center
-        });
-
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 2 };
-
-        var bmBtn = new Button
-        {
-            Content = page.IsBookmarked ? "★" : "☆",
-            Width = 24, Height = 24, Padding = new Thickness(0), BorderThickness = new Thickness(0), Background = new SolidColorBrush(Colors.Transparent),
-            FontSize = 11,
-            Foreground = ThemeHelper.GetBrush(this, page.IsBookmarked ? "AppStarActiveBrush" : "AppTextMutedBrush")
-        };
-        bmBtn.Click += (_, _) =>
-        {
-            page.IsBookmarked = !page.IsBookmarked;
-            _store.SetPageBookmarked(page.PageId, page.IsBookmarked);
             RebuildSidebar();
-        };
-        actions.Children.Add(bmBtn);
-
-        if (page.PageIndex > 0)
-        {
-            var upBtn = new Button { Content = "↑", Width = 24, Height = 24, Padding = new Thickness(0), BorderThickness = new Thickness(0), Background = new SolidColorBrush(Colors.Transparent), FontSize = 11 };
-            upBtn.Click += (_, _) =>
-            {
-                FlushPersistence();
-                var op = new ReorderPageOperation(page.PageId, page.PageIndex, page.PageIndex - 1);
-                op.Apply(_store, _document.Id);
-                _undoRedo.Record(op);
-                ReloadPagesFromStore();
-                UpdateUndoRedoButtons();
-            };
-            actions.Children.Add(upBtn);
         }
-
-        if (page.PageIndex < _document.Pages.Count - 1)
+        else if (_sidebarItemsByPageIndex.TryGetValue(page.PageIndex, out var item))
         {
-            var dnBtn = new Button { Content = "↓", Width = 24, Height = 24, Padding = new Thickness(0), BorderThickness = new Thickness(0), Background = new SolidColorBrush(Colors.Transparent), FontSize = 11 };
-            dnBtn.Click += (_, _) =>
-            {
-                FlushPersistence();
-                var op = new ReorderPageOperation(page.PageId, page.PageIndex, page.PageIndex + 1);
-                op.Apply(_store, _document.Id);
-                _undoRedo.Record(op);
-                ReloadPagesFromStore();
-                UpdateUndoRedoButtons();
-            };
-            actions.Children.Add(dnBtn);
+            item.IsBookmarked = page.IsBookmarked;
+            item.BookmarkForeground = ThemeHelper.GetBrush(this, page.IsBookmarked ? "AppStarActiveBrush" : "AppTextMutedBrush");
         }
+    }
 
-        if (_document.Pages.Count > 1)
-        {
-            var delBtn = new Button { Content = "✕", Width = 24, Height = 24, Padding = new Thickness(0), BorderThickness = new Thickness(0), Background = new SolidColorBrush(Colors.Transparent), FontSize = 11, Foreground = ThemeHelper.GetBrush(this, "AppDangerBrush") };
-            delBtn.Click += (_, _) =>
-            {
-                FlushPersistence();
-                var op = new DeletePageOperation(page.PageId, page.PageIndex);
-                op.Apply(_store, _document.Id);
-                _undoRedo.Record(op);
-                ReloadPagesFromStore();
-                UpdateUndoRedoButtons();
-            };
-            actions.Children.Add(delBtn);
-        }
+    private void OnSidebarMovePageUpClick(object sender, RoutedEventArgs e)
+    {
+        if (TglReadOnly.IsChecked == true || sender is not FrameworkElement fe || fe.Tag is not Guid pageId) return;
+        var page = _document.Pages.FirstOrDefault(p => p.PageId == pageId);
+        if (page == null || page.PageIndex <= 0) return;
 
-        row.Children.Add(actions);
-        stack.Children.Add(row);
+        FlushPersistence();
+        var op = new ReorderPageOperation(page.PageId, page.PageIndex, page.PageIndex - 1);
+        op.Apply(_store, _document.Id);
+        _undoRedo.Record(op);
+        ReloadPagesFromStore();
+        UpdateUndoRedoButtons();
+    }
 
-        card.Child = stack;
-        return card;
+    private void OnSidebarMovePageDownClick(object sender, RoutedEventArgs e)
+    {
+        if (TglReadOnly.IsChecked == true || sender is not FrameworkElement fe || fe.Tag is not Guid pageId) return;
+        var page = _document.Pages.FirstOrDefault(p => p.PageId == pageId);
+        if (page == null || page.PageIndex >= _document.Pages.Count - 1) return;
+
+        FlushPersistence();
+        var op = new ReorderPageOperation(page.PageId, page.PageIndex, page.PageIndex + 1);
+        op.Apply(_store, _document.Id);
+        _undoRedo.Record(op);
+        ReloadPagesFromStore();
+        UpdateUndoRedoButtons();
+    }
+
+    private void OnSidebarDeletePageClick(object sender, RoutedEventArgs e)
+    {
+        if (TglReadOnly.IsChecked == true || _document.Pages.Count <= 1 || sender is not FrameworkElement fe || fe.Tag is not Guid pageId) return;
+        var page = _document.Pages.FirstOrDefault(p => p.PageId == pageId);
+        if (page == null) return;
+
+        FlushPersistence();
+        var op = new DeletePageOperation(page.PageId, page.PageIndex);
+        op.Apply(_store, _document.Id);
+        _undoRedo.Record(op);
+        ReloadPagesFromStore();
+        UpdateUndoRedoButtons();
     }
 
     private void AttachSwapChainToPanel(
@@ -4387,6 +4593,10 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         var pdfCts = Interlocked.Exchange(ref _pdfRenderCts, null);
         try { pdfCts?.Cancel(); } catch { }
         try { pdfCts?.Dispose(); } catch { }
+        var thumbCts = Interlocked.Exchange(ref _thumbnailCts, null);
+        try { thumbCts?.Cancel(); } catch { }
+        try { thumbCts?.Dispose(); } catch { }
+        _thumbnailRenderer.Dispose();
         ActualThemeChanged -= OnWorkspaceActualThemeChanged;
         if (_trackedXamlRoot != null)
         {

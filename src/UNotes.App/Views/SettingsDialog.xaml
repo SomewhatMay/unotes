@@ -144,6 +144,11 @@
             <!-- Workspace Preferences -->
             <StackPanel Spacing="8">
                 <TextBlock Text="Workspace" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource AppTextPrimaryBrush}" />
+                <ComboBox
+                    x:Name="CmbSidebarOpenBehavior"
+                    AutomationProperties.AutomationId="CmbSidebarOpenBehavior"
+                    Header="Left sidebar on opening a note"
+                    HorizontalAlignment="Stretch" />
                 <ToggleSwitch
                     x:Name="TglDefaultZoomAutoAdvance"
                     Header="Zoom Window Auto-Advance"
