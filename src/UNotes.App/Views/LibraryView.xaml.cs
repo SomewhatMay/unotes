@@ -845,6 +845,7 @@ public sealed partial class LibraryView : UserControl
         if (file == null) return;
 
         var folderId = _activeSection == LibrarySection.Documents ? _currentFolderId : null;
+        SetLoadingOverlay(true, "Importing note...");
         try
         {
             var result = await Task.Run(() => UnotesPackageService.ImportNotebook(_store, file.Path, folderId));
@@ -854,8 +855,23 @@ public sealed partial class LibraryView : UserControl
         }
         catch (Exception ex)
         {
+            SetLoadingOverlay(false);
             await ShowMessageDialogAsync("Unable to Import .unotes File", ex.Message);
         }
+        finally
+        {
+            SetLoadingOverlay(false);
+        }
+    }
+
+    private void SetLoadingOverlay(bool visible, string? message = null)
+    {
+        if (!string.IsNullOrEmpty(message))
+        {
+            LibraryLoadingText.Text = message;
+        }
+        LibraryLoadingRing.IsActive = visible;
+        LibraryLoadingOverlay.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private async Task ExportNotebookAsUnotesAsync(NotebookModel nb)

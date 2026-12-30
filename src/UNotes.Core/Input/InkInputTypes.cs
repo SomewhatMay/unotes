@@ -1,4 +1,4 @@
-namespace UNotes.App.Input;
+namespace UNotes.Core.Input;
 
 public enum InputDeviceKind : byte
 {

@@ -245,11 +245,12 @@
                                 Foreground="{ThemeResource AppTextPrimaryBrush}"
                                 CornerRadius="16"
                                 Height="32"
-                    Padding="12,0"
+                                Padding="12,0"
+                                ToolTipService.ToolTip="Open a PDF file as a notebook"
                                 Click="OnImportPdfClick">
                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                     <FontIcon Glyph="&#xE8E5;" FontSize="12" />
-                                    <TextBlock Text="Import PDF" FontSize="13" FontWeight="Medium" />
+                                    <TextBlock Text="Open PDF" FontSize="13" FontWeight="Medium" />
                                 </StackPanel>
                             </Button>
 
@@ -263,10 +264,11 @@
                                 CornerRadius="16"
                                 Height="32"
                                 Padding="12,0"
+                                ToolTipService.ToolTip="Open a .unotes notebook file"
                                 Click="OnImportUnotesClick">
                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                     <FontIcon Glyph="&#xE896;" FontSize="12" />
-                                    <TextBlock Text="Import .unotes" FontSize="13" FontWeight="Medium" />
+                                    <TextBlock Text="Open Note" FontSize="13" FontWeight="Medium" />
                                 </StackPanel>
                             </Button>
                         </StackPanel>
@@ -327,5 +329,40 @@
                 </StackPanel>
             </Grid>
         </Border>
+
+        <!-- Branded Loading Overlay for .unotes / PDF import -->
+        <Grid
+            x:Name="LibraryLoadingOverlay"
+            Grid.Column="0"
+            Grid.ColumnSpan="2"
+            Visibility="Collapsed"
+            Background="{ThemeResource AppSurfaceTranslucentBrush}"
+            IsHitTestVisible="True">
+            <Border
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center"
+                MinWidth="240"
+                Padding="24,20"
+                CornerRadius="16"
+                Background="{ThemeResource AppSurfaceElevatedBrush}"
+                BorderBrush="{ThemeResource AppCardBorderBrush}"
+                BorderThickness="1">
+                <StackPanel Spacing="12" HorizontalAlignment="Center">
+                    <ProgressRing
+                        x:Name="LibraryLoadingRing"
+                        Width="32"
+                        Height="32"
+                        IsActive="False"
+                        HorizontalAlignment="Center" />
+                    <TextBlock
+                        x:Name="LibraryLoadingText"
+                        Text="Importing note..."
+                        FontSize="14"
+                        FontWeight="SemiBold"
+                        Foreground="{ThemeResource AppTextPrimaryBrush}"
+                        HorizontalAlignment="Center" />
+                </StackPanel>
+            </Border>
+        </Grid>
     </Grid>
 </UserControl>

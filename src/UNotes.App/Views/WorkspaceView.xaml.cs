@@ -17,6 +17,7 @@ using UNotes.App.Rendering;
 using UNotes.App.Services;
 using UNotes.Core.Benchmarks;
 using UNotes.Core.Geometry;
+using UNotes.Core.Input;
 using UNotes.Core.Model;
 using UNotes.Core.Packaging;
 using UNotes.Core.Pdf;
@@ -73,8 +74,12 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
     private LaserMode _selectedLaserMode = LaserMode.Trail;
     private bool _isHighlighterActive;
     private bool _isFullScreen;
+    private bool _isSplitViewActive;
+    private bool _initialContentReady;
     private int _activePageIndex;
     private SidebarTab _sidebarTab = SidebarTab.Pages;
+    private readonly Dictionary<int, Border> _sidebarPageCards = new();
+    private int _highlightedSidebarPageIndex = -1;
     private IReadOnlyList<PdfOutlineItem> _pdfOutlines = Array.Empty<PdfOutlineItem>();
     private double _pdfDefaultWidthPt = 612.0;
     private double _pdfDefaultHeightPt = 792.0;
@@ -672,6 +677,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _settings.NormalizeFavoritePenSlots();
         _handwritingOcr = new HandwritingOcrService(_store);
         InitializeComponent();
+        PageSidebar.Shadow = _floatingPillShadow;
         Motion.AnimateVisibility(PageSidebar, new Vector2(-24, 0));
         Motion.AnimateVisibility(SecondaryToolShelf, new Vector2(0, -12));
         Motion.AnimateVisibility(ZoomWindowHost, new Vector2(0, 24));
@@ -681,13 +687,21 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         Motion.AnimateVisibility(PdfSelectionBar);
         Motion.AnimateVisibility(BinderTabTooltip);
 
+        bool hasHeavyContent = _document.Pages.Count > 1 ||
+                               !string.IsNullOrWhiteSpace(_document.PdfPath) ||
+                               _document.Pages.Any(p => p.Strokes.Count > 0);
+        if (hasHeavyContent)
+        {
+            SetWorkspaceLoadingOverlay(true, "Opening notebook...");
+        }
+
         bool showHud = showHudByDefault || _settings.ShowTelemetryHudByDefault;
         TelemetryHud.Visibility = showHud ? Visibility.Visible : Visibility.Collapsed;
         TglTelemetryHud.IsChecked = showHud;
         TglZoomAutoAdvance.IsChecked = _settings.DefaultZoomAutoAdvance;
         TglCanvasMode.IsChecked = _document.CanvasMode == CanvasMode.InfiniteCanvas;
         TglScrollDirection.IsChecked = _document.ScrollDirection == ScrollDirection.Horizontal;
-        TglScrollDirection.Content = _document.ScrollDirection == ScrollDirection.Horizontal ? "Scroll: Horizontal" : "Scroll: Vertical";
+        TxtScrollDirectionLabel.Text = _document.ScrollDirection == ScrollDirection.Horizontal ? "Scroll: Horizontal" : "Scroll: Vertical";
 
         TxtDocTitle.Text = _document.Title;
         var allTemplates = Enum.GetValues<PaperTemplate>();
@@ -806,6 +820,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _renderThread.Commands.TryWrite(new SetStabilizationCmd(settings.StabilizationStrength));
         _renderThread.Commands.TryWrite(new SetSmartInkGesturesCmd(settings.EnableSmartInkGestures));
         _renderThread.Commands.TryWrite(new SetAllowWritingOutsidePageBoundsCmd(settings.AllowWritingOutsidePageBounds));
+        _renderThread.Commands.TryWrite(new SetSingleFingerTouchScrollCmd(settings.SingleFingerTouchScroll));
         _renderThread.Commands.TryWrite(new SetCanvasBackdropColorCmd(ThemeHelper.GetCanvasBackdropArgb(this, AppThemeMode.System)));
         TglZoomAutoAdvance.IsChecked = settings.DefaultZoomAutoAdvance;
         _renderThread.Commands.TryWrite(new SetZoomAutoAdvanceCmd(settings.DefaultZoomAutoAdvance));
@@ -850,6 +865,39 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         ZoomWindowHost.Width = Math.Clamp(width - 32, 280, 448);
     }
 
+    public void SetSplitViewActive(bool isOpen)
+    {
+        _isSplitViewActive = isOpen;
+        UpdateSplitViewButtonVisual();
+    }
+
+    private void UpdateSplitViewButtonVisual()
+    {
+        if (BtnSplitView == null || SplitViewIcon == null) return;
+        if (_isSplitViewActive)
+        {
+            BtnSplitView.Background = ThemeHelper.GetBrush(this, "AppAccentBrush");
+            SplitViewIcon.Foreground = new SolidColorBrush(Colors.White);
+            ToolTipService.SetToolTip(BtnSplitView, "Close Split View");
+        }
+        else
+        {
+            BtnSplitView.Background = ThemeHelper.GetClearBrush(this, "AppAccentBrush");
+            SplitViewIcon.Foreground = ThemeHelper.GetBrush(this, "AppTextSecondaryBrush");
+            ToolTipService.SetToolTip(BtnSplitView, "Open Split View");
+        }
+    }
+
+    private void SetWorkspaceLoadingOverlay(bool visible, string? message = null)
+    {
+        if (!string.IsNullOrEmpty(message))
+        {
+            WorkspaceLoadingText.Text = message;
+        }
+        WorkspaceLoadingRing.IsActive = visible;
+        WorkspaceLoadingOverlay.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     private void OnWorkspaceActualThemeChanged(FrameworkElement sender, object args)
     {
         if (_disposed) return;
@@ -857,6 +905,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         UnifiedWorkspaceBar.Background = ThemeHelper.GetBrush(this, "AppSurfaceElevatedBrush");
         SyncPresetVisuals();
         UpdateActiveToolHighlight();
+        UpdateSplitViewButtonVisual();
         UpdateShapeFlyoutHighlights();
         UpdateEraserButtonIcon();
         RebuildFavoritePenChips();
@@ -979,6 +1028,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _renderThread.Commands.TryWrite(new SetStabilizationCmd(_settings.StabilizationStrength));
         _renderThread.Commands.TryWrite(new SetSmartInkGesturesCmd(_settings.EnableSmartInkGestures));
         _renderThread.Commands.TryWrite(new SetAllowWritingOutsidePageBoundsCmd(_settings.AllowWritingOutsidePageBounds));
+        _renderThread.Commands.TryWrite(new SetSingleFingerTouchScrollCmd(_settings.SingleFingerTouchScroll));
         _renderThread.Commands.TryWrite(new SetCanvasBackdropColorCmd(ThemeHelper.GetCanvasBackdropArgb(this, AppThemeMode.System)));
         _renderThread.Commands.TryWrite(new SetZoomAutoAdvanceCmd(_settings.DefaultZoomAutoAdvance));
         _renderThread.Commands.TryWrite(new SetCanvasModeCmd(_document.CanvasMode));
@@ -1033,6 +1083,12 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         if (!string.IsNullOrWhiteSpace(_document.PdfPath) && File.Exists(_document.PdfPath))
         {
             await LoadPdfAsync(_document.PdfPath);
+        }
+
+        _initialContentReady = true;
+        if (_renderThread.LatestTelemetry.FramesRendered > 0)
+        {
+            SetWorkspaceLoadingOverlay(false);
         }
     }
 
@@ -2074,6 +2130,10 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         {
             Interlocked.Exchange(ref _viewportSyncQueued, 0);
             if (_disposed || !_started || !_isTabActive) return;
+            if (_initialContentReady && WorkspaceLoadingOverlay.Visibility == Visibility.Visible)
+            {
+                SetWorkspaceLoadingOverlay(false);
+            }
             var vp = _renderThread.LatestViewport;
             SyncCanvasScrollBars(vp);
             SyncHeaderIndicatorsIfChanged(vp);
@@ -2099,6 +2159,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _lastDisplayedZoomPct = zoomPct;
         _lastDisplayedCanvasMode = _document.CanvasMode;
         _activePageIndex = currentPage;
+        UpdateSidebarSelectionHighlight(currentPage);
 
         TxtPageIndicator.Text = _document.CanvasMode == CanvasMode.InfiniteCanvas
             ? "Infinite"
@@ -3693,6 +3754,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         int totalPages = Math.Max(1, _document.Pages.Count);
         int currentPage = Math.Clamp(t.ActivePageIndex, 0, totalPages - 1);
         _activePageIndex = currentPage;
+        UpdateSidebarSelectionHighlight(currentPage);
 
         TxtPageIndicator.Text = _document.CanvasMode == CanvasMode.InfiniteCanvas
             ? "Infinite"
@@ -3734,7 +3796,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         FlushPersistence();
         bool horiz = TglScrollDirection.IsChecked == true;
         _document.ScrollDirection = horiz ? ScrollDirection.Horizontal : ScrollDirection.Vertical;
-        TglScrollDirection.Content = horiz ? "Scroll: Horizontal" : "Scroll: Vertical";
+        TxtScrollDirectionLabel.Text = horiz ? "Scroll: Horizontal" : "Scroll: Vertical";
         _store.SetNotebookScrollDirection(_document.Id, _document.ScrollDirection);
         ReloadPagesFromStore();
     }
@@ -3746,9 +3808,19 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         _renderThread.Commands.TryWrite(new SetCanvasModeCmd(mode));
     }
 
+    private void OnMoreReadOnlyClick(object sender, RoutedEventArgs e)
+    {
+        TglReadOnly.IsChecked = TglMoreReadOnly.IsChecked;
+        OnToggleReadOnlyClick(sender, e);
+    }
+
     private void OnToggleReadOnlyClick(object sender, RoutedEventArgs e)
     {
         bool readOnly = TglReadOnly.IsChecked == true;
+        if (TglMoreReadOnly != null && TglMoreReadOnly.IsChecked != readOnly)
+        {
+            TglMoreReadOnly.IsChecked = readOnly;
+        }
         bool editable = !readOnly;
         EditingToolsPanel.Visibility = readOnly ? Visibility.Collapsed : Visibility.Visible;
         SecondaryEditingToolsPanel.Visibility = readOnly ? Visibility.Collapsed : Visibility.Visible;
@@ -3758,6 +3830,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         BtnElements.IsEnabled = editable;
         BtnPinFavoritePen.IsEnabled = editable && _settings.FavoritePenSlots.Count < AppSettings.MaxFavoritePenSlots;
         CmbPageTemplate.IsEnabled = editable;
+        BtnMoreClearPage.IsEnabled = editable;
         CtxPaste.IsEnabled = editable;
         CtxInsertImage.IsEnabled = editable;
         CtxAddTextBox.IsEnabled = editable;
@@ -4002,6 +4075,8 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
         _sidebarDirty = false;
         SidebarItemsHost.Children.Clear();
+        _sidebarPageCards.Clear();
+        _highlightedSidebarPageIndex = -1;
         PageActionsBar.Visibility = _sidebarTab == SidebarTab.Pages ? Visibility.Visible : Visibility.Collapsed;
 
         var activeBg = ThemeHelper.GetBrush(this, "AppAccentSoftBgBrush");
@@ -4017,12 +4092,15 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
 
         if (_sidebarTab == SidebarTab.Pages)
         {
-            // Cap rendered thumbnail cards to keep 300-page PDF sidebar snappy
-            int limit = Math.Min(_document.Pages.Count, 60);
+            int limit = Math.Min(_document.Pages.Count, 300);
             for (int i = 0; i < limit; i++)
             {
-                SidebarItemsHost.Children.Add(BuildPageThumbnailCard(_document.Pages[i]));
+                var p = _document.Pages[i];
+                var card = BuildPageThumbnailCard(p);
+                _sidebarPageCards[p.PageIndex] = card;
+                SidebarItemsHost.Children.Add(card);
             }
+            _highlightedSidebarPageIndex = _activePageIndex;
             if (_document.Pages.Count > limit)
             {
                 SidebarItemsHost.Children.Add(new TextBlock
@@ -4053,8 +4131,11 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             {
                 foreach (var p in bookmarked)
                 {
-                    SidebarItemsHost.Children.Add(BuildPageThumbnailCard(p));
+                    var card = BuildPageThumbnailCard(p);
+                    _sidebarPageCards[p.PageIndex] = card;
+                    SidebarItemsHost.Children.Add(card);
                 }
+                _highlightedSidebarPageIndex = _activePageIndex;
             }
         }
         else
@@ -4075,6 +4156,30 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
                 AppendOutlineItems(_pdfOutlines, depth: 0);
             }
         }
+    }
+
+    private void UpdateSidebarSelectionHighlight(int newPageIndex)
+    {
+        if (PageSidebar.Visibility != Visibility.Visible || _sidebarPageCards.Count == 0) return;
+        if (_highlightedSidebarPageIndex == newPageIndex) return;
+
+        if (_sidebarPageCards.TryGetValue(_highlightedSidebarPageIndex, out var prevCard))
+        {
+            ApplySidebarCardSelectionVisual(prevCard, isCurrent: false);
+        }
+        if (_sidebarPageCards.TryGetValue(newPageIndex, out var nextCard))
+        {
+            ApplySidebarCardSelectionVisual(nextCard, isCurrent: true);
+        }
+        _highlightedSidebarPageIndex = newPageIndex;
+    }
+
+    private void ApplySidebarCardSelectionVisual(Border card, bool isCurrent)
+    {
+        card.Background = ThemeHelper.GetBrush(this, isCurrent ? "AppAccentSoftBgBrush" : "AppSurfaceElevatedBrush");
+        card.BorderBrush = isCurrent
+            ? ThemeHelper.GetBrush(this, "AppAccentBrush")
+            : new SolidColorBrush(Colors.Transparent);
     }
 
     private void AppendOutlineItems(IReadOnlyList<PdfOutlineItem> items, int depth)
@@ -4119,8 +4224,10 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             CornerRadius = new CornerRadius(12),
             Padding = new Thickness(8),
             Background = ThemeHelper.GetBrush(this, isCurrent ? "AppAccentSoftBgBrush" : "AppSurfaceElevatedBrush"),
-            BorderBrush = ThemeHelper.GetBrush(this, isCurrent ? "AppAccentBrush" : "AppBorderHairlineBrush"),
-            BorderThickness = new Thickness(isCurrent ? 2 : 1)
+            BorderBrush = isCurrent
+                ? ThemeHelper.GetBrush(this, "AppAccentBrush")
+                : new SolidColorBrush(Colors.Transparent),
+            BorderThickness = new Thickness(2)
         };
 
         var stack = new StackPanel { Spacing = 8 };
@@ -4143,9 +4250,10 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         };
         thumb.Tapped += (_, _) =>
         {
-            _activePageIndex = page.PageIndex;
-            _renderThread.Commands.TryWrite(new NavigateToPageCmd(page.PageIndex));
-            RebuildSidebar();
+            int targetPage = page.PageIndex;
+            _activePageIndex = targetPage;
+            _renderThread.Commands.TryWrite(new NavigateToPageCmd(targetPage));
+            UpdateSidebarSelectionHighlight(targetPage);
         };
         stack.Children.Add(thumb);
 

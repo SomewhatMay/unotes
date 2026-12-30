@@ -55,6 +55,7 @@ public sealed class AppSettings
 
     public AppThemeMode ThemeMode { get; set; } = AppThemeMode.System;
     public bool AllowWritingOutsidePageBounds { get; set; } = false;
+    public bool SingleFingerTouchScroll { get; set; } = true;
     public PenButtonAction PenButton1Action { get; set; } = PenButtonAction.Lasso;
     public PenButtonAction PenButton2Action { get; set; } = PenButtonAction.Eraser;
     public double StabilizationStrength { get; set; } = 0.35;
@@ -218,6 +219,7 @@ public sealed class AppSettings
     {
         ThemeMode = ThemeMode,
         AllowWritingOutsidePageBounds = AllowWritingOutsidePageBounds,
+        SingleFingerTouchScroll = SingleFingerTouchScroll,
         PenButton1Action = PenButton1Action,
         PenButton2Action = PenButton2Action,
         StabilizationStrength = StabilizationStrength,

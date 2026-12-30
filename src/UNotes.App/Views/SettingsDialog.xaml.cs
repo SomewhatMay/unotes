@@ -101,6 +101,7 @@ public sealed partial class SettingsDialog : ContentDialog
     private void ApplySettingsToControls(AppSettings settings)
     {
         CmbThemeMode.SelectedIndex = Math.Max(0, Array.IndexOf(ThemeModes, settings.ThemeMode));
+        TglSingleFingerTouchScroll.IsOn = settings.SingleFingerTouchScroll;
         TglAllowOutsidePageBounds.IsOn = settings.AllowWritingOutsidePageBounds;
         CmbPenButton1.SelectedIndex = Math.Max(0, Array.IndexOf(PenActions, settings.PenButton1Action));
         CmbPenButton2.SelectedIndex = Math.Max(0, Array.IndexOf(PenActions, settings.PenButton2Action));
@@ -119,6 +120,7 @@ public sealed partial class SettingsDialog : ContentDialog
     {
         var defaults = new AppSettings();
         _workingCopy.ThemeMode = defaults.ThemeMode;
+        _workingCopy.SingleFingerTouchScroll = defaults.SingleFingerTouchScroll;
         _workingCopy.AllowWritingOutsidePageBounds = defaults.AllowWritingOutsidePageBounds;
         _workingCopy.PenButton1Action = defaults.PenButton1Action;
         _workingCopy.PenButton2Action = defaults.PenButton2Action;
@@ -231,6 +233,7 @@ public sealed partial class SettingsDialog : ContentDialog
     {
         _workingCopy.UpdateChannel = SelectedChannel;
         _workingCopy.ThemeMode = ThemeModes[Math.Clamp(CmbThemeMode.SelectedIndex, 0, ThemeModes.Length - 1)];
+        _workingCopy.SingleFingerTouchScroll = TglSingleFingerTouchScroll.IsOn;
         _workingCopy.AllowWritingOutsidePageBounds = TglAllowOutsidePageBounds.IsOn;
         _workingCopy.PenButton1Action = PenActions[Math.Clamp(CmbPenButton1.SelectedIndex, 0, PenActions.Length - 1)];
         _workingCopy.PenButton2Action = PenActions[Math.Clamp(CmbPenButton2.SelectedIndex, 0, PenActions.Length - 1)];
