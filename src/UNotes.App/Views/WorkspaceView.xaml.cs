@@ -18,6 +18,7 @@ using UNotes.App.Services;
 using UNotes.Core.Benchmarks;
 using UNotes.Core.Geometry;
 using UNotes.Core.Model;
+using UNotes.Core.Packaging;
 using UNotes.Core.Pdf;
 using UNotes.Core.Settings;
 using UNotes.Core.Storage;
@@ -1055,7 +1056,7 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
             // Phase 3 Pro Features AutomationIds
             TglRuler, BtnElements, BtnSaveElement, BtnSplitView, BtnFavoritePenSlot0,
             // Phase 4 UI Overhaul AutomationIds
-            TglExpandTools
+            TglExpandTools, BtnExportUnotes
         };
         return expectedIds
             .Select(AutomationProperties.GetAutomationId)
@@ -3847,6 +3848,52 @@ public sealed partial class WorkspaceView : UserControl, IDisposable
         TglTelemetryHud.IsChecked = true;
         SyncHudTimerState();
         TelemetryText.Text = $"Exported vector PDF ({exportPages.Count}p): {outPath}";
+    }
+
+    private async void OnExportUnotesClick(object sender, RoutedEventArgs e)
+    {
+        if (App.MainWindowInstance == null) return;
+
+        // Ensure all pending ink/object writes are committed to SQLite before packaging.
+        FlushPersistence();
+
+        var invalid = Path.GetInvalidFileNameChars();
+        var cleaned = new string((_document.Title ?? "Notebook")
+            .Select(c => Array.IndexOf(invalid, c) >= 0 ? '_' : c)
+            .ToArray()).Trim();
+
+        var picker = new Windows.Storage.Pickers.FileSavePicker
+        {
+            SuggestedFileName = string.IsNullOrWhiteSpace(cleaned) ? "Notebook" : cleaned
+        };
+        picker.FileTypeChoices.Add("uNotes Notebook", new List<string> { ".unotes" });
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindowInstance);
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
+
+        var file = await picker.PickSaveFileAsync();
+        if (file == null) return;
+
+        try
+        {
+            var result = await Task.Run(() => UnotesPackageService.ExportNotebook(_store, _document.Id, file.Path));
+            double kb = result.FileSizeBytes / 1024.0;
+            string sizeLabel = kb >= 1024.0 ? $"{kb / 1024.0:F2} MB" : $"{kb:F1} KB";
+            TelemetryText.Text = $"Exported .unotes ({result.PageCount}p, {sizeLabel}): {result.OutputPath}";
+        }
+        catch (Exception ex)
+        {
+            if (XamlRoot != null)
+            {
+                var dlg = new ContentDialog
+                {
+                    Title = "Unable to Export .unotes File",
+                    Content = new TextBlock { Text = ex.Message, TextWrapping = TextWrapping.Wrap },
+                    CloseButtonText = "OK"
+                };
+                ThemeHelper.StyleDialog(dlg, this);
+                await dlg.ShowAsync();
+            }
+        }
     }
 
     private void OnToggleIndependentInputClick(object sender, RoutedEventArgs e) =>

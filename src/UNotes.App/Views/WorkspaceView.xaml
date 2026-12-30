@@ -777,6 +777,12 @@
                                             HorizontalAlignment="Stretch"
                                             Click="OnExportPdfClick" />
                                         <Button
+                                            x:Name="BtnExportUnotes"
+                                            AutomationProperties.AutomationId="BtnExportUnotes"
+                                            Content="Export as .unotes..."
+                                            HorizontalAlignment="Stretch"
+                                            Click="OnExportUnotesClick" />
+                                        <Button
                                             x:Name="BtnWorkspaceSettings"
                                             AutomationProperties.AutomationId="BtnWorkspaceSettings"
                                             HorizontalAlignment="Stretch"
