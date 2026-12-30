@@ -47,12 +47,11 @@ public sealed partial class SettingsDialog : ContentDialog
         {
             CmbUpdateChannel.Items.Add(channel switch
             {
-                UpdateChannel.Beta => "Beta (Early access)",
                 UpdateChannel.Nightly => "Nightly (Latest changes)",
                 _ => "Stable (Recommended)"
             });
         }
-        CmbUpdateChannel.SelectedIndex = Array.IndexOf(Channels, current.UpdateChannel ?? AppUpdateService.BuildChannel);
+        CmbUpdateChannel.SelectedIndex = Math.Max(0, Array.IndexOf(Channels, current.UpdateChannel ?? AppUpdateService.BuildChannel));
         UpdateChannelHint();
         _channelReady = true;
 
@@ -204,7 +203,6 @@ public sealed partial class SettingsDialog : ContentDialog
 
     private void UpdateChannelHint() => TxtChannelHint.Text = SelectedChannel switch
     {
-        UpdateChannel.Beta => "Finished features, still being tested. Your library is backed up before each install.",
         UpdateChannel.Nightly => "Built automatically from the newest code and may break. Your library is backed up before each install.",
         _ => "Tested releases only."
     };

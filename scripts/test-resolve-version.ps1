@@ -13,12 +13,8 @@ $shipped = @("v1.0.0", "v1.0.1", "v1.0.2")
 Assert-Version "1.0.0" stable @() "1.0.0"
 Assert-Version "1.0.3" stable $shipped
 Assert-Version "1.0.11" stable @("v1.0.9", "v1.0.10")
-Assert-Version "1.0.3-beta.1" beta $shipped
-Assert-Version "1.0.3-beta.11" beta ($shipped + "v1.0.3-beta.2" + "v1.0.3-beta.10")
-Assert-Version "1.0.3" stable ($shipped + "v1.0.3-beta.2")
-Assert-Version "1.0.4-beta.1" beta ($shipped + "v1.0.3-beta.2" + "v1.0.3")
-Assert-Version "1.1.0-beta.1" beta $shipped "1.1.0"
-Assert-Version "1.1.0-nightly.20261228.7" nightly ($shipped + "v1.1.0-beta.1")
+Assert-Version "1.1.0" stable $shipped "1.1.0"
 Assert-Version "1.0.3-nightly.20261228.7" nightly ($shipped + "v1.0.3-nightly.20261227.6")
+Assert-Version "1.1.0-nightly.20261228.7" nightly $shipped "1.1.0"
 
 if ($failed) { throw "$failed version check(s) failed." }

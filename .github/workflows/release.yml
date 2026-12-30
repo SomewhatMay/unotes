@@ -1,7 +1,7 @@
 name: Release
 
 # Nightly: every night, when master has changed since the last release.
-# Beta and stable: Actions > Release > Run workflow, then pick the channel.
+# Stable (or manual nightly): Actions > Release > Run workflow, then pick the channel.
 on:
   schedule:
     - cron: '0 8 * * *'
@@ -12,7 +12,7 @@ on:
         required: true
         default: nightly
         type: choice
-        options: [nightly, beta, stable]
+        options: [nightly, stable]
 
 permissions:
   contents: write

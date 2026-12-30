@@ -7,7 +7,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet("stable", "beta", "nightly")]
+    [ValidateSet("stable", "nightly")]
     [string]$Channel = "stable",
 
     # Defaults to the channel's next version (see resolve-version.ps1).
@@ -30,7 +30,6 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
 # The app reads its channel from the version label, so a mismatch would strand users on the wrong feed.
 $pattern = switch ($Channel) {
     "stable"  { '^\d+\.\d+\.\d+$' }
-    "beta"    { '^\d+\.\d+\.\d+-beta\.\d+$' }
     "nightly" { '^\d+\.\d+\.\d+-nightly\.\d+\.\d+$' }
 }
 if ($Version -notmatch $pattern) { throw "Version '$Version' is not a valid $Channel version." }
@@ -104,7 +103,7 @@ if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTE
 
 # uNotes only reads the 10 newest releases when it checks for updates. Old pre-releases must
 # go, or they would push the stable release out of that window and stable users would stop updating.
-$keep = @{ nightly = 2; beta = 4 }
+$keep = @{ nightly = 2 }
 $releasesAfterCreate = @($allReleases) + @([pscustomobject]@{
     tagName      = $tag
     isPrerelease = ($Channel -ne "stable")
@@ -120,10 +119,7 @@ foreach ($label in $keep.Keys) {
     foreach ($old in $stale) {
         if (-not $old) { continue }
         Write-Host "==> Removing superseded $old"
-        # Beta tags stay, because the next beta number is counted from them.
-        $deleteArgs = @("release", "delete", $old, "--yes")
-        if ($label -eq "nightly") { $deleteArgs += "--cleanup-tag" }
-        & gh @deleteArgs
+        & gh release delete $old --yes --cleanup-tag
         if ($LASTEXITCODE -ne 0) { Write-Warning "Could not remove $old" }
     }
 }

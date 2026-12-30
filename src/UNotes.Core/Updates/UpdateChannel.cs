@@ -4,13 +4,12 @@ namespace UNotes.Core.Updates;
 public enum UpdateChannel : byte
 {
     Stable = 0,
-    Beta = 1,
     Nightly = 2
 }
 
 /// <summary>
-/// Channel rules shared by the updater and Settings. Every channel also receives builds from the
-/// more stable ones, so a beta tester moves on to the stable release that supersedes their beta.
+/// Channel rules shared by the updater and Settings. Nightly also receives stable releases
+/// that supersede it.
 /// </summary>
 public static class UpdateChannels
 {
@@ -20,7 +19,6 @@ public static class UpdateChannels
     /// </summary>
     public static string FeedName(this UpdateChannel channel) => channel switch
     {
-        UpdateChannel.Beta => "beta",
         UpdateChannel.Nightly => "nightly",
         _ => "win"
     };
@@ -32,11 +30,7 @@ public static class UpdateChannels
     public static UpdateChannel FromVersion(string? version)
     {
         string core = (version ?? "").Split('+')[0];
-        int dash = core.IndexOf('-');
-        if (dash < 0) return UpdateChannel.Stable;
-        return core[(dash + 1)..].StartsWith("nightly", StringComparison.OrdinalIgnoreCase)
-            ? UpdateChannel.Nightly
-            : UpdateChannel.Beta;
+        return core.IndexOf('-') < 0 ? UpdateChannel.Stable : UpdateChannel.Nightly;
     }
 
     /// <summary>
