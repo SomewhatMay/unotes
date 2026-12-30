@@ -3,7 +3,8 @@
     x:Class="UNotes.App.Views.WorkspaceView"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:canvas="using:Microsoft.Graphics.Canvas.UI.Xaml">
+    xmlns:canvas="using:Microsoft.Graphics.Canvas.UI.Xaml"
+    xmlns:views="using:UNotes.App.Views">
 
     <Grid Background="{ThemeResource AppCanvasBackdropBrush}">
         <Grid.ColumnDefinitions>
@@ -11,13 +12,14 @@
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
 
-        <!-- Collapsible Left Sidebar: Page Thumbnails / Outlines / Bookmarks -->
+        <!-- Collapsible Left Sidebar in dedicated Column 0 (never overlaps MainCanvasPanel independent input) -->
         <Border
             x:Name="PageSidebar"
             Grid.Column="0"
             AutomationProperties.AutomationId="PageSidebar"
             Visibility="Collapsed"
-            Width="256"
+            VerticalAlignment="Stretch"
+            Width="248"
             Background="{ThemeResource AppSidebarBgBrush}"
             BorderBrush="{ThemeResource AppBorderHairlineBrush}"
             BorderThickness="0,0,1,0">
@@ -29,7 +31,7 @@
                 </Grid.RowDefinitions>
 
                 <!-- Sidebar Section Switcher -->
-                <Grid Grid.Row="0" Padding="12,12,12,8">
+                <Grid Grid.Row="0" Padding="10,10,10,8">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="*" />
@@ -41,7 +43,7 @@
                 </Grid>
 
                 <!-- Page Quick Actions -->
-                <StackPanel x:Name="PageActionsBar" Grid.Row="1" Orientation="Horizontal" Spacing="4" Padding="12,0,12,8">
+                <StackPanel x:Name="PageActionsBar" Grid.Row="1" Orientation="Horizontal" Spacing="4" Padding="10,0,10,8">
                     <Button x:Name="BtnAddPageAfter" AutomationProperties.AutomationId="BtnAddPageAfter" Padding="8,4" FontSize="12" CornerRadius="8" ToolTipService.ToolTip="Add Page">
                         <StackPanel Orientation="Horizontal" Spacing="4">
                             <FontIcon Glyph="&#xE710;" FontSize="11" />
@@ -59,15 +61,130 @@
                     <Button x:Name="BtnRotatePage" AutomationProperties.AutomationId="BtnRotatePage" Content="90°" Padding="8,4" FontSize="12" CornerRadius="8" ToolTipService.ToolTip="Rotate Current Page 90°" Click="OnRotateCurrentPageClick" />
                 </StackPanel>
 
-                <!-- Sidebar Scrollable List -->
-                <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" Padding="12,4,12,12">
-                    <StackPanel x:Name="SidebarItemsHost" Spacing="8" />
-                </ScrollViewer>
+                <!-- Virtualized Pages/Saved ListView, Outline ScrollViewer, and Empty State -->
+                <Grid Grid.Row="2">
+                    <ListView
+                        x:Name="SidebarPagesList"
+                        SelectionMode="None"
+                        IsItemClickEnabled="False"
+                        ShowsScrollingPlaceholders="False"
+                        Padding="10,4,10,12"
+                        ContainerContentChanging="OnSidebarListContainerContentChanging">
+                        <ListView.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <ItemsStackPanel Orientation="Vertical" />
+                            </ItemsPanelTemplate>
+                        </ListView.ItemsPanel>
+                        <ListView.ItemContainerStyle>
+                            <Style TargetType="ListViewItem">
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                <Setter Property="Padding" Value="0,0,0,8" />
+                                <Setter Property="MinHeight" Value="0" />
+                                <Setter Property="MinWidth" Value="0" />
+                            </Style>
+                        </ListView.ItemContainerStyle>
+                        <ListView.ItemTemplate>
+                            <DataTemplate x:DataType="views:SidebarPageItem">
+                                <Border
+                                    CornerRadius="10"
+                                    Padding="6"
+                                    Background="{x:Bind CardBackground, Mode=OneWay}"
+                                    BorderBrush="{x:Bind CardBorderBrush, Mode=OneWay}"
+                                    BorderThickness="2">
+                                    <StackPanel Spacing="6">
+                                        <Button
+                                            Click="OnSidebarPagePreviewClick"
+                                            Tag="{x:Bind PageIndex}"
+                                            HorizontalAlignment="Stretch"
+                                            HorizontalContentAlignment="Stretch"
+                                            VerticalContentAlignment="Stretch"
+                                            Padding="0"
+                                            Height="128"
+                                            CornerRadius="6"
+                                            BorderThickness="1"
+                                            BorderBrush="{ThemeResource AppBorderStrongBrush}"
+                                            Background="{x:Bind PaperBackgroundBrush}">
+                                            <Grid>
+                                                <Image
+                                                    Source="{x:Bind Thumbnail, Mode=OneWay}"
+                                                    Stretch="Uniform"
+                                                    HorizontalAlignment="Center"
+                                                    VerticalAlignment="Center" />
+                                                <TextBlock
+                                                    Text="{x:Bind PageNumberText}"
+                                                    Visibility="{x:Bind PlaceholderVisibility, Mode=OneWay}"
+                                                    FontSize="11"
+                                                    Opacity="0.45"
+                                                    HorizontalAlignment="Center"
+                                                    VerticalAlignment="Center" />
+                                            </Grid>
+                                        </Button>
+                                        <Grid>
+                                            <TextBlock
+                                                Text="{x:Bind PageNumberText}"
+                                                FontSize="12"
+                                                FontWeight="SemiBold"
+                                                Foreground="{ThemeResource AppTextPrimaryBrush}"
+                                                VerticalAlignment="Center" />
+                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="2">
+                                                <Button
+                                                    Content="{x:Bind BookmarkGlyph, Mode=OneWay}"
+                                                    Foreground="{x:Bind BookmarkForeground, Mode=OneWay}"
+                                                    Tag="{x:Bind PageId}"
+                                                    Width="24" Height="24" Padding="0" BorderThickness="0" Background="Transparent" FontSize="11"
+                                                    ToolTipService.ToolTip="Bookmark Page"
+                                                    Click="OnSidebarBookmarkPageClick" />
+                                                <Button
+                                                    Content="↑"
+                                                    Visibility="{x:Bind MoveUpVisibility}"
+                                                    Tag="{x:Bind PageId}"
+                                                    Width="24" Height="24" Padding="0" BorderThickness="0" Background="Transparent" FontSize="11"
+                                                    ToolTipService.ToolTip="Move Page Up"
+                                                    Click="OnSidebarMovePageUpClick" />
+                                                <Button
+                                                    Content="↓"
+                                                    Visibility="{x:Bind MoveDownVisibility}"
+                                                    Tag="{x:Bind PageId}"
+                                                    Width="24" Height="24" Padding="0" BorderThickness="0" Background="Transparent" FontSize="11"
+                                                    ToolTipService.ToolTip="Move Page Down"
+                                                    Click="OnSidebarMovePageDownClick" />
+                                                <Button
+                                                    Content="✕"
+                                                    Visibility="{x:Bind DeleteVisibility}"
+                                                    Tag="{x:Bind PageId}"
+                                                    Width="24" Height="24" Padding="0" BorderThickness="0" Background="Transparent" FontSize="11"
+                                                    Foreground="{ThemeResource AppDangerBrush}"
+                                                    ToolTipService.ToolTip="Delete Page"
+                                                    Click="OnSidebarDeletePageClick" />
+                                            </StackPanel>
+                                        </Grid>
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+
+                    <ScrollViewer
+                        x:Name="SidebarOutlineScrollViewer"
+                        Visibility="Collapsed"
+                        VerticalScrollBarVisibility="Auto"
+                        Padding="10,4,10,12">
+                        <StackPanel x:Name="SidebarOutlineHost" Spacing="6" />
+                    </ScrollViewer>
+
+                    <TextBlock
+                        x:Name="SidebarEmptyText"
+                        Visibility="Collapsed"
+                        TextWrapping="Wrap"
+                        FontSize="12"
+                        Foreground="{ThemeResource AppTextMutedBrush}"
+                        Margin="14,16,14,0" />
+                </Grid>
             </Grid>
         </Border>
 
-        <!-- Main Canvas Host -->
-        <Grid x:Name="CanvasHostGrid" Grid.Column="1">
+        <!-- Main Canvas Host in Column 1 (non-overlapping with PageSidebar) -->
+        <Grid x:Name="CanvasHostGrid" Grid.Column="1" Background="{ThemeResource AppCanvasBackdropBrush}">
             <!-- Full-bleed hardware-accelerated tiled ink canvas with right-click context menu -->
             <canvas:CanvasSwapChainPanel
                 x:Name="MainCanvasPanel"
@@ -700,9 +817,9 @@
                             CornerRadius="8"
                             BorderThickness="0"
                             Background="Transparent"
-                            ToolTipService.ToolTip="Split View (Open Two Documents Side-by-Side)"
+                            ToolTipService.ToolTip="Open Split View"
                             Click="OnSplitViewClick">
-                            <FontIcon Glyph="&#xE89F;" FontSize="14" Foreground="{ThemeResource AppTextSecondaryBrush}" />
+                            <FontIcon x:Name="SplitViewIcon" Glyph="&#xE89F;" FontSize="14" Foreground="{ThemeResource AppTextSecondaryBrush}" />
                         </Button>
 
                         <Button
@@ -745,69 +862,184 @@
                             <FontIcon Glyph="&#xE712;" FontSize="14" Foreground="{ThemeResource AppTextSecondaryBrush}" />
                             <Button.Flyout>
                                 <Flyout FlyoutPresenterStyle="{StaticResource UnifiedFlyoutPresenterStyle}">
-                                    <StackPanel Spacing="8" Width="240">
-                                        <TextBlock Text="Document &amp; View" FontWeight="SemiBold" FontSize="13" Foreground="{ThemeResource AppTextPrimaryBrush}" />
-                                        <ComboBox
-                                            x:Name="CmbPageTemplate"
-                                            Header="Paper Template"
-                                            HorizontalAlignment="Stretch"
-                                            SelectionChanged="OnPageTemplateSelectionChanged" />
-                                        <ToggleButton
-                                            x:Name="TglScrollDirection"
-                                            AutomationProperties.AutomationId="ToggleScrollDirection"
-                                            Content="Scroll: Vertical"
-                                            HorizontalAlignment="Stretch"
-                                            Click="OnToggleScrollDirectionClick" />
-                                        <ToggleButton
-                                            x:Name="TglCanvasMode"
-                                            AutomationProperties.AutomationId="ToggleCanvasMode"
-                                            Content="Infinite Canvas Mode"
-                                            HorizontalAlignment="Stretch"
-                                            Click="OnToggleCanvasModeClick" />
-                                        <Button
-                                            x:Name="BtnOpenPdf"
-                                            AutomationProperties.AutomationId="BtnOpenPdf"
-                                            Content="Open 300-Page PDF Fixture"
-                                            HorizontalAlignment="Stretch"
-                                            Click="OnOpenPdfClick" />
-                                        <Button
-                                            x:Name="BtnExportPdf"
-                                            AutomationProperties.AutomationId="BtnExportPdf"
-                                            Content="Export Annotated Vector PDF"
-                                            HorizontalAlignment="Stretch"
-                                            Click="OnExportPdfClick" />
-                                        <Button
-                                            x:Name="BtnWorkspaceSettings"
-                                            AutomationProperties.AutomationId="BtnWorkspaceSettings"
-                                            HorizontalAlignment="Stretch"
-                                            Click="OnWorkspaceSettingsClick">
-                                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                                <FontIcon Glyph="&#xE713;" FontSize="13" />
-                                                <TextBlock Text="Settings..." />
-                                            </StackPanel>
-                                        </Button>
-                                        <Border Height="1" Background="{ThemeResource AppBorderHairlineBrush}" Margin="0,4" />
-                                        <TextBlock Text="Engine &amp; Diagnostics" FontWeight="SemiBold" FontSize="13" Foreground="{ThemeResource AppTextPrimaryBrush}" />
-                                        <Button
-                                            x:Name="BtnLoad10k"
-                                            AutomationProperties.AutomationId="BtnLoad10k"
-                                            Content="Load 10k-Stroke Stress Fixture"
-                                            HorizontalAlignment="Stretch"
-                                            Click="OnLoad10kClick" />
-                                        <ToggleButton
-                                            x:Name="TglIndependentInput"
-                                            AutomationProperties.AutomationId="ToggleIndependentInput"
-                                            Content="Independent Input Thread"
-                                            IsChecked="True"
-                                            HorizontalAlignment="Stretch"
-                                            Click="OnToggleIndependentInputClick" />
-                                        <ToggleButton
-                                            x:Name="TglTelemetryHud"
-                                            AutomationProperties.AutomationId="ToggleTelemetryHud"
-                                            Content="Performance Telemetry HUD"
-                                            HorizontalAlignment="Stretch"
-                                            Click="OnToggleTelemetryHudClick" />
-                                    </StackPanel>
+                                    <ScrollViewer MaxHeight="520" VerticalScrollBarVisibility="Auto">
+                                        <StackPanel Spacing="6" Width="264">
+                                            <!-- Export & Share -->
+                                            <TextBlock Text="Export &amp; Share" FontWeight="SemiBold" FontSize="12" Foreground="{ThemeResource AppTextMutedBrush}" Margin="2,0,0,2" />
+                                            <Button
+                                                x:Name="BtnExportUnotes"
+                                                AutomationProperties.AutomationId="BtnExportUnotes"
+                                                HorizontalAlignment="Stretch"
+                                                HorizontalContentAlignment="Left"
+                                                CornerRadius="8"
+                                                Padding="10,7"
+                                                Click="OnExportUnotesClick">
+                                                <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                                    <FontIcon Glyph="&#xEDE1;" FontSize="13" />
+                                                    <TextBlock Text="Export as .unotes..." FontSize="13" />
+                                                </StackPanel>
+                                            </Button>
+                                            <Button
+                                                x:Name="BtnExportPdf"
+                                                AutomationProperties.AutomationId="BtnExportPdf"
+                                                HorizontalAlignment="Stretch"
+                                                HorizontalContentAlignment="Left"
+                                                CornerRadius="8"
+                                                Padding="10,7"
+                                                Click="OnExportPdfClick">
+                                                <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                                    <FontIcon Glyph="&#xEA90;" FontSize="13" />
+                                                    <TextBlock Text="Export Annotated Vector PDF" FontSize="13" />
+                                                </StackPanel>
+                                            </Button>
+
+                                            <Border Height="1" Background="{ThemeResource AppBorderHairlineBrush}" Margin="0,4" />
+
+                                            <!-- Canvas & View -->
+                                            <TextBlock Text="Canvas &amp; View" FontWeight="SemiBold" FontSize="12" Foreground="{ThemeResource AppTextMutedBrush}" Margin="2,0,0,2" />
+                                            <ComboBox
+                                                x:Name="CmbPageTemplate"
+                                                Header="Paper Template"
+                                                HorizontalAlignment="Stretch"
+                                                Margin="0,0,0,2"
+                                                SelectionChanged="OnPageTemplateSelectionChanged" />
+                                            <ToggleButton
+                                                x:Name="TglCanvasMode"
+                                                AutomationProperties.AutomationId="ToggleCanvasMode"
+                                                HorizontalAlignment="Stretch"
+                                                HorizontalContentAlignment="Left"
+                                                CornerRadius="8"
+                                                Padding="10,7"
+                                                Click="OnToggleCanvasModeClick">
+                                                <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                                    <FontIcon Glyph="&#xE740;" FontSize="13" />
+                                                    <TextBlock Text="Infinite Canvas Mode" FontSize="13" />
+                                                </StackPanel>
+                                            </ToggleButton>
+                                            <ToggleButton
+                                                x:Name="TglScrollDirection"
+                                                AutomationProperties.AutomationId="ToggleScrollDirection"
+                                                HorizontalAlignment="Stretch"
+                                                HorizontalContentAlignment="Left"
+                                                CornerRadius="8"
+                                                Padding="10,7"
+                                                Click="OnToggleScrollDirectionClick">
+                                                <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                                    <FontIcon Glyph="&#xE74B;" FontSize="13" />
+                                                    <TextBlock x:Name="TxtScrollDirectionLabel" Text="Scroll: Vertical" FontSize="13" />
+                                                </StackPanel>
+                                            </ToggleButton>
+                                            <ToggleButton
+                                                x:Name="TglMoreReadOnly"
+                                                HorizontalAlignment="Stretch"
+                                                HorizontalContentAlignment="Left"
+                                                CornerRadius="8"
+                                                Padding="10,7"
+                                                Click="OnMoreReadOnlyClick">
+                                                <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                                    <FontIcon Glyph="&#xE736;" FontSize="13" />
+                                                    <TextBlock Text="Read-Only Mode" FontSize="13" />
+                                                </StackPanel>
+                                            </ToggleButton>
+                                            <Button
+                                                x:Name="BtnOpenPdf"
+                                                AutomationProperties.AutomationId="BtnOpenPdf"
+                                                HorizontalAlignment="Stretch"
+                                                HorizontalContentAlignment="Left"
+                                                CornerRadius="8"
+                                                Padding="10,7"
+                                                Click="OnOpenPdfClick">
+                                                <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                                    <FontIcon Glyph="&#xE8E5;" FontSize="13" />
+                                                    <TextBlock Text="Open PDF..." FontSize="13" />
+                                                </StackPanel>
+                                            </Button>
+                                            <Button
+                                                x:Name="BtnMoreClearPage"
+                                                HorizontalAlignment="Stretch"
+                                                HorizontalContentAlignment="Left"
+                                                CornerRadius="8"
+                                                Padding="10,7"
+                                                Foreground="{ThemeResource AppDangerBrush}"
+                                                Click="OnClearPageClick">
+                                                <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                                    <FontIcon Glyph="&#xE74D;" FontSize="13" />
+                                                    <TextBlock Text="Clear Page" FontSize="13" />
+                                                </StackPanel>
+                                            </Button>
+
+                                            <Border Height="1" Background="{ThemeResource AppBorderHairlineBrush}" Margin="0,4" />
+
+                                            <!-- Settings -->
+                                            <TextBlock Text="Settings" FontWeight="SemiBold" FontSize="12" Foreground="{ThemeResource AppTextMutedBrush}" Margin="2,0,0,2" />
+                                            <Button
+                                                x:Name="BtnWorkspaceSettings"
+                                                AutomationProperties.AutomationId="BtnWorkspaceSettings"
+                                                HorizontalAlignment="Stretch"
+                                                HorizontalContentAlignment="Left"
+                                                CornerRadius="8"
+                                                Padding="10,7"
+                                                Click="OnWorkspaceSettingsClick">
+                                                <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                                    <FontIcon Glyph="&#xE713;" FontSize="13" />
+                                                    <TextBlock Text="Workspace Settings..." FontSize="13" />
+                                                </StackPanel>
+                                            </Button>
+
+                                            <Border Height="1" Background="{ThemeResource AppBorderHairlineBrush}" Margin="0,4" />
+
+                                            <!-- Diagnostics & Developer (collapsed by default) -->
+                                            <Expander
+                                                Header="Diagnostics"
+                                                IsExpanded="False"
+                                                HorizontalAlignment="Stretch"
+                                                HorizontalContentAlignment="Stretch"
+                                                Padding="8">
+                                                <StackPanel Spacing="6">
+                                                    <Button
+                                                        x:Name="BtnLoad10k"
+                                                        AutomationProperties.AutomationId="BtnLoad10k"
+                                                        HorizontalAlignment="Stretch"
+                                                        HorizontalContentAlignment="Left"
+                                                        CornerRadius="8"
+                                                        Padding="10,7"
+                                                        Click="OnLoad10kClick">
+                                                        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                                            <FontIcon Glyph="&#xE9D9;" FontSize="13" />
+                                                            <TextBlock Text="Load 10k Stress" FontSize="13" />
+                                                        </StackPanel>
+                                                    </Button>
+                                                    <ToggleButton
+                                                        x:Name="TglTelemetryHud"
+                                                        AutomationProperties.AutomationId="ToggleTelemetryHud"
+                                                        HorizontalAlignment="Stretch"
+                                                        HorizontalContentAlignment="Left"
+                                                        CornerRadius="8"
+                                                        Padding="10,7"
+                                                        Click="OnToggleTelemetryHudClick">
+                                                        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                                            <FontIcon Glyph="&#xE9D2;" FontSize="13" />
+                                                            <TextBlock Text="Toggle Telemetry HUD" FontSize="13" />
+                                                        </StackPanel>
+                                                    </ToggleButton>
+                                                    <ToggleButton
+                                                        x:Name="TglIndependentInput"
+                                                        AutomationProperties.AutomationId="ToggleIndependentInput"
+                                                        IsChecked="True"
+                                                        HorizontalAlignment="Stretch"
+                                                        HorizontalContentAlignment="Left"
+                                                        CornerRadius="8"
+                                                        Padding="10,7"
+                                                        Click="OnToggleIndependentInputClick">
+                                                        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                                            <FontIcon Glyph="&#xE950;" FontSize="13" />
+                                                            <TextBlock Text="Toggle Independent Input" FontSize="13" />
+                                                        </StackPanel>
+                                                    </ToggleButton>
+                                                </StackPanel>
+                                            </Expander>
+                                        </StackPanel>
+                                    </ScrollViewer>
                                 </Flyout>
                             </Button.Flyout>
                         </Button>
@@ -1086,6 +1318,39 @@
                         Margin="8,0,8,8" />
                 </Grid>
             </Border>
+
+            <!-- Branded Loading Overlay while notebook strokes/pages/PDF render first frame -->
+            <Grid
+                x:Name="WorkspaceLoadingOverlay"
+                Visibility="Collapsed"
+                Background="{ThemeResource AppCanvasBackdropBrush}"
+                IsHitTestVisible="True">
+                <Border
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    MinWidth="240"
+                    Padding="24,20"
+                    CornerRadius="16"
+                    Background="{ThemeResource AppSurfaceElevatedBrush}"
+                    BorderBrush="{ThemeResource AppCardBorderBrush}"
+                    BorderThickness="1">
+                    <StackPanel Spacing="12" HorizontalAlignment="Center">
+                        <ProgressRing
+                            x:Name="WorkspaceLoadingRing"
+                            Width="32"
+                            Height="32"
+                            IsActive="False"
+                            HorizontalAlignment="Center" />
+                        <TextBlock
+                            x:Name="WorkspaceLoadingText"
+                            Text="Opening notebook..."
+                            FontSize="14"
+                            FontWeight="SemiBold"
+                            Foreground="{ThemeResource AppTextPrimaryBrush}"
+                            HorizontalAlignment="Center" />
+                    </StackPanel>
+                </Border>
+            </Grid>
 
             <!-- Live Telemetry HUD (bottom left) -->
             <Border

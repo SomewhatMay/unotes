@@ -82,6 +82,17 @@
             <StackPanel Spacing="8">
                 <TextBlock Text="Canvas" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource AppTextPrimaryBrush}" />
                 <ToggleSwitch
+                    x:Name="TglSingleFingerTouchScroll"
+                    AutomationProperties.AutomationId="TglSingleFingerTouchScroll"
+                    Header="Single-finger touch scrolls &amp; navigates"
+                    OnContent="Touch pans &amp; scrolls"
+                    OffContent="Touch draws with finger" />
+                <TextBlock
+                    Text="When on, touch pans and scrolls while your pen writes; turn off to draw with a finger."
+                    FontSize="12"
+                    Foreground="{ThemeResource AppTextMutedBrush}"
+                    TextWrapping="Wrap" />
+                <ToggleSwitch
                     x:Name="TglAllowOutsidePageBounds"
                     Header="Allow writing outside page bounds"
                     OnContent="Allowed"
@@ -133,6 +144,11 @@
             <!-- Workspace Preferences -->
             <StackPanel Spacing="8">
                 <TextBlock Text="Workspace" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource AppTextPrimaryBrush}" />
+                <ComboBox
+                    x:Name="CmbSidebarOpenBehavior"
+                    AutomationProperties.AutomationId="CmbSidebarOpenBehavior"
+                    Header="Left sidebar on opening a note"
+                    HorizontalAlignment="Stretch" />
                 <ToggleSwitch
                     x:Name="TglDefaultZoomAutoAdvance"
                     Header="Zoom Window Auto-Advance"

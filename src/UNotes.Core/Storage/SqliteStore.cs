@@ -587,6 +587,7 @@ public sealed class SqliteStore : IDisposable
     private long _libraryVersion;
 
     public string DatabasePath { get; }
+    public string AssetsDirectory => Path.Combine(Path.GetDirectoryName(DatabasePath) ?? ".", "assets");
     public long LibraryVersion => Volatile.Read(ref _libraryVersion);
 
     private void BumpLibraryVersion() => Interlocked.Increment(ref _libraryVersion);
@@ -2269,19 +2270,60 @@ public sealed class SqliteStore : IDisposable
         public List<double[]>? HighlightRects { get; set; }
     }
 
-    public static string StoreImageAsset(string sourceFilePath, string assetsDirectory)
+    public string StoreAssetBytes(ReadOnlySpan<byte> bytes, string extension)
+        => StoreAssetBytes(bytes, extension, AssetsDirectory);
+
+    public static string StoreAssetBytes(ReadOnlySpan<byte> bytes, string extension, string assetsDirectory)
     {
         Directory.CreateDirectory(assetsDirectory);
-        byte[] bytes = File.ReadAllBytes(sourceFilePath);
         string hash = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
-        string ext = Path.GetExtension(sourceFilePath);
-        if (string.IsNullOrWhiteSpace(ext)) ext = ".png";
-        string destPath = Path.Combine(assetsDirectory, hash + ext.ToLowerInvariant());
+        string ext = NormalizeAssetExtension(extension);
+        string destPath = Path.Combine(assetsDirectory, hash + ext);
         if (!File.Exists(destPath))
         {
-            File.WriteAllBytes(destPath, bytes);
+            string tempPath = Path.Combine(assetsDirectory, $".{hash}-{Guid.NewGuid():N}.tmp");
+            try
+            {
+                using (var fs = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    fs.Write(bytes);
+                }
+                File.Move(tempPath, destPath, overwrite: false);
+            }
+            catch (IOException) when (File.Exists(destPath))
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+            }
+            catch
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                throw;
+            }
         }
         return destPath;
+    }
+
+    public static string StoreImageAsset(string sourceFilePath, string assetsDirectory)
+    {
+        byte[] bytes = File.ReadAllBytes(sourceFilePath);
+        string ext = Path.GetExtension(sourceFilePath);
+        if (string.IsNullOrWhiteSpace(ext)) ext = ".png";
+        return StoreAssetBytes(bytes, ext, assetsDirectory);
+    }
+
+    private static string NormalizeAssetExtension(string? ext)
+    {
+        if (string.IsNullOrWhiteSpace(ext)) return ".bin";
+        string trimmed = ext.Trim().ToLowerInvariant();
+        if (!trimmed.StartsWith('.')) trimmed = "." + trimmed;
+        if (trimmed.Length > 12) return ".bin";
+        for (int i = 1; i < trimmed.Length; i++)
+        {
+            char c = trimmed[i];
+            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')))
+                return ".bin";
+        }
+        return trimmed.Length > 1 ? trimmed : ".bin";
     }
 
     public void UpsertCanvasObject(Guid documentId, CanvasObject obj)

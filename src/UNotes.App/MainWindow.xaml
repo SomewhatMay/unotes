@@ -105,25 +105,7 @@
                         x:Name="SplitTitleBarFooter"
                         Background="Transparent"
                         HorizontalAlignment="Stretch"
-                        VerticalAlignment="Stretch">
-                        <Button
-                            x:Name="BtnCloseSplitView"
-                            AutomationProperties.AutomationId="BtnCloseSplitView"
-                            HorizontalAlignment="Right"
-                            VerticalAlignment="Center"
-                            Margin="4,0,8,0"
-                            Width="32"
-                            Height="28"
-                            Padding="0"
-                            CornerRadius="14"
-                            Background="Transparent"
-                            BorderThickness="0"
-                            Content="✕"
-                            FontSize="12"
-                            Foreground="{ThemeResource AppTextSecondaryBrush}"
-                            ToolTipService.ToolTip="Close Split View"
-                            Click="OnCloseSplitViewClick" />
-                    </Grid>
+                        VerticalAlignment="Stretch" />
                 </TabView.TabStripFooter>
                 <TabView.TabItems>
                     <TabViewItem
@@ -149,20 +131,38 @@
                                     FontWeight="SemiBold"
                                     Foreground="{ThemeResource AppTextPrimaryBrush}"
                                     VerticalAlignment="Center" />
-                                <Button
-                                    HorizontalAlignment="Right"
-                                    Style="{StaticResource AccentButtonStyle}"
-                                    BorderThickness="0"
-                                    CornerRadius="8"
-                                    Height="32"
-                                    Padding="12,0"
-                                    AutomationProperties.AutomationId="BtnSplitQuickNote"
-                                    Click="OnSplitChooserQuickNoteClick">
-                                    <StackPanel Orientation="Horizontal" Spacing="8">
-                                        <FontIcon Glyph="&#xE945;" FontSize="12" />
-                                        <TextBlock Text="QuickNote" FontSize="13" FontWeight="SemiBold" />
-                                    </StackPanel>
-                                </Button>
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" VerticalAlignment="Center">
+                                    <Button
+                                        x:Name="BtnCloseSplitView"
+                                        AutomationProperties.AutomationId="BtnCloseSplitView"
+                                        Background="{ThemeResource AppSurfaceElevatedBrush}"
+                                        BorderBrush="{ThemeResource AppCardBorderBrush}"
+                                        BorderThickness="1"
+                                        Foreground="{ThemeResource AppTextSecondaryBrush}"
+                                        CornerRadius="8"
+                                        Height="32"
+                                        Padding="10,0"
+                                        ToolTipService.ToolTip="Close Split View"
+                                        Click="OnCloseSplitViewClick">
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <FontIcon Glyph="&#xE711;" FontSize="11" />
+                                            <TextBlock Text="Close Split" FontSize="13" FontWeight="Medium" />
+                                        </StackPanel>
+                                    </Button>
+                                    <Button
+                                        Style="{StaticResource AccentButtonStyle}"
+                                        BorderThickness="0"
+                                        CornerRadius="8"
+                                        Height="32"
+                                        Padding="12,0"
+                                        AutomationProperties.AutomationId="BtnSplitQuickNote"
+                                        Click="OnSplitChooserQuickNoteClick">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <FontIcon Glyph="&#xE945;" FontSize="12" />
+                                            <TextBlock Text="QuickNote" FontSize="13" FontWeight="SemiBold" />
+                                        </StackPanel>
+                                    </Button>
+                                </StackPanel>
                             </Grid>
 
                             <TextBox

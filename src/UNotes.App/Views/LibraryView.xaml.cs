@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using UNotes.Core.Model;
+using UNotes.Core.Packaging;
 using UNotes.Core.Pdf;
 using UNotes.Core.Settings;
 using UNotes.Core.Storage;
@@ -575,6 +576,10 @@ public sealed partial class LibraryView : UserControl
             renameItem.Click += async (_, _) => await PromptRenameNotebookAsync(nb);
             menu.Items.Add(renameItem);
 
+            var exportItem = new MenuFlyoutItem { Text = "Export as .unotes..." };
+            exportItem.Click += async (_, _) => await ExportNotebookAsUnotesAsync(nb);
+            menu.Items.Add(exportItem);
+
             menu.Items.Add(new MenuFlyoutSeparator());
 
             var trashItem = new MenuFlyoutItem { Text = "Move to Trash" };
@@ -825,6 +830,98 @@ public sealed partial class LibraryView : UserControl
         Refresh();
         var pdfDocId = doc.Id;
         DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => OpenNotebookRequested?.Invoke(pdfDocId));
+    }
+
+    private async void OnImportUnotesClick(object sender, RoutedEventArgs e)
+    {
+        if (_store == null || _hostWindow == null) return;
+
+        var picker = new FileOpenPicker();
+        picker.FileTypeFilter.Add(".unotes");
+        var hwnd = WindowNative.GetWindowHandle(_hostWindow);
+        InitializeWithWindow.Initialize(picker, hwnd);
+
+        var file = await picker.PickSingleFileAsync();
+        if (file == null) return;
+
+        var folderId = _activeSection == LibrarySection.Documents ? _currentFolderId : null;
+        SetLoadingOverlay(true, "Importing note...");
+        try
+        {
+            var result = await Task.Run(() => UnotesPackageService.ImportNotebook(_store, file.Path, folderId));
+            Refresh(force: true);
+            var importedId = result.Notebook.Id;
+            DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => OpenNotebookRequested?.Invoke(importedId));
+        }
+        catch (Exception ex)
+        {
+            SetLoadingOverlay(false);
+            await ShowMessageDialogAsync("Unable to Import .unotes File", ex.Message);
+        }
+        finally
+        {
+            SetLoadingOverlay(false);
+        }
+    }
+
+    private void SetLoadingOverlay(bool visible, string? message = null)
+    {
+        if (!string.IsNullOrEmpty(message))
+        {
+            LibraryLoadingText.Text = message;
+        }
+        LibraryLoadingRing.IsActive = visible;
+        LibraryLoadingOverlay.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async Task ExportNotebookAsUnotesAsync(NotebookModel nb)
+    {
+        if (_store == null || _hostWindow == null) return;
+
+        var picker = new FileSavePicker
+        {
+            SuggestedFileName = SanitizeFileName(nb.Title)
+        };
+        picker.FileTypeChoices.Add("uNotes Notebook", new List<string> { ".unotes" });
+        var hwnd = WindowNative.GetWindowHandle(_hostWindow);
+        InitializeWithWindow.Initialize(picker, hwnd);
+
+        var file = await picker.PickSaveFileAsync();
+        if (file == null) return;
+
+        try
+        {
+            var result = await Task.Run(() => UnotesPackageService.ExportNotebook(_store, nb.Id, file.Path));
+            double kb = result.FileSizeBytes / 1024.0;
+            string sizeLabel = kb >= 1024.0 ? $"{kb / 1024.0:F2} MB" : $"{kb:F1} KB";
+            await ShowMessageDialogAsync(
+                "Export Complete",
+                $"Exported \"{nb.Title}\" ({result.PageCount} page{(result.PageCount == 1 ? "" : "s")}, {sizeLabel}) to:\n{result.OutputPath}");
+        }
+        catch (Exception ex)
+        {
+            await ShowMessageDialogAsync("Unable to Export .unotes File", ex.Message);
+        }
+    }
+
+    private async Task ShowMessageDialogAsync(string title, string message)
+    {
+        if (XamlRoot == null) return;
+        var dlg = new ContentDialog
+        {
+            Title = title,
+            Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap },
+            CloseButtonText = "OK"
+        };
+        ThemeHelper.StyleDialog(dlg, this);
+        await dlg.ShowAsync();
+    }
+
+    private static string SanitizeFileName(string name)
+    {
+        var invalid = Path.GetInvalidFileNameChars();
+        var cleaned = new string((name ?? "Notebook").Select(c => Array.IndexOf(invalid, c) >= 0 ? '_' : c).ToArray()).Trim();
+        return string.IsNullOrWhiteSpace(cleaned) ? "Notebook" : cleaned;
     }
 
     private async Task PromptRenameNotebookAsync(NotebookModel nb)

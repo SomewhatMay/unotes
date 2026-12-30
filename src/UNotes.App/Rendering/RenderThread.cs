@@ -3,7 +3,7 @@ using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Threading.Channels;
 using Microsoft.Graphics.Canvas;
-using UNotes.App.Input;
+using UNotes.Core.Input;
 using UNotes.Core.Benchmarks;
 using UNotes.Core.Camera;
 using UNotes.Core.Geometry;
@@ -1227,6 +1227,10 @@ public sealed class RenderThread : IDisposable
 
             case SetAllowWritingOutsidePageBoundsCmd allowCmd:
                 _allowWritingOutsidePageBounds = allowCmd.Allow;
+                break;
+
+            case SetSingleFingerTouchScrollCmd sfts:
+                _arbiter.SingleFingerTouchScroll = sfts.Enabled;
                 break;
 
             case FocusLostCmd:

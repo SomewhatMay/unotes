@@ -132,6 +132,7 @@ public sealed record ZoomByFactorCmd(double Factor) : RenderCmd;
 public sealed record SetCanvasBackdropColorCmd(uint Argb) : RenderCmd;
 public sealed record SetCameraWorldPosCmd(double? WorldX, double? WorldY, long Generation = 0) : RenderCmd;
 public sealed record SetAllowWritingOutsidePageBoundsCmd(bool Allow) : RenderCmd;
+public sealed record SetSingleFingerTouchScrollCmd(bool Enabled) : RenderCmd;
 public sealed record FocusLostCmd : RenderCmd;
 public sealed record SimulateDeviceLostCmd(TaskCompletionSource<(bool Succeeded, double ElapsedMs)> Completion) : RenderCmd;
 public sealed record SnapshotDocumentCmd(TaskCompletionSource<IReadOnlyList<Stroke>> Completion) : RenderCmd;

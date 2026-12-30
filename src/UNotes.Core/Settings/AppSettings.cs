@@ -21,6 +21,13 @@ public enum PenButtonAction : byte
     Pan = 4
 }
 
+public enum SidebarOpenBehavior : byte
+{
+    RememberLast = 0,
+    AlwaysOpen = 1,
+    AlwaysClosed = 2
+}
+
 public sealed class FavoritePenSlot
 {
     public string Name { get; set; } = "Black Fountain 2.6";
@@ -55,6 +62,7 @@ public sealed class AppSettings
 
     public AppThemeMode ThemeMode { get; set; } = AppThemeMode.System;
     public bool AllowWritingOutsidePageBounds { get; set; } = false;
+    public bool SingleFingerTouchScroll { get; set; } = true;
     public PenButtonAction PenButton1Action { get; set; } = PenButtonAction.Lasso;
     public PenButtonAction PenButton2Action { get; set; } = PenButtonAction.Eraser;
     public double StabilizationStrength { get; set; } = 0.35;
@@ -66,6 +74,8 @@ public sealed class AppSettings
     public CanvasMode DefaultCanvasMode { get; set; } = CanvasMode.FixedPages;
     public bool DefaultZoomAutoAdvance { get; set; } = true;
     public bool ShowTelemetryHudByDefault { get; set; }
+    public SidebarOpenBehavior SidebarOpenBehavior { get; set; } = SidebarOpenBehavior.RememberLast;
+    public bool LastSidebarOpen { get; set; } = false;
 
     /// <summary>Null until chosen; the app then follows the channel its installed build came from.</summary>
     public UpdateChannel? UpdateChannel { get; set; }
@@ -218,6 +228,7 @@ public sealed class AppSettings
     {
         ThemeMode = ThemeMode,
         AllowWritingOutsidePageBounds = AllowWritingOutsidePageBounds,
+        SingleFingerTouchScroll = SingleFingerTouchScroll,
         PenButton1Action = PenButton1Action,
         PenButton2Action = PenButton2Action,
         StabilizationStrength = StabilizationStrength,
@@ -229,6 +240,8 @@ public sealed class AppSettings
         DefaultCanvasMode = DefaultCanvasMode,
         DefaultZoomAutoAdvance = DefaultZoomAutoAdvance,
         ShowTelemetryHudByDefault = ShowTelemetryHudByDefault,
+        SidebarOpenBehavior = SidebarOpenBehavior,
+        LastSidebarOpen = LastSidebarOpen,
         UpdateChannel = UpdateChannel
     };
 }

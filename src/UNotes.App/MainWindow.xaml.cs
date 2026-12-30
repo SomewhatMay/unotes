@@ -884,6 +884,7 @@ public sealed partial class MainWindow : Window
             if (tab.Content is WorkspaceView ws)
             {
                 ws.SetTabActive(ReferenceEquals(ws, activeMainWs));
+                ws.SetSplitViewActive(splitVisible);
             }
         }
 
@@ -892,6 +893,7 @@ public sealed partial class MainWindow : Window
             if (tab.Content is WorkspaceView ws)
             {
                 ws.SetTabActive(ReferenceEquals(ws, activeSplitWs));
+                ws.SetSplitViewActive(splitVisible);
             }
         }
     }

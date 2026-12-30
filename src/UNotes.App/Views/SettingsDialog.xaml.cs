@@ -16,6 +16,7 @@ public sealed partial class SettingsDialog : ContentDialog
     private static readonly PaperTemplate[] PaperTemplates = Enum.GetValues<PaperTemplate>();
     private static readonly PaperColor[] PaperColors = Enum.GetValues<PaperColor>();
     private static readonly PageSize[] PageSizes = Enum.GetValues<PageSize>();
+    private static readonly SidebarOpenBehavior[] SidebarBehaviors = Enum.GetValues<SidebarOpenBehavior>();
 
     private readonly AppSettings _workingCopy;
     private static readonly UpdateChannel[] Channels = Enum.GetValues<UpdateChannel>();
@@ -93,6 +94,16 @@ public sealed partial class SettingsDialog : ContentDialog
         CmbDefaultCanvasMode.Items.Add("Fixed Pages");
         CmbDefaultCanvasMode.Items.Add("Infinite Canvas");
 
+        foreach (var sb in SidebarBehaviors)
+        {
+            CmbSidebarOpenBehavior.Items.Add(sb switch
+            {
+                SidebarOpenBehavior.AlwaysOpen => "Always open",
+                SidebarOpenBehavior.AlwaysClosed => "Always closed",
+                _ => "Remember last state"
+            });
+        }
+
         ApplySettingsToControls(_workingCopy);
 
         PrimaryButtonClick += OnPrimaryButtonClick;
@@ -101,6 +112,7 @@ public sealed partial class SettingsDialog : ContentDialog
     private void ApplySettingsToControls(AppSettings settings)
     {
         CmbThemeMode.SelectedIndex = Math.Max(0, Array.IndexOf(ThemeModes, settings.ThemeMode));
+        TglSingleFingerTouchScroll.IsOn = settings.SingleFingerTouchScroll;
         TglAllowOutsidePageBounds.IsOn = settings.AllowWritingOutsidePageBounds;
         CmbPenButton1.SelectedIndex = Math.Max(0, Array.IndexOf(PenActions, settings.PenButton1Action));
         CmbPenButton2.SelectedIndex = Math.Max(0, Array.IndexOf(PenActions, settings.PenButton2Action));
@@ -111,6 +123,7 @@ public sealed partial class SettingsDialog : ContentDialog
         CmbDefaultPaperColor.SelectedIndex = Math.Max(0, Array.IndexOf(PaperColors, settings.DefaultPaperColor));
         CmbDefaultPageSize.SelectedIndex = Math.Max(0, Array.IndexOf(PageSizes, settings.DefaultPageSize));
         CmbDefaultCanvasMode.SelectedIndex = settings.DefaultCanvasMode == CanvasMode.InfiniteCanvas ? 1 : 0;
+        CmbSidebarOpenBehavior.SelectedIndex = Math.Max(0, Array.IndexOf(SidebarBehaviors, settings.SidebarOpenBehavior));
         TglDefaultZoomAutoAdvance.IsOn = settings.DefaultZoomAutoAdvance;
         TglShowTelemetryByDefault.IsOn = settings.ShowTelemetryHudByDefault;
     }
@@ -119,6 +132,7 @@ public sealed partial class SettingsDialog : ContentDialog
     {
         var defaults = new AppSettings();
         _workingCopy.ThemeMode = defaults.ThemeMode;
+        _workingCopy.SingleFingerTouchScroll = defaults.SingleFingerTouchScroll;
         _workingCopy.AllowWritingOutsidePageBounds = defaults.AllowWritingOutsidePageBounds;
         _workingCopy.PenButton1Action = defaults.PenButton1Action;
         _workingCopy.PenButton2Action = defaults.PenButton2Action;
@@ -131,6 +145,8 @@ public sealed partial class SettingsDialog : ContentDialog
         _workingCopy.DefaultCanvasMode = defaults.DefaultCanvasMode;
         _workingCopy.DefaultZoomAutoAdvance = defaults.DefaultZoomAutoAdvance;
         _workingCopy.ShowTelemetryHudByDefault = defaults.ShowTelemetryHudByDefault;
+        _workingCopy.SidebarOpenBehavior = defaults.SidebarOpenBehavior;
+        _workingCopy.LastSidebarOpen = defaults.LastSidebarOpen;
 
         ApplySettingsToControls(_workingCopy);
     }
@@ -231,6 +247,7 @@ public sealed partial class SettingsDialog : ContentDialog
     {
         _workingCopy.UpdateChannel = SelectedChannel;
         _workingCopy.ThemeMode = ThemeModes[Math.Clamp(CmbThemeMode.SelectedIndex, 0, ThemeModes.Length - 1)];
+        _workingCopy.SingleFingerTouchScroll = TglSingleFingerTouchScroll.IsOn;
         _workingCopy.AllowWritingOutsidePageBounds = TglAllowOutsidePageBounds.IsOn;
         _workingCopy.PenButton1Action = PenActions[Math.Clamp(CmbPenButton1.SelectedIndex, 0, PenActions.Length - 1)];
         _workingCopy.PenButton2Action = PenActions[Math.Clamp(CmbPenButton2.SelectedIndex, 0, PenActions.Length - 1)];
@@ -240,6 +257,7 @@ public sealed partial class SettingsDialog : ContentDialog
         _workingCopy.DefaultPaperColor = PaperColors[Math.Clamp(CmbDefaultPaperColor.SelectedIndex, 0, PaperColors.Length - 1)];
         _workingCopy.DefaultPageSize = PageSizes[Math.Clamp(CmbDefaultPageSize.SelectedIndex, 0, PageSizes.Length - 1)];
         _workingCopy.DefaultCanvasMode = CmbDefaultCanvasMode.SelectedIndex == 1 ? CanvasMode.InfiniteCanvas : CanvasMode.FixedPages;
+        _workingCopy.SidebarOpenBehavior = SidebarBehaviors[Math.Clamp(CmbSidebarOpenBehavior.SelectedIndex, 0, SidebarBehaviors.Length - 1)];
         _workingCopy.DefaultZoomAutoAdvance = TglDefaultZoomAutoAdvance.IsOn;
         _workingCopy.ShowTelemetryHudByDefault = TglShowTelemetryByDefault.IsOn;
     }
